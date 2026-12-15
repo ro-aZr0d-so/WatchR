@@ -136,6 +136,7 @@ export component MainWindow inherits Window {
     callback player-toggle-fullscreen();
     callback player-next-episode();
     callback player-open-external();
+    callback player-adjust(string, float);
 
     if !root.player-open: HorizontalLayout {
         width: parent.width;
@@ -295,6 +296,7 @@ export component MainWindow inherits Window {
         toggle-fullscreen => { root.player-toggle-fullscreen(); }
         play-next-episode => { root.player-next-episode(); }
         open-external-mpv => { root.player-open-external(); }
+        adjust(action, value) => { root.player-adjust(action, value); }
     }
 
     if root.toast-message != "": Rectangle {

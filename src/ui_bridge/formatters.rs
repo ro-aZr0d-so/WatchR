@@ -314,6 +314,8 @@ pub fn playback_state_to_ui(
         volume: state.volume as i32,
         muted: state.muted,
         speed: state.speed as f32,
+        sub_delay: state.sub_delay as f32,
+        sub_scale: state.sub_scale as f32,
         tech_summary: tech_parts.join(" · ").into(),
         error: state.error.as_deref().unwrap_or("").into(),
         install_hint: state.install_hint.as_deref().unwrap_or("").into(),
