@@ -513,6 +513,17 @@ impl AppController {
             .collect()
     }
 
+    pub(super) fn is_movie_watched(&self, media_id: &str) -> bool {
+        let Ok(store) = self.store.lock() else {
+            return false;
+        };
+        store
+            .list_progress()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
+            .any(|p| p.media_id == media_id && p.season.is_none() && p.watched)
+    }
+
     pub(super) fn resume_seconds_for(
         &self,
         media_id: &str,
@@ -632,7 +643,12 @@ impl AppController {
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
             apply_library_view(&ui);
-            ui.set_settings(settings_to_ui(&settings, &mpv_info, &config_path, &data_path));
+            ui.set_settings(settings_to_ui(
+                &settings,
+                &mpv_info,
+                &config_path,
+                &data_path,
+            ));
             ui.set_trakt(trakt_to_ui(&settings, ""));
         });
 
@@ -715,7 +731,9 @@ pub(super) fn apply_library_view(ui: &MainWindow) {
     let view: ModelRc<MediaCardData> = match ui.get_library_sort().as_str() {
         "title" => ModelRc::new(SortModel::new(
             filtered,
-            |a: &MediaCardData, b: &MediaCardData| a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            |a: &MediaCardData, b: &MediaCardData| {
+                a.title.to_lowercase().cmp(&b.title.to_lowercase())
+            },
         )),
         "rating" => ModelRc::new(SortModel::new(
             filtered,

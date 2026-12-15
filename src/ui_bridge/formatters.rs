@@ -433,6 +433,15 @@ pub fn trakt_to_ui(settings: &UserSettings, status_message: &str) -> TraktStateD
     }
 }
 
+pub fn string_model(items: &[String]) -> slint::ModelRc<slint::SharedString> {
+    slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(
+        items
+            .iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

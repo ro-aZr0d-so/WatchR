@@ -1,7 +1,9 @@
 use super::{AppController, CardOpenInput, DetailContext};
 use crate::core::models::{EpisodeVideo, ResolvedStream, StreamTransportKind};
 use crate::core::stream_parser::is_addon_error_stream;
-use crate::ui_bridge::formatters::{decoded_to_slint_image, episode_to_item, stream_to_item};
+use crate::ui_bridge::formatters::{
+    decoded_to_slint_image, episode_to_item, stream_to_item, string_model,
+};
 use slint::{ModelRc, VecModel};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -9,11 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 impl AppController {
-    pub(super) fn open_detail_page(
-        self: &Arc<Self>,
-        card: CardOpenInput,
-        auto_play_best: bool,
-    ) {
+    pub(super) fn open_detail_page(self: &Arc<Self>, card: CardOpenInput, auto_play_best: bool) {
         let gen = self.detail_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let sgen = self.cancel_streams_task();
         let _ = self.cancel_stream_open_task();
@@ -52,12 +50,13 @@ impl AppController {
                 ui.set_current_page("detail".into());
             }
             ui.set_detail_media(initial_input.to_card());
-            ui.set_has_detail_poster(false);
+            ui.set_has_detail_logo(false);
             ui.set_has_detail_backdrop(false);
             ui.set_detail_in_library(in_lib);
-            ui.set_detail_genres("".into());
-            ui.set_detail_director("".into());
-            ui.set_detail_cast("".into());
+            ui.set_detail_genres(string_model(&[]));
+            ui.set_detail_directors(string_model(&[]));
+            ui.set_detail_cast(string_model(&[]));
+            ui.set_detail_watched(false);
             ui.set_detail_runtime("".into());
             ui.set_detail_has_trailer(false);
             ui.set_detail_can_resume(false);
@@ -147,15 +146,10 @@ impl AppController {
                     .or_else(|| meta.poster.clone())
                     .unwrap_or_default();
 
-                let genres_txt = meta.genres.join(" · ");
-                let director_txt = meta.director.join(", ");
-                let cast_txt = meta
-                    .cast
-                    .iter()
-                    .take(8)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let genres = meta.genres.clone();
+                let directors = meta.director.clone();
+                let cast: Vec<String> = meta.cast.iter().take(8).cloned().collect();
+                let logo_url = meta.logo.clone().unwrap_or_default();
                 let runtime_txt = meta.runtime.clone().unwrap_or_default();
                 let has_trailer = meta.youtube_trailer_id().is_some();
                 let selected_ep = target_video_id.clone();
@@ -164,7 +158,6 @@ impl AppController {
                 let meta_desc = meta.description.clone().unwrap_or_default();
                 let meta_year = meta.release_info.clone().unwrap_or_default();
                 let meta_rating = meta.imdb_rating.clone().unwrap_or_default();
-                let poster_url_ui = poster_url.clone();
                 let backdrop_url_ui = backdrop_url.clone();
 
                 if let Ok(mut d) = ctrl.detail.lock() {
@@ -176,6 +169,7 @@ impl AppController {
                 }
 
                 let ep_progress = ctrl.episode_progress(&media_id);
+                let watched = seasons_list.is_empty() && ctrl.is_movie_watched(&media_id);
                 let can_resume = if seasons_list.is_empty() {
                     ctrl.resume_seconds_for(&media_id, None, None).is_some()
                 } else {
@@ -192,7 +186,7 @@ impl AppController {
                     updated.description = meta_desc.into();
                     updated.year = meta_year.into();
                     updated.rating = meta_rating.into();
-                    updated.poster_url = poster_url_ui.into();
+                    updated.poster_url = poster_url.into();
                     updated.backdrop_url = backdrop_url_ui.into();
 
                     let ui_eps: Vec<_> = season_eps
@@ -201,9 +195,10 @@ impl AppController {
                         .collect();
                     ui.set_detail_loading_meta(false);
                     ui.set_detail_media(updated);
-                    ui.set_detail_genres(genres_txt.into());
-                    ui.set_detail_director(director_txt.into());
-                    ui.set_detail_cast(cast_txt.into());
+                    ui.set_detail_genres(string_model(&genres));
+                    ui.set_detail_directors(string_model(&directors));
+                    ui.set_detail_cast(string_model(&cast));
+                    ui.set_detail_watched(watched);
                     ui.set_detail_runtime(runtime_txt.into());
                     ui.set_detail_has_trailer(has_trailer);
                     ui.set_detail_can_resume(can_resume);
@@ -213,11 +208,11 @@ impl AppController {
                     ui.set_detail_selected_episode_id(selected_ep.into());
                 });
 
-                if !poster_url.is_empty() {
+                if !logo_url.is_empty() {
                     let ctrl_p = Arc::clone(&ctrl);
                     let media_id_p = media_id.clone();
                     ctrl.rt.spawn(async move {
-                        let Some(decoded) = ctrl_p.images.fetch_or_load(&poster_url, 320, 480).await
+                        let Some(decoded) = ctrl_p.images.fetch_or_load(&logo_url, 960, 360).await
                         else {
                             return;
                         };
@@ -228,8 +223,8 @@ impl AppController {
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak_p.upgrade() {
                                 if ui.get_detail_media().id == media_id_p.as_str() {
-                                    ui.set_detail_poster(decoded_to_slint_image(&decoded));
-                                    ui.set_has_detail_poster(true);
+                                    ui.set_detail_logo(decoded_to_slint_image(&decoded));
+                                    ui.set_has_detail_logo(true);
                                 }
                             }
                         });
@@ -345,11 +340,7 @@ impl AppController {
         }
     }
 
-    pub(super) fn reload_streams_for_video(
-        self: &Arc<Self>,
-        video_id: String,
-        bypass_cache: bool,
-    ) {
+    pub(super) fn reload_streams_for_video(self: &Arc<Self>, video_id: String, bypass_cache: bool) {
         let gen = self.detail_gen.load(Ordering::Acquire);
         let sgen = self.cancel_streams_task();
         let media_type = {
@@ -397,15 +388,14 @@ impl AppController {
             {
                 return;
             }
-            let err_banner = if stream_report.streams.is_empty()
-                && !stream_report.addon_errors.is_empty()
-            {
-                stream_report.addon_errors.join(" · ")
-            } else if stream_report.streams.is_empty() && stream_report.addons_queried == 0 {
-                "Aucun addon de sources actif pour ce type de média.".into()
-            } else {
-                String::new()
-            };
+            let err_banner =
+                if stream_report.streams.is_empty() && !stream_report.addon_errors.is_empty() {
+                    stream_report.addon_errors.join(" · ")
+                } else if stream_report.streams.is_empty() && stream_report.addons_queried == 0 {
+                    "Aucun addon de sources actif pour ce type de média.".into()
+                } else {
+                    String::new()
+                };
             let err_banner_ui = err_banner.clone();
             if let Ok(mut d) = ctrl.detail.lock() {
                 if let Some(ctx) = d.as_mut() {
@@ -468,15 +458,13 @@ pub(super) fn pick_best_stream_index(streams: &[ResolvedStream]) -> Option<usize
     streams
         .iter()
         .position(|s| {
-            matches!(
-                s.kind,
-                StreamTransportKind::Http | StreamTransportKind::Hls
-            ) && !is_addon_error_stream(&s.stream)
+            matches!(s.kind, StreamTransportKind::Http | StreamTransportKind::Hls)
+                && !is_addon_error_stream(&s.stream)
         })
         .or_else(|| {
-            streams
-                .iter()
-                .position(|s| s.kind == StreamTransportKind::P2p && !is_addon_error_stream(&s.stream))
+            streams.iter().position(|s| {
+                s.kind == StreamTransportKind::P2p && !is_addon_error_stream(&s.stream)
+            })
         })
 }
 
@@ -509,8 +497,11 @@ fn sort_streams(streams: &mut [(usize, ResolvedStream)], mode: &str) {
     let cached = |s: &ResolvedStream| s.parsed.is_debrid_cached == Some(true);
     match mode {
         "quality" => streams.sort_by(|(_, a), (_, b)| {
-            (b.parsed.resolution_score, cached(b), b.parsed.size_bytes)
-                .cmp(&(a.parsed.resolution_score, cached(a), a.parsed.size_bytes))
+            (b.parsed.resolution_score, cached(b), b.parsed.size_bytes).cmp(&(
+                a.parsed.resolution_score,
+                cached(a),
+                a.parsed.size_bytes,
+            ))
         }),
         "size" => streams.sort_by_key(|(_, s)| std::cmp::Reverse(s.parsed.size_bytes)),
         "seeders" => streams.sort_by_key(|(_, s)| std::cmp::Reverse(s.parsed.seeders)),

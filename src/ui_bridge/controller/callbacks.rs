@@ -229,6 +229,51 @@ impl AppController {
 
         {
             let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_mark_watched(move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let media = ui.get_detail_media();
+                let media_id = media.id.to_string();
+                let payload = json!({
+                    "mediaId": media_id,
+                    "type": media.media_type.as_str(),
+                    "name": media.title.as_str(),
+                    "poster": media.poster_url.as_str(),
+                    "background": media.backdrop_url.as_str(),
+                    "currentTime": 100.0,
+                    "duration": 100.0,
+                    "watched": true,
+                });
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let saved = c
+                        .store
+                        .lock()
+                        .ok()
+                        .and_then(|mut s| s.upsert_progress(payload).ok())
+                        .is_some();
+                    if !saved {
+                        c.show_toast("Impossible d'enregistrer la progression.");
+                        return;
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            if ui.get_detail_media().id == media_id.as_str() {
+                                ui.set_detail_watched(true);
+                                ui.set_detail_can_resume(false);
+                            }
+                        }
+                    });
+                    c.refresh_local_views();
+                    c.show_toast("Marqué comme vu.");
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
             ui.on_hero_goto(move |idx| ctrl.show_hero(idx));
         }
         {
@@ -969,11 +1014,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_player_open_external(move || {
-                let req_opt = ctrl
-                    .last_open_request
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone());
+                let req_opt = ctrl.last_open_request.lock().ok().and_then(|g| g.clone());
                 let Some(mut req) = req_opt else {
                     return;
                 };

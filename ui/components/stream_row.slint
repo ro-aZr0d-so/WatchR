@@ -6,19 +6,16 @@ component BadgePill inherits Rectangle {
     in property <color> bg: Theme.bg-elevated;
     in property <color> fg: Theme.text-secondary;
 
-    height: 22px;
-    width: Math.min(140px, lbl.preferred-width + 14px);
+    height: 20px;
+    width: lbl.preferred-width + 12px;
     border-radius: 5px;
     background: root.bg;
-    clip: true;
 
     lbl := Text {
-        width: Math.min(self.preferred-width, parent.width - 10px);
         text: root.text;
         color: root.fg;
         font-size: 11px;
         font-weight: 700;
-        overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -29,162 +26,97 @@ export component StreamRow inherits Rectangle {
     in property <bool> active: false;
     callback clicked(int);
 
-    min-height: 82px;
     border-radius: Theme.radius-md;
-    background: root.active ? Theme.accent-soft
-        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? #ffffff14 : #ffffff08);
     border-width: 1px;
     border-color: root.active || root.stream.is-recommended ? #f2542688 :
                   (touch.has-hover ? Theme.border-strong : Theme.border-subtle);
-    clip: true;
+    animate background { duration: 120ms; }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 10px;
+        padding: 12px;
+        spacing: 12px;
 
-        // Left quality / Debrid column
         VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            width: 82px;
-
-            BadgePill {
-                width: Math.min(82px, self.preferred-width);
-                text: root.stream.resolution != "" ? root.stream.resolution : root.stream.transport-label;
-                bg: root.stream.resolution == "4K" ? Theme.purple-soft :
-                    root.stream.resolution == "1080p" ? Theme.info-soft :
-                    Theme.bg-elevated;
-                fg: root.stream.resolution == "4K" ? #d8b4fe :
-                    root.stream.resolution == "1080p" ? #7dd3fc :
-                    Theme.text-secondary;
-            }
-
-            if root.stream.debrid-label != "": BadgePill {
-                width: Math.min(82px, self.preferred-width);
-                text: root.stream.debrid-label;
-                bg: root.stream.is-cached ? Theme.success-soft
-                    : (root.stream.playable ? Theme.warning-soft : Theme.info-soft);
-                fg: root.stream.is-cached ? #86efac
-                    : (root.stream.playable ? #fcd34d : #7dd3fc);
-            }
-        }
-
-        // Middle details (ellipsized cleanly so long torrent filenames never overflow)
-        VerticalLayout {
-            alignment: center;
-            spacing: 5px;
+            spacing: 6px;
             horizontal-stretch: 1;
+            alignment: center;
+
+            // Badges wrap onto a second line instead of being truncated.
+            FlexboxLayout {
+                spacing: 5px;
+                if root.stream.is-recommended: BadgePill { text: "★ Recommandé"; bg: Theme.accent-soft; fg: Theme.accent-hover; }
+                BadgePill {
+                    text: root.stream.resolution != "" ? root.stream.resolution : root.stream.transport-label;
+                    bg: root.stream.resolution == "4K" ? Theme.purple-soft : (root.stream.resolution == "1080p" ? Theme.info-soft : Theme.bg-elevated);
+                    fg: root.stream.resolution == "4K" ? #d8b4fe : (root.stream.resolution == "1080p" ? #7dd3fc : Theme.text-secondary);
+                }
+                if root.stream.debrid-label != "": BadgePill {
+                    text: root.stream.debrid-label;
+                    bg: root.stream.is-cached ? Theme.success-soft : (root.stream.playable ? Theme.warning-soft : Theme.info-soft);
+                    fg: root.stream.is-cached ? #86efac : (root.stream.playable ? #fcd34d : #7dd3fc);
+                }
+                if root.stream.languages != "": BadgePill { text: root.stream.languages; bg: Theme.accent-soft; fg: Theme.accent-hover; }
+                if root.stream.hdr != "": BadgePill { text: root.stream.hdr; bg: Theme.warning-soft; fg: #fcd34d; }
+                if root.stream.audio != "": BadgePill { text: root.stream.audio; bg: #ffffff12; fg: Theme.text-secondary; }
+            }
+
+            Text {
+                text: root.stream.title;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                wrap: word-wrap;
+                max-height: 54px;
+                overflow: elide;
+            }
 
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 10px;
                 alignment: start;
-
-                if root.stream.is-recommended: BadgePill {
-                    text: "★";
-                    bg: Theme.accent-soft;
-                    fg: Theme.accent-hover;
-                }
-
                 Text {
-                    text: root.stream.title;
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 600;
-                    overflow: elide;
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-            }
-
-            if root.stream.addon-name != "" || root.stream.size-label != "" || root.stream.seeders-label != "": HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-
-                Text {
-                    text: root.stream.addon-name;
+                    text: root.stream.addon-name + (root.stream.not-web-ready ? " · natif mpv" : "");
                     color: Theme.text-muted;
                     font-size: 11px;
                     overflow: elide;
                     min-width: 0px;
                     horizontal-stretch: 1;
-                    vertical-alignment: center;
                 }
                 if root.stream.size-label != "": Text {
                     text: "💾 " + root.stream.size-label;
                     color: Theme.text-secondary;
                     font-size: 11px;
                     font-weight: 600;
-                    horizontal-stretch: 0;
                     min-width: self.preferred-width;
-                    vertical-alignment: center;
                 }
                 if root.stream.seeders-label != "": Text {
                     text: "👤 " + root.stream.seeders-label;
                     color: Theme.text-muted;
                     font-size: 11px;
-                    horizontal-stretch: 0;
                     min-width: self.preferred-width;
-                    vertical-alignment: center;
-                }
-            }
-
-            if root.stream.languages != "" || root.stream.hdr != "" || root.stream.audio != "" || root.stream.not-web-ready: HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-
-                if root.stream.languages != "": BadgePill {
-                    text: root.stream.languages;
-                    bg: Theme.accent-soft;
-                    fg: Theme.accent-hover;
-                }
-                if root.stream.hdr != "": BadgePill {
-                    text: root.stream.hdr;
-                    bg: Theme.warning-soft;
-                    fg: #fcd34d;
-                }
-                if root.stream.audio != "" || root.stream.not-web-ready: Text {
-                    text: root.stream.not-web-ready && root.stream.audio != ""
-                        ? (root.stream.audio + " · natif mpv")
-                        : (root.stream.audio != "" ? root.stream.audio : "Lecture native mpv");
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    overflow: elide;
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
                 }
             }
         }
 
-        // Play indicator
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 17px;
-                background: root.stream.playable
-                    ? (root.active || touch.has-hover ? Theme.accent : Theme.bg-elevated)
-                    : Theme.bg-elevated;
-                Text {
-                    text: root.stream.playable ? "▶" : (root.stream.transport-label == "P2P" ? "🧲" : "↗");
-                    color: root.stream.playable ? #ffffff : Theme.text-muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: root.stream.playable && (root.active || touch.has-hover) ? Theme.accent : #ffffff14;
+            animate background { duration: 120ms; }
+            Text {
+                text: root.stream.playable ? "▶" : (root.stream.transport-label == "P2P" ? "🧲" : "↗");
+                color: root.stream.playable ? #ffffff : Theme.text-muted;
+                font-size: 13px;
             }
         }
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            root.clicked(root.stream.index);
-        }
+        clicked => { root.clicked(root.stream.index); }
     }
+    accessible-role: button;
+    accessible-label: root.stream.title;
 }

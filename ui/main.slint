@@ -76,15 +76,16 @@ export component MainWindow inherits Window {
 
     // Detail
     in-out property <MediaCardData> detail-media;
-    in-out property <image> detail-poster;
-    in-out property <bool> has-detail-poster: false;
+    in-out property <image> detail-logo;
+    in-out property <bool> has-detail-logo: false;
     in-out property <image> detail-backdrop;
     in-out property <bool> has-detail-backdrop: false;
-    in-out property <string> detail-genres: "";
-    in-out property <string> detail-director: "";
-    in-out property <string> detail-cast: "";
+    in-out property <[string]> detail-genres;
+    in-out property <[string]> detail-directors;
+    in-out property <[string]> detail-cast;
     in-out property <string> detail-runtime: "";
     in-out property <bool> detail-in-library: false;
+    in-out property <bool> detail-watched: false;
     in-out property <bool> detail-has-trailer: false;
     in-out property <bool> detail-can-resume: false;
     in-out property <bool> detail-loading-meta: false;
@@ -142,6 +143,7 @@ export component MainWindow inherits Window {
     callback clear-history();
     callback detail-back();
     callback detail-toggle-library();
+    callback detail-mark-watched();
     callback detail-trailer();
     callback detail-select-season(int);
     callback detail-select-episode(EpisodeItemData);
@@ -357,15 +359,16 @@ export component MainWindow inherits Window {
                             width: parent.width;
                             height: parent.height;
                             media: root.detail-media;
-                            poster: root.detail-poster;
-                            has-poster: root.has-detail-poster;
+                            logo: root.detail-logo;
+                            has-logo: root.has-detail-logo;
                             backdrop: root.detail-backdrop;
                             has-backdrop: root.has-detail-backdrop;
-                            genres-text: root.detail-genres;
-                            director-text: root.detail-director;
-                            cast-text: root.detail-cast;
+                            genres: root.detail-genres;
+                            directors: root.detail-directors;
+                            cast: root.detail-cast;
                             runtime-text: root.detail-runtime;
                             in-library: root.detail-in-library;
+                            watched: root.detail-watched;
                             has-trailer: root.detail-has-trailer;
                             can-resume: root.detail-can-resume;
                             loading-meta: root.detail-loading-meta;
@@ -382,6 +385,7 @@ export component MainWindow inherits Window {
                             sort-mode <=> root.detail-sort-mode;
                             go-back => { root.detail-back(); }
                             toggle-library => { root.detail-toggle-library(); }
+                            mark-watched => { root.detail-mark-watched(); }
                             open-trailer => { root.detail-trailer(); }
                             select-season(s) => { root.detail-select-season(s); }
                             select-episode(ep) => { root.detail-select-episode(ep); }

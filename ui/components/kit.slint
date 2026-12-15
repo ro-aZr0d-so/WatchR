@@ -235,3 +235,63 @@ export component PageTitle inherits HorizontalLayout {
         vertical-alignment: center;
     }
 }
+
+// Translucent rounded tag (genres, cast, directors) on cinematic backdrops.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    height: 28px;
+    width: Math.min(lbl.preferred-width + 24px, 260px);
+    border-radius: 14px;
+    background: #ffffff14;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    lbl := Text {
+        width: parent.width - 20px;
+        text: root.text;
+        color: Theme.text-primary;
+        font-size: 12px;
+        font-weight: 500;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Small-caps heading followed by wrapping chips; renders nothing when empty.
+export component ChipSection inherits VerticalLayout {
+    in property <string> title;
+    in property <[string]> items;
+    spacing: 8px;
+    if root.items.length > 0: Text {
+        text: root.title;
+        color: Theme.text-muted;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+    }
+    if root.items.length > 0: FlexboxLayout {
+        spacing: 8px;
+        for item in root.items: Chip { text: item; }
+    }
+}
+
+// Yellow IMDb rating badge ("7.9 IMDb").
+export component ImdbBadge inherits HorizontalLayout {
+    in property <string> rating;
+    spacing: 6px;
+    Text {
+        text: root.rating;
+        color: Theme.text-primary;
+        font-size: 14px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: imdb.preferred-width + 10px;
+        height: 18px;
+        border-radius: 4px;
+        background: #f5c518;
+        imdb := Text { text: "IMDb"; color: #000000; font-size: 11px; font-weight: 900; }
+    }
+}
