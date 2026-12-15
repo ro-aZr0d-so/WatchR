@@ -206,11 +206,58 @@ pub fn addon_to_item(addon: &LocalInstalledAddon) -> AddonItemData {
         .get("description")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let resources_label = addon
+        .manifest
+        .get("resources")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let mut labels: Vec<&'static str> = Vec::new();
+            for item in arr {
+                let raw = item
+                    .as_str()
+                    .or_else(|| item.get("name").and_then(|n| n.as_str()))
+                    .unwrap_or("");
+                let mapped = match raw {
+                    "catalog" => "Catalogues",
+                    "meta" => "Métadonnées",
+                    "stream" => "Sources",
+                    "subtitles" => "Sous-titres",
+                    _ => continue,
+                };
+                if !labels.contains(&mapped) {
+                    labels.push(mapped);
+                }
+            }
+            labels.join(" · ")
+        })
+        .unwrap_or_default();
+    let types_label = addon
+        .manifest
+        .get("types")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let mut labels: Vec<&'static str> = Vec::new();
+            for item in arr {
+                let mapped = match item.as_str().unwrap_or("") {
+                    "movie" => "Films",
+                    "series" => "Séries",
+                    "channel" | "tv" => "TV",
+                    _ => continue,
+                };
+                if !labels.contains(&mapped) {
+                    labels.push(mapped);
+                }
+            }
+            labels.join(" · ")
+        })
+        .unwrap_or_default();
     AddonItemData {
         id: addon.id.as_str().into(),
         name: name.into(),
         version: version.into(),
         description: description.into(),
+        resources_label: resources_label.into(),
+        types_label: types_label.into(),
         enabled: addon.enabled,
         is_default: addon.is_default,
         has_secret: addon.has_secret_config.unwrap_or(false),

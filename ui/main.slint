@@ -93,7 +93,13 @@ export component MainWindow inherits Window {
 
     // Addons & Settings
     in-out property <[AddonItemData]> addons;
+    in-out property <[AddonItemData]> addons-visible;
+    in-out property <string> addons-query: "";
+    in-out property <bool> has-cinemeta: true;
+    in-out property <bool> has-opensubtitles: false;
+    in-out property <bool> has-watchhub: false;
     in-out property <bool> addon-installing: false;
+    callback filter-addons();
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
 
@@ -270,7 +276,13 @@ export component MainWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 addons: root.addons;
+                visible-addons: root.addons-visible;
+                query <=> root.addons-query;
                 installing: root.addon-installing;
+                has-cinemeta: root.has-cinemeta;
+                has-opensubtitles: root.has-opensubtitles;
+                has-watchhub: root.has-watchhub;
+                filter-addons => { root.filter-addons(); }
                 install-addon(u) => { root.install-addon(u); }
                 toggle-addon(id, en) => { root.toggle-addon(id, en); }
                 refresh-addon(id) => { root.refresh-addon(id); }

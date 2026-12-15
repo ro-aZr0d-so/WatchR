@@ -14,7 +14,7 @@ use crate::ui_bridge::formatters::{
     library_entry_to_card, playback_state_to_ui, progress_entry_to_card, settings_to_ui,
     stream_to_item, trakt_to_ui,
 };
-use crate::{CatalogRailData, MainWindow, MediaCardData, SettingsData};
+use crate::{AddonItemData, CatalogRailData, MainWindow, MediaCardData, SettingsData};
 use serde_json::json;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::{BTreeSet, HashMap};
@@ -370,7 +370,14 @@ impl AppController {
                 .collect();
             let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
 
+            let has_cinemeta = addons.iter().any(|a| a.id == "com.linvo.cinemeta");
+            let has_opensubtitles = addons.iter().any(|a| a.id == "org.stremio.opensubtitlesv3");
+            let has_watchhub = addons.iter().any(|a| a.id == "com.stremio.watchhub");
+            ui.set_has_cinemeta(has_cinemeta);
+            ui.set_has_opensubtitles(has_opensubtitles);
+            ui.set_has_watchhub(has_watchhub);
             ui.set_addons(ModelRc::from(Rc::new(VecModel::from(addon_items))));
+            apply_addons_view(&ui);
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
@@ -1759,6 +1766,14 @@ impl AppController {
         }
 
         {
+            let weak = ui.as_weak();
+            ui.on_filter_addons(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_addons_view(&ui);
+                }
+            });
+        }
+        {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_install_addon(move |raw_url| {
@@ -2205,6 +2220,22 @@ fn open_in_browser(url: &str) {
     if let Err(err) = result {
         tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
     }
+}
+
+/// Rebuilds the visible Addons list filtered by title/id/description.
+fn apply_addons_view(ui: &MainWindow) {
+    let source = ui.get_addons();
+    let query = ui.get_addons_query().trim().to_lowercase();
+    if query.is_empty() {
+        ui.set_addons_visible(source);
+        return;
+    }
+    let filtered = FilterModel::new(source, move |a: &AddonItemData| {
+        a.name.to_lowercase().contains(&query)
+            || a.id.to_lowercase().contains(&query)
+            || a.description.to_lowercase().contains(&query)
+    });
+    ui.set_addons_visible(ModelRc::new(filtered));
 }
 
 /// Rebuilds the visible Library grid (tab, type, title filter, sort) as live views over the
