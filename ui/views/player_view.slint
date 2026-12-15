@@ -398,6 +398,53 @@ export component PlayerView inherits Rectangle {
         }
     }
 
+    // Floating next-episode banner (auto-shown near end of episode or when HUD is visible)
+    if root.state.has-next-episode && !root.tracks-panel-open
+        && (root.hud-visible || (root.state.duration > 0 && root.state.progress-ratio >= 0.90)): Rectangle {
+        x: parent.width - self.width - 28px;
+        y: parent.height - self.height - 166px;
+        width: next-row.preferred-width + 32px;
+        height: 46px;
+        border-radius: 23px;
+        background: next-t.has-hover ? Theme.accent-hover : #0e131de8;
+        border-width: 1px;
+        border-color: Theme.accent;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000088;
+
+        next-row := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("../../assets/icons/skip-forward.svg");
+                width: 18px;
+                height: 18px;
+                colorize: #ffffff;
+            }
+            Text {
+                text: root.state.next-episode-label != ""
+                    ? ("Épisode suivant · " + root.state.next-episode-label)
+                    : "Épisode suivant";
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        next-t := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.wake();
+                root.play-next-episode();
+            }
+        }
+        accessible-role: button;
+        accessible-label: "Épisode suivant";
+    }
+
     // Bottom HUD bar
     if root.hud-visible: Rectangle {
         x: 0;

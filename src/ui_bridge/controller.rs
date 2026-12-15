@@ -1665,6 +1665,34 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
+            ui.on_explore_preview_selected(move |card| {
+                let in_lib = ctrl
+                    .store
+                    .lock()
+                    .map(|s| s.is_in_library(card.media_type.as_str(), card.id.as_str()))
+                    .unwrap_or(false);
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_explore_preview_in_library(in_lib);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_toggle_library_card(move |card| {
+                let Some(now_in) = ctrl.toggle_library(&card) else {
+                    return;
+                };
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_explore_preview_in_library(now_in);
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast(if now_in { "Ajouté à ma liste." } else { "Retiré de ma liste." });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_hero_toggle_library(move || {
                 let Some(ui) = weak.upgrade() else {
                     return;

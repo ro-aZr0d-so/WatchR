@@ -58,6 +58,9 @@ export component MainWindow inherits Window {
     in-out property <int> explore-genre-index: 0;
     in-out property <[MediaCardData]> explore-items;
     in-out property <bool> explore-loading: false;
+    in-out property <bool> explore-preview-in-library: false;
+    callback explore-preview-selected(MediaCardData);
+    callback toggle-library-card(MediaCardData);
 
     // Library
     in-out property <[MediaCardData]> watchlist-items;
@@ -223,8 +226,11 @@ export component MainWindow inherits Window {
                 genre-index <=> root.explore-genre-index;
                 items: root.explore-items;
                 loading: root.explore-loading;
+                preview-in-library: root.explore-preview-in-library;
                 search-changed(q) => { root.explore-search-changed(q); }
                 filter-changed(t, g) => { root.explore-filter-changed(t, g); }
+                preview-selected(m) => { root.explore-preview-selected(m); }
+                toggle-library-card(m) => { root.toggle-library-card(m); }
                 open-detail(m) => { root.open-detail(m); }
                 quick-play(m) => { root.quick-play(m); }
             }
