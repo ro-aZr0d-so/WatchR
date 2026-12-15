@@ -2,7 +2,7 @@ use super::calendar::apply_calendar_view;
 use super::detail::pick_best_stream_index;
 use super::playback::next_track_id;
 use super::{
-    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui, open_in_browser,
+    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui,
     toggle_library_in_store, AppController, CardOpenInput, LibraryToggleInput,
 };
 use crate::core::models::EpisodeVideo;
@@ -279,13 +279,12 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_explore_preview_trailer(move || {
-                let yt = ctrl
-                    .preview
-                    .lock()
-                    .ok()
-                    .and_then(|p| p.meta.as_ref()?.youtube_trailer_id());
+                let yt = ctrl.preview.lock().ok().and_then(|p| {
+                    let meta = p.meta.as_ref()?;
+                    Some((meta.youtube_trailer_id()?, meta.name.clone()))
+                });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -356,11 +355,13 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_hero_trailer(move |idx| {
                 let yt = ctrl.hero_items.lock().ok().and_then(|h| {
-                    h.get(idx.max(0) as usize)
-                        .and_then(|m| m.trailer_streams.iter().find_map(|t| t.yt_id.clone()))
+                    h.get(idx.max(0) as usize).and_then(|m| {
+                        let id = m.trailer_streams.iter().find_map(|t| t.yt_id.clone())?;
+                        Some((id, m.name.clone()))
+                    })
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -430,10 +431,11 @@ impl AppController {
             ui.on_detail_trailer(move || {
                 let yt = ctrl.detail.lock().ok().and_then(|g| {
                     g.as_ref()
-                        .and_then(|c| c.meta.as_ref()?.youtube_trailer_id())
+                        .and_then(|c| c.meta.as_ref())
+                        .and_then(|m| Some((m.youtube_trailer_id()?, m.name.clone())))
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
