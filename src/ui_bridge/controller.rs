@@ -7,7 +7,7 @@ use crate::core::store::{LocalInstalledAddon, LocalStandaloneStore};
 use crate::core::stremio::{catalog_supports_extra, StremioClient};
 use crate::core::trakt::{self, ScrobbleAction, TraktPollResult};
 use crate::player::engine::{
-    EmbeddedMpvPlayer, MpvExternalSubtitle, MpvOpenRequest, MpvPlaybackState, PlayerEvent,
+    EmbeddedMpvPlayer, MpvExternalSubtitle, MpvOpenRequest, MpvPlaybackState, MpvTrackInfo, PlayerEvent,
 };
 use crate::ui_bridge::formatters::{
     addon_to_item, catalog_meta_to_card, decoded_to_slint_image, episode_to_item,
@@ -1838,6 +1838,35 @@ impl AppController {
             });
         }
         {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_adjust(move |action, value| {
+                let state = p.get_state();
+                let value = f64::from(value);
+                let p2 = Arc::clone(&p);
+                match action.as_str() {
+                    "audio-cycle" => {
+                        if let Some(id) = next_track_id(&state.audio_tracks, false) {
+                            rt.spawn_blocking(move || p2.set_audio_track(id));
+                        }
+                    }
+                    "sub-cycle" => {
+                        let target = next_track_id(&state.subtitle_tracks, true).map_or(json!("no"), |id| json!(id));
+                        rt.spawn_blocking(move || p2.set_subtitle_track(target));
+                    }
+                    "sub-delay" => {
+                        let delay = state.sub_delay + value;
+                        rt.spawn_blocking(move || p2.set_sub_delay(delay));
+                    }
+                    "sub-scale" => {
+                        let scale = (state.sub_scale + value).clamp(0.5, 3.0);
+                        rt.spawn_blocking(move || p2.set_sub_scale(scale));
+                    }
+                    _ => {}
+                }
+            });
+        }
+        {
             let ctrl = Arc::clone(self);
             ui.on_player_next_episode(move || {
                 let next_ep = ctrl
@@ -1891,4 +1920,46 @@ enum CardTarget {
     Watchlist,
     History,
     Explore(u64),
+}
+
+/// Next track after the selected one, wrapping around. With `allow_off`, the cycle passes through
+/// "disabled" (`None`) after the last track.
+fn next_track_id(tracks: &[MpvTrackInfo], allow_off: bool) -> Option<i64> {
+    let current = tracks.iter().position(|t| t.selected);
+    match current {
+        Some(i) if i + 1 < tracks.len() => Some(tracks[i + 1].id),
+        Some(_) if allow_off => None,
+        _ => tracks.first().map(|t| t.id),
+    }
+}
+
+#[cfg(test)]
+mod track_cycle_tests {
+    use super::*;
+
+    fn tracks(selected: Option<usize>) -> Vec<MpvTrackInfo> {
+        (0..2)
+            .map(|i| MpvTrackInfo {
+                id: i as i64 + 1,
+                track_type: "sub".into(),
+                title: None,
+                lang: None,
+                codec: None,
+                channels: None,
+                selected: selected == Some(i),
+                external: false,
+                default_track: false,
+                forced: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cycles_tracks_and_optionally_through_off() {
+        assert_eq!(next_track_id(&tracks(Some(0)), true), Some(2));
+        assert_eq!(next_track_id(&tracks(Some(1)), true), None);
+        assert_eq!(next_track_id(&tracks(None), true), Some(1));
+        assert_eq!(next_track_id(&tracks(Some(1)), false), Some(1));
+        assert_eq!(next_track_id(&[], false), None);
+    }
 }

@@ -21,6 +21,8 @@ export component PlayerView inherits Rectangle {
     callback toggle-fullscreen();
     callback play-next-episode();
     callback open-external-mpv();
+    // action: "audio-cycle" | "sub-cycle" | "sub-delay" | "sub-scale"; value = step
+    callback adjust(string, float);
 
     background: #000000;
 
@@ -117,6 +119,34 @@ export component PlayerView inherits Rectangle {
                 root.seek-relative(10.0);
                 return accept;
             }
+            if event.text == Key.UpArrow {
+                root.set-volume(Math.min(130, root.state.volume + 5));
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.set-volume(Math.max(0, root.state.volume - 5));
+                return accept;
+            }
+            if event.text == "a" || event.text == "A" {
+                root.adjust("audio-cycle", 0);
+                return accept;
+            }
+            if event.text == "s" || event.text == "S" {
+                root.adjust("sub-cycle", 0);
+                return accept;
+            }
+            if event.text == "z" || event.text == "Z" {
+                root.adjust("sub-delay", -0.1);
+                return accept;
+            }
+            if event.text == "x" || event.text == "X" {
+                root.adjust("sub-delay", 0.1);
+                return accept;
+            }
+            if (event.text == "n" || event.text == "N") && root.state.has-next-episode {
+                root.play-next-episode();
+                return accept;
+            }
             if event.text == "m" || event.text == "M" {
                 root.toggle-mute();
                 return accept;
@@ -197,10 +227,6 @@ export component PlayerView inherits Rectangle {
                 clicked => { root.tracks-panel-open = !root.tracks-panel-open; }
             }
 
-            WatchrButton {
-                label: "mpv externe";
-                clicked => { root.open-external-mpv(); }
-            }
         }
     }
 
@@ -252,6 +278,27 @@ export component PlayerView inherits Rectangle {
                     active: st.selected;
                     clicked => { root.select-subtitle(st.id); }
                 }
+
+                Text {
+                    text: "Décalage sous-titres : " + Math.round(root.state.sub-delay * 10) / 10 + " s (Z / X)";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    WatchrButton { label: "-0.1 s"; clicked => { root.adjust("sub-delay", -0.1); } }
+                    WatchrButton { label: "+0.1 s"; clicked => { root.adjust("sub-delay", 0.1); } }
+                }
+                Text {
+                    text: "Taille sous-titres : " + Math.round(root.state.sub-scale * 100) + " %";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    WatchrButton { label: "A-"; clicked => { root.adjust("sub-scale", -0.1); } }
+                    WatchrButton { label: "A+"; clicked => { root.adjust("sub-scale", 0.1); } }
+                }
             }
         }
     }
@@ -288,12 +335,32 @@ export component PlayerView inherits Rectangle {
                     }
                 }
 
-                TouchArea {
+                seek-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
                         if root.state.duration > 0.0 {
                             root.seek-absolute((self.mouse-x / self.width) * root.state.duration);
                         }
+                    }
+                }
+
+                if seek-touch.has-hover && root.state.duration > 0.0: Rectangle {
+                    property <int> secs: Math.floor(Math.clamp(seek-touch.mouse-x / seek-touch.width, 0, 1) * root.state.duration);
+                    property <int> h: Math.floor(secs / 3600);
+                    property <int> m: Math.mod(Math.floor(secs / 60), 60);
+                    property <int> s: Math.mod(secs, 60);
+                    x: Math.clamp(seek-touch.mouse-x - self.width / 2, 0, parent.width - self.width);
+                    y: -30px;
+                    width: 64px;
+                    height: 24px;
+                    border-radius: 6px;
+                    background: #0e131de6;
+                    Text {
+                        text: (h > 0 ? h + ":" : "") + (h > 0 && m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
             }
