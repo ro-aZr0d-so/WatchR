@@ -1685,6 +1685,31 @@ impl LocalStandaloneStore {
         }
     }
 
+    /// Hides an entry from "Continue watching" while keeping it in history; the next
+    /// progress upsert for that key replaces the item and so clears the flag.
+    pub fn dismiss_progress(&mut self, key: &str) -> bool {
+        let Some(item) = self
+            .state
+            .progress
+            .iter_mut()
+            .find(|existing| progress_item_key(existing).as_deref() == Some(key))
+        else {
+            return false;
+        };
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("dismissed".into(), Value::Bool(true));
+        }
+        if let Ok(json) = to_json(item) {
+            if let Err(err) = self.db.execute(
+                "UPDATE progress SET data = ?2 WHERE key = ?1",
+                params![key, json],
+            ) {
+                self.log_db_err("dismiss_progress", err);
+            }
+        }
+        true
+    }
+
     pub fn clear_all_progress(&mut self) -> usize {
         let count = self.state.progress.len();
         if count > 0 {
@@ -1905,6 +1930,15 @@ mod tests {
         assert_eq!(store.list_progress().len(), 2);
         assert!(store.remove_progress("movie:tt0133093"));
         assert_eq!(store.list_progress().len(), 1);
+        assert!(store.dismiss_progress("series:tt0944947:1:2"));
+        assert!(!store.dismiss_progress("series:unknown"));
+        let reopened = LocalStandaloneStore::open(&tmp);
+        assert_eq!(
+            reopened.list_progress()[0].get("dismissed"),
+            Some(&Value::Bool(true))
+        );
+        store.upsert_progress(json!({ "mediaId": "tt0944947", "type": "series", "season": 1, "episode": 2, "currentTime": 400, "duration": 3600 })).unwrap();
+        assert_eq!(store.list_progress()[0].get("dismissed"), None);
         assert_eq!(store.clear_all_progress(), 1);
         assert_eq!(store.list_progress().len(), 0);
 

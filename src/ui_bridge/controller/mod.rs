@@ -2,6 +2,7 @@ mod backup;
 mod calendar;
 mod callbacks;
 mod catalog;
+mod continue_watching;
 mod deep_link;
 mod detail;
 mod playback;
@@ -274,6 +275,7 @@ pub struct AppController {
     pub(super) calendar_gen: AtomicU64,
     pub(super) preview_gen: AtomicU64,
     pub(super) preview: Mutex<ExplorePreview>,
+    pub(super) continue_gen: AtomicU64,
 }
 
 /// Title currently shown in the Discover preview panel, with its full meta once fetched.
@@ -318,6 +320,7 @@ impl AppController {
             calendar_gen: AtomicU64::new(0),
             preview_gen: AtomicU64::new(0),
             preview: Mutex::new(ExplorePreview::default()),
+            continue_gen: AtomicU64::new(0),
         });
 
         controller.bind_player_events();
@@ -654,8 +657,8 @@ impl AppController {
 
         let continue_urls: Vec<(usize, String)> = progress
             .iter()
-            .filter(|p| p.current_time > 5.0 && !p.watched)
-            .take(15)
+            .filter(|p| continue_watching::is_resumable(p))
+            .take(continue_watching::CONTINUE_LIMIT)
             .enumerate()
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
             .collect();
@@ -670,6 +673,8 @@ impl AppController {
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
             .collect();
 
+        let up_next = continue_watching::up_next_candidates(&progress);
+
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
@@ -679,8 +684,8 @@ impl AppController {
             let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
             let continue_cards: Vec<_> = progress
                 .iter()
-                .filter(|p| p.current_time > 5.0 && !p.watched)
-                .take(15)
+                .filter(|p| continue_watching::is_resumable(p))
+                .take(continue_watching::CONTINUE_LIMIT)
                 .map(progress_entry_to_card)
                 .collect();
             let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
@@ -709,6 +714,7 @@ impl AppController {
         self.hydrate_list_urls(continue_urls, CardTarget::Continue);
         self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
         self.hydrate_list_urls(history_urls, CardTarget::History);
+        self.resolve_up_next(up_next);
     }
 }
 

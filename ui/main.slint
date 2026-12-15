@@ -152,6 +152,7 @@ export component MainWindow inherits Window {
     callback hero-toggle-library();
     callback hero-trailer(int);
     callback resume-play(MediaCardData);
+    callback dismiss-continue(MediaCardData);
     callback explore-search-changed(string);
     callback explore-filter-changed(string, string);
     callback clear-history();
@@ -319,6 +320,7 @@ export component MainWindow inherits Window {
                             open-detail(m) => { root.open-detail(m); }
                             quick-play(m) => { root.quick-play(m); }
                             resume-play(m) => { root.resume-play(m); }
+                            dismiss-continue(m) => { root.dismiss-continue(m); }
                             retry => { root.retry-discover(); }
                         }
 

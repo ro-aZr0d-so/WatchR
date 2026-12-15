@@ -265,6 +265,10 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_dismiss_continue(move |card| ctrl.dismiss_continue(&card));
+        }
+        {
+            let ctrl = Arc::clone(self);
             ui.on_explore_mark_watched(move |card| ctrl.mark_movie_watched(&card));
         }
         {

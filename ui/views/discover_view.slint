@@ -26,6 +26,7 @@ export component DiscoverView inherits Rectangle {
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
     callback resume-play(MediaCardData);
+    callback dismiss-continue(MediaCardData);
     callback retry();
 
     property <bool> phone: root.width < 580px;
@@ -154,7 +155,9 @@ export component DiscoverView inherits Rectangle {
                             card-width: root.card-w;
                             item: item;
                             show-play: true;
+                            show-dismiss: true;
                             clicked(m) => { root.resume-play(m); }
+                            dismissed(m) => { root.dismiss-continue(m); }
                         }
                     }
                 }

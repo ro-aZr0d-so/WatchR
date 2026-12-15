@@ -392,4 +392,6 @@ pub struct ProgressEntry {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub watched: bool,
+    #[serde(default)]
+    pub dismissed: bool,
 }

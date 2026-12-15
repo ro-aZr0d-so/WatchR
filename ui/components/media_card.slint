@@ -6,7 +6,9 @@ export component MediaCard inherits Rectangle {
     in property <bool> selected: false;
     in property <length> card-width: 164px;
     in property <bool> show-play: false;
+    in property <bool> show-dismiss: false;
     callback clicked(MediaCardData);
+    callback dismissed(MediaCardData);
 
     property <length> poster-height: Math.round(root.card-width * 1.48 / 1px) * 1px;
 
@@ -130,6 +132,28 @@ export component MediaCard inherits Rectangle {
                 clicked => {
                     root.clicked(root.item);
                 }
+            }
+
+            // Above the poster TouchArea so it receives its own clicks.
+            if root.show-dismiss && (touch.has-hover || dismiss-t.has-hover): Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: dismiss-t.has-hover ? #ef4444e6 : #0e131dd9;
+                border-width: 1px;
+                border-color: #ffffff33;
+                Text { text: "✕"; color: #ffffff; font-size: 12px; font-weight: 700; }
+            }
+            dismiss-t := TouchArea {
+                x: parent.width - 42px;
+                y: 0;
+                width: 42px;
+                height: 42px;
+                enabled: root.show-dismiss;
+                mouse-cursor: pointer;
+                clicked => { root.dismissed(root.item); }
             }
         }
 
