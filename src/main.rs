@@ -36,14 +36,20 @@ fn main() {
     if let Err(err) = slint::set_xdg_app_id("watchr") {
         tracing::warn!("App id Wayland non défini : {err}");
     }
-    if let Err(err) = gl_renderer::attach_mpv_renderer(ui.window(), ui.as_weak(), Arc::clone(&player))
+    if let Err(err) =
+        gl_renderer::attach_mpv_renderer(ui.window(), ui.as_weak(), Arc::clone(&player))
     {
         tracing::error!("Renderer OpenGL Slint non disponible : {err}");
         player.report_gl_error(err);
     }
 
     let deep_links = parse_cli_deep_links(std::env::args().skip(1));
-    let controller = AppController::init(Arc::clone(&store), Arc::clone(&player), rt.handle().clone(), &ui);
+    let controller = AppController::init(
+        Arc::clone(&store),
+        Arc::clone(&player),
+        rt.handle().clone(),
+        &ui,
+    );
     for link in deep_links {
         controller.handle_deep_link(link);
     }

@@ -100,8 +100,7 @@ type FnMpvSetPropertyString =
     unsafe extern "C" fn(ctx: *mut MpvHandle, name: *const c_char, data: *const c_char) -> c_int;
 type FnMpvGetPropertyString =
     unsafe extern "C" fn(ctx: *mut MpvHandle, name: *const c_char) -> *mut c_char;
-type FnMpvCommand =
-    unsafe extern "C" fn(ctx: *mut MpvHandle, args: *const *const c_char) -> c_int;
+type FnMpvCommand = unsafe extern "C" fn(ctx: *mut MpvHandle, args: *const *const c_char) -> c_int;
 type FnMpvCommandAsync = unsafe extern "C" fn(
     ctx: *mut MpvHandle,
     reply_userdata: u64,
@@ -113,8 +112,7 @@ type FnMpvObserveProperty = unsafe extern "C" fn(
     name: *const c_char,
     format: c_int,
 ) -> c_int;
-type FnMpvWaitEvent =
-    unsafe extern "C" fn(ctx: *mut MpvHandle, timeout: c_double) -> *mut MpvEvent;
+type FnMpvWaitEvent = unsafe extern "C" fn(ctx: *mut MpvHandle, timeout: c_double) -> *mut MpvEvent;
 type FnMpvWakeup = unsafe extern "C" fn(ctx: *mut MpvHandle);
 type FnMpvFree = unsafe extern "C" fn(data: *mut c_void);
 type FnMpvErrorString = unsafe extern "C" fn(error: c_int) -> *const c_char;
@@ -291,9 +289,7 @@ impl LibMpv {
             .get::<FnMpvRenderContextCreate>(b"mpv_render_context_create\0")
             .map_err(|e| e.to_string())?;
         let mpv_render_context_set_update_callback = *lib
-            .get::<FnMpvRenderContextSetUpdateCallback>(
-                b"mpv_render_context_set_update_callback\0",
-            )
+            .get::<FnMpvRenderContextSetUpdateCallback>(b"mpv_render_context_set_update_callback\0")
             .map_err(|e| e.to_string())?;
         let mpv_render_context_render = *lib
             .get::<FnMpvRenderContextRender>(b"mpv_render_context_render\0")
@@ -354,10 +350,7 @@ impl LibMpv {
         unsafe {
             let cur = libc::setlocale(libc::LC_NUMERIC, ptr::null());
             let already_c = !cur.is_null()
-                && matches!(
-                    CStr::from_ptr(cur).to_str().ok(),
-                    Some("C") | Some("POSIX")
-                );
+                && matches!(CStr::from_ptr(cur).to_str().ok(), Some("C") | Some("POSIX"));
             if !already_c {
                 libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
             }
@@ -372,7 +365,10 @@ impl LibMpv {
     pub fn initialize(&self, handle: *mut MpvHandle) -> Result<(), String> {
         let code = unsafe { (self.mpv_initialize)(handle) };
         if code < 0 {
-            return Err(format!("mpv_initialize échoué : {}", self.error_string(code)));
+            return Err(format!(
+                "mpv_initialize échoué : {}",
+                self.error_string(code)
+            ));
         }
         Ok(())
     }

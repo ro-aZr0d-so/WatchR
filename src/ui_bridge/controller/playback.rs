@@ -644,15 +644,9 @@ impl AppController {
         let ctrl = Arc::clone(self);
         let task_handle = self.rt.spawn(async move {
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio.fetch_streams_detailed(
-                    &addons,
-                    &media_type,
-                    &ep_id,
-                    &settings,
-                    false
-                ),
                 ctrl.stremio
-                    .fetch_subtitles(&addons, &media_type, &ep_id)
+                    .fetch_streams_detailed(&addons, &media_type, &ep_id, &settings, false),
+                ctrl.stremio.fetch_subtitles(&addons, &media_type, &ep_id)
             );
             if ctrl.detail_gen.load(Ordering::Acquire) != gen
                 || ctrl.streams_gen.load(Ordering::Acquire) != sgen
