@@ -10,6 +10,7 @@ import {
     TraktStateData,
 } from "types.slint";
 import { Sidebar } from "components/sidebar.slint";
+import { TopBar } from "components/top_bar.slint";
 import { DiscoverView } from "views/discover_view.slint";
 import { ExploreView } from "views/explore_view.slint";
 import { LibraryView } from "views/library_view.slint";
@@ -128,8 +129,22 @@ export component MainWindow inherits Window {
             navigate(p) => { root.navigate(p); }
         }
 
+        VerticalLayout {
+        horizontal-stretch: 1;
+
+        TopBar {
+            libmpv-ready: root.settings.libmpv-available;
+            can-go-back: root.current-page == "detail";
+            go-back => { root.detail-back(); }
+            search(q) => {
+                root.explore-query = q;
+                root.navigate("explore");
+                root.explore-search-changed(q);
+            }
+        }
+
         Rectangle {
-            horizontal-stretch: 1;
+            vertical-stretch: 1;
             background: Theme.bg-primary;
 
             if root.current-page == "discover": DiscoverView {
@@ -221,6 +236,7 @@ export component MainWindow inherits Window {
                 start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                 disconnect-trakt => { root.disconnect-trakt(); }
             }
+        }
         }
     }
 

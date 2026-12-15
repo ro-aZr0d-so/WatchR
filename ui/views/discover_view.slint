@@ -22,7 +22,7 @@ export component DiscoverView inherits Rectangle {
         height: parent.height;
 
         VerticalLayout {
-            padding: 24px;
+            padding-bottom: 32px;
             spacing: 28px;
             width: parent.width;
 
@@ -41,11 +41,13 @@ export component DiscoverView inherits Rectangle {
             }
 
             if root.continue-items.length > 0: VerticalLayout {
-                spacing: 12px;
+                padding-left: 60px;
+                padding-right: 60px;
+                spacing: 14px;
                 Text {
-                    text: "Reprendre la lecture";
+                    text: "Continuer la lecture";
                     color: Theme.text-primary;
-                    font-size: 18px;
+                    font-size: 24px;
                     font-weight: 700;
                 }
                 Flickable {
@@ -61,14 +63,16 @@ export component DiscoverView inherits Rectangle {
             }
 
             for rail in root.rails: VerticalLayout {
-                spacing: 12px;
+                padding-left: 60px;
+                padding-right: 60px;
+                spacing: 14px;
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
                     Text {
                         text: rail.title;
                         color: Theme.text-primary;
-                        font-size: 18px;
+                        font-size: 24px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }

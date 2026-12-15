@@ -1,0 +1,116 @@
+import { Theme } from "../theme.slint";
+
+export component TopBar inherits Rectangle {
+    in property <bool> libmpv-ready: true;
+    in property <bool> can-go-back: false;
+    in-out property <string> query;
+    callback search(string);
+    callback go-back();
+
+    height: 80px;
+    background: transparent;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+
+    HorizontalLayout {
+        padding-left: 60px;
+        padding-right: 60px;
+        spacing: 24px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+            width: 200px;
+
+            if root.can-go-back: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 44px;
+                height: 44px;
+                border-radius: 22px;
+                background: back-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                Image {
+                    source: @image-url("../../assets/icons/chevron-left.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: Theme.text-primary;
+                }
+                back-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.go-back(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0px;
+                Text { text: "W"; color: Theme.accent; font-size: 22px; font-weight: 900; vertical-alignment: center; }
+                Text { text: "atchR"; color: Theme.text-primary; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+            }
+        }
+
+        // Search pill
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 1;
+            min-width: 280px;
+            max-width: 720px;
+            height: 54px;
+            border-radius: 27px;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: input.has-focus ? #f2542680 : Theme.border-strong;
+
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 18px;
+                spacing: 12px;
+                input := TextInput {
+                    text <=> root.query;
+                    color: Theme.text-primary;
+                    font-size: 17px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { root.search(self.text); }
+                }
+                Image {
+                    source: @image-url("../../assets/icons/search.svg");
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.text-secondary;
+                }
+            }
+            if root.query == "": Text {
+                x: 22px;
+                text: "Rechercher un film ou une série...";
+                color: Theme.text-muted;
+                font-size: 17px;
+                vertical-alignment: center;
+            }
+        }
+
+        // Player status badge
+        HorizontalLayout {
+        width: 200px;
+        alignment: end;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: badge.preferred-width + 28px;
+            height: 34px;
+            border-radius: 17px;
+            background: root.libmpv-ready ? #22c55e1f : #ef44441f;
+            border-width: 1px;
+            border-color: root.libmpv-ready ? #22c55e55 : #ef444455;
+            badge := Text {
+                text: root.libmpv-ready ? "● Lecteur prêt" : "● libmpv absent";
+                color: root.libmpv-ready ? #4ade80 : #f87171;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+        }
+    }
+}

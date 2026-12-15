@@ -1,6 +1,30 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
-import { WatchrButton } from "watchr_input.slint";
+
+component RoundIconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+
+    width: 60px;
+    height: 60px;
+    border-radius: 30px;
+    background: touch.has-hover ? #ffffff1f : #ffffff0f;
+    border-width: 1px;
+    border-color: #ffffff33;
+    Image {
+        source: root.icon;
+        width: 22px;
+        height: 22px;
+        colorize: Theme.text-primary;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
 
 export component HeroBanner inherits Rectangle {
     in property <MediaCardData> item;
@@ -9,11 +33,7 @@ export component HeroBanner inherits Rectangle {
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
 
-    height: 310px;
-    border-radius: Theme.radius-xl;
-    background: Theme.bg-surface;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
+    height: 560px;
     clip: true;
 
     if root.has-backdrop: Image {
@@ -21,92 +41,110 @@ export component HeroBanner inherits Rectangle {
         height: parent.height;
         source: root.backdrop;
         image-fit: cover;
-        opacity: 0.55;
+        opacity: 0.6;
     }
 
-    // Cinema vignette gradient overlay
+    // Cinema vignette: dark on the left for legibility, fade into the page at the bottom
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: @linear-gradient(90deg, #0e131df5 0%, #0e131dbb 48%, #0e131d55 100%);
+        background: @linear-gradient(90deg, #0e131dfa 0%, #0e131dcc 40%, #0e131d33 100%);
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        width: parent.width;
+        height: 160px;
+        background: @linear-gradient(0deg, Theme.bg-primary 0%, #0e131d00 100%);
     }
 
-    HorizontalLayout {
-        padding: 28px;
-        spacing: 24px;
-        alignment: start;
+    VerticalLayout {
+        padding-left: 60px;
+        padding-right: 60px;
+        padding-bottom: 56px;
+        spacing: 18px;
+        alignment: end;
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 12px;
-            horizontal-stretch: 1;
+        Text {
+            text: root.item.title != "" ? root.item.title : "WatchR";
+            color: Theme.text-primary;
+            font-size: 46px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            overflow: elide;
+        }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
+        HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+            if root.item.year != "": Text {
+                text: root.item.year;
+                color: Theme.text-primary;
+                font-size: 18px;
+            }
+            if root.item.rating != "": Text {
+                text: "★ " + root.item.rating;
+                color: #fbbf24;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.item.media-type == "series" ? "Série" : "Film";
+                color: Theme.text-secondary;
+                font-size: 18px;
+            }
+        }
 
-                Rectangle {
-                    height: 24px;
-                    width: badge-txt.preferred-width + 16px;
-                    border-radius: 6px;
-                    background: Theme.accent-soft;
-                    border-width: 1px;
-                    border-color: #f2542666;
-                    badge-txt := Text {
-                        text: "À LA UNE · " + (root.item.media-type == "series" ? "SÉRIE" : "FILM");
-                        color: Theme.accent-hover;
-                        font-size: 10px;
-                        font-weight: 800;
-                        horizontal-alignment: center;
+        Text {
+            text: root.item.description != "" ? root.item.description : "Chargement du catalogue...";
+            color: #e2e8f0;
+            font-size: 18px;
+            wrap: word-wrap;
+            max-width: 860px;
+            overflow: elide;
+            height: 58px;
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+
+            watch := Rectangle {
+                width: 156px;
+                height: 60px;
+                border-radius: 30px;
+                background: watch-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                drop-shadow-blur: 24px;
+                drop-shadow-color: #f2542666;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    Image {
+                        source: @image-url("../../assets/icons/play.svg");
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: #ffffff;
+                    }
+                    Text {
+                        text: "Regarder";
+                        color: #ffffff;
+                        font-size: 19px;
+                        font-weight: 700;
                         vertical-alignment: center;
                     }
                 }
-
-                if root.item.year != "": Text {
-                    text: root.item.year;
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                if root.item.rating != "": Text {
-                    text: "★ " + root.item.rating;
-                    color: #fbbf24;
-                    font-size: 12px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-            }
-
-            Text {
-                text: root.item.title != "" ? root.item.title : "WatchR";
-                color: Theme.text-primary;
-                font-size: 30px;
-                font-weight: 800;
-                overflow: elide;
-            }
-
-            Text {
-                text: root.item.description != "" ? root.item.description : "Chargement du catalogue Cinemeta...";
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
-                max-width: 640px;
-                overflow: elide;
-                height: 62px;
-            }
-
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: start;
-                WatchrButton {
-                    label: "▶  Regarder";
-                    primary: true;
+                watch-touch := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.quick-play(root.item); }
                 }
-                WatchrButton {
-                    label: "Plus d'infos";
-                    clicked => { root.open-detail(root.item); }
-                }
+                accessible-role: button;
+                accessible-label: "Regarder";
+            }
+
+            RoundIconButton {
+                icon: @image-url("../../assets/icons/info.svg");
+                label: "Plus d'infos";
+                clicked => { root.open-detail(root.item); }
             }
         }
     }
