@@ -242,11 +242,14 @@ pub struct AppController {
     active_session: Mutex<Option<ActiveMediaSession>>,
     last_open_request: Mutex<Option<MpvOpenRequest>>,
     explore_gen: AtomicU64,
+    discover_gen: AtomicU64,
     detail_gen: AtomicU64,
     streams_gen: AtomicU64,
     stream_open_gen: AtomicU64,
+    discover_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     streams_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    poster_semaphore: Arc<tokio::sync::Semaphore>,
     toast_gen: AtomicU64,
     hero_items: Mutex<Vec<CatalogMeta>>,
     hero_gen: AtomicU64,
@@ -273,11 +276,14 @@ impl AppController {
             active_session: Mutex::new(None),
             last_open_request: Mutex::new(None),
             explore_gen: AtomicU64::new(0),
+            discover_gen: AtomicU64::new(0),
             detail_gen: AtomicU64::new(0),
             streams_gen: AtomicU64::new(0),
             stream_open_gen: AtomicU64::new(0),
+            discover_task: Mutex::new(None),
             streams_task: Mutex::new(None),
             stream_open_task: Mutex::new(None),
+            poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
@@ -566,6 +572,12 @@ impl AppController {
     }
 
     fn load_discover(self: &Arc<Self>) {
+        let gen = self.discover_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.discover_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         let addons = self.enabled_addons();
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -575,7 +587,7 @@ impl AppController {
         });
 
         let ctrl = Arc::clone(self);
-        self.rt.spawn(async move {
+        let task_handle = self.rt.spawn(async move {
             let mut catalog_specs: Vec<(LocalInstalledAddon, String, String, String)> = Vec::new();
             for addon in addons.iter().filter(|a| a.enabled) {
                 let addon_name = addon
@@ -615,31 +627,54 @@ impl AppController {
                 }
             }
 
+            let mut join_set = tokio::task::JoinSet::new();
+            for (spec_idx, (addon, ctype, cid, combined_label)) in
+                catalog_specs.into_iter().enumerate()
+            {
+                let stremio = Arc::clone(&ctrl.stremio);
+                join_set.spawn(async move {
+                    let items = stremio
+                        .fetch_catalog(&addon, &ctype, &cid, None)
+                        .await
+                        .ok();
+                    (spec_idx, combined_label, items)
+                });
+            }
+
+            let mut fetched: Vec<(usize, String, Vec<CatalogMeta>)> = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                if let Ok((spec_idx, combined_label, Some(items))) = res {
+                    if !items.is_empty() {
+                        fetched.push((spec_idx, combined_label, items));
+                    }
+                }
+            }
+
+            if ctrl.discover_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            fetched.sort_by_key(|(idx, _, _)| *idx);
+
             let mut rails_data: Vec<(String, String, Vec<CatalogMeta>)> = Vec::new();
             let mut hero_candidates: Vec<CatalogMeta> = Vec::new();
 
-            for (addon, ctype, cid, combined_label) in catalog_specs {
+            for (_, combined_label, items) in fetched {
                 let (title, sub) = combined_label
                     .split_once('|')
                     .unwrap_or((&combined_label, ""));
-                if let Ok(items) = ctrl.stremio.fetch_catalog(&addon, &ctype, &cid, None).await {
-                    if items.is_empty() {
-                        continue;
-                    }
+                if hero_candidates.is_empty() {
+                    hero_candidates = items
+                        .iter()
+                        .filter(|m| m.background.is_some() && m.description.is_some())
+                        .take(HERO_SLIDES)
+                        .cloned()
+                        .collect();
                     if hero_candidates.is_empty() {
-                        hero_candidates = items
-                            .iter()
-                            .filter(|m| m.background.is_some() && m.description.is_some())
-                            .take(HERO_SLIDES)
-                            .cloned()
-                            .collect();
-                        if hero_candidates.is_empty() {
-                            hero_candidates.extend(items.first().cloned());
-                        }
+                        hero_candidates.extend(items.first().cloned());
                     }
-                    let batch: Vec<CatalogMeta> = items.into_iter().take(24).collect();
-                    rails_data.push((title.to_string(), sub.to_string(), batch));
                 }
+                let batch: Vec<CatalogMeta> = items.into_iter().take(24).collect();
+                rails_data.push((title.to_string(), sub.to_string(), batch));
             }
 
             let hero_count = hero_candidates.len();
@@ -688,11 +723,25 @@ impl AppController {
 
             for (rail_idx, card_idx, url) in rail_poster_jobs {
                 let images = Arc::clone(&ctrl.images);
+                let sem = Arc::clone(&ctrl.poster_semaphore);
                 let weak_p = ctrl.ui_weak.clone();
+                let ctrl_p = Arc::clone(&ctrl);
                 ctrl.rt.spawn(async move {
+                    if ctrl_p.discover_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return;
+                    };
+                    if ctrl_p.discover_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
                     let Some(decoded) = images.fetch_or_load(&url, 260, 390).await else {
                         return;
                     };
+                    if ctrl_p.discover_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = weak_p.upgrade() else {
                             return;
@@ -713,6 +762,9 @@ impl AppController {
                 });
             }
         });
+        if let Ok(mut guard) = self.discover_task.lock() {
+            *guard = Some(task_handle);
+        }
     }
 
     fn hydrate_list_urls(self: &Arc<Self>, jobs: Vec<(usize, String)>, target: CardTarget) {
@@ -722,9 +774,23 @@ impl AppController {
         };
         for (idx, url) in jobs {
             let images = Arc::clone(&self.images);
+            let sem = Arc::clone(&self.poster_semaphore);
             let weak = self.ui_weak.clone();
             let ctrl = Arc::clone(self);
             self.rt.spawn(async move {
+                if let CardTarget::Explore(_) = target {
+                    if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
+                }
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                if let CardTarget::Explore(_) = target {
+                    if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
+                }
                 let Some(decoded) = images.fetch_or_load(&url, 260, 390).await else {
                     return;
                 };
@@ -1079,27 +1145,49 @@ impl AppController {
                 });
 
                 if !poster_url.is_empty() {
-                    if let Some(decoded) = ctrl.images.fetch_or_load(&poster_url, 320, 480).await {
-                        let weak_p = ctrl.ui_weak.clone();
+                    let ctrl_p = Arc::clone(&ctrl);
+                    let media_id_p = media_id.clone();
+                    ctrl.rt.spawn(async move {
+                        let Some(decoded) = ctrl_p.images.fetch_or_load(&poster_url, 320, 480).await
+                        else {
+                            return;
+                        };
+                        if ctrl_p.detail_gen.load(Ordering::Acquire) != gen {
+                            return;
+                        }
+                        let weak_p = ctrl_p.ui_weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak_p.upgrade() {
-                                ui.set_detail_poster(decoded_to_slint_image(&decoded));
-                                ui.set_has_detail_poster(true);
+                                if ui.get_detail_media().id == media_id_p.as_str() {
+                                    ui.set_detail_poster(decoded_to_slint_image(&decoded));
+                                    ui.set_has_detail_poster(true);
+                                }
                             }
                         });
-                    }
+                    });
                 }
                 if !backdrop_url.is_empty() {
-                    if let Some(decoded) = ctrl.images.fetch_or_load(&backdrop_url, 1280, 720).await
-                    {
-                        let weak_b = ctrl.ui_weak.clone();
+                    let ctrl_b = Arc::clone(&ctrl);
+                    let media_id_b = media_id.clone();
+                    ctrl.rt.spawn(async move {
+                        let Some(decoded) =
+                            ctrl_b.images.fetch_or_load(&backdrop_url, 1280, 720).await
+                        else {
+                            return;
+                        };
+                        if ctrl_b.detail_gen.load(Ordering::Acquire) != gen {
+                            return;
+                        }
+                        let weak_b = ctrl_b.ui_weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak_b.upgrade() {
-                                ui.set_detail_backdrop(decoded_to_slint_image(&decoded));
-                                ui.set_has_detail_backdrop(true);
+                                if ui.get_detail_media().id == media_id_b.as_str() {
+                                    ui.set_detail_backdrop(decoded_to_slint_image(&decoded));
+                                    ui.set_has_detail_backdrop(true);
+                                }
                             }
                         });
-                    }
+                    });
                 }
             } else {
                 let weak_ui = ctrl.ui_weak.clone();
@@ -1117,8 +1205,13 @@ impl AppController {
             }
 
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio
-                    .fetch_streams_detailed(&addons, &media_type, &target_video_id, &settings),
+                ctrl.stremio.fetch_streams_detailed(
+                    &addons,
+                    &media_type,
+                    &target_video_id,
+                    &settings,
+                    false
+                ),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &target_video_id)
             );
@@ -1183,7 +1276,7 @@ impl AppController {
         }
     }
 
-    fn reload_streams_for_video(self: &Arc<Self>, video_id: String) {
+    fn reload_streams_for_video(self: &Arc<Self>, video_id: String, bypass_cache: bool) {
         let gen = self.detail_gen.load(Ordering::Acquire);
         let sgen = self.cancel_streams_task();
         let media_type = {
@@ -1216,8 +1309,13 @@ impl AppController {
 
         let task_handle = self.rt.spawn(async move {
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio
-                    .fetch_streams_detailed(&addons, &media_type, &video_id, &settings),
+                ctrl.stremio.fetch_streams_detailed(
+                    &addons,
+                    &media_type,
+                    &video_id,
+                    &settings,
+                    bypass_cache
+                ),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &video_id)
             );
@@ -2308,7 +2406,7 @@ impl AppController {
                     ui.set_detail_can_resume(can_resume);
                 }
                 if !first_id.is_empty() {
-                    ctrl.reload_streams_for_video(first_id);
+                    ctrl.reload_streams_for_video(first_id, false);
                 }
             });
         }
@@ -2328,7 +2426,7 @@ impl AppController {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_detail_can_resume(can_resume);
                 }
-                ctrl.reload_streams_for_video(ep.id.to_string());
+                ctrl.reload_streams_for_video(ep.id.to_string(), false);
             });
         }
         {
@@ -2355,7 +2453,7 @@ impl AppController {
                     .and_then(|g| g.as_ref().map(|c| c.selected_episode_id.clone()))
                     .unwrap_or_default();
                 if !video_id.is_empty() {
-                    ctrl.reload_streams_for_video(video_id);
+                    ctrl.reload_streams_for_video(video_id, true);
                 }
             });
         }
@@ -2649,6 +2747,7 @@ impl AppController {
                     "defaultSubtitleLanguage": s.default_subtitle_language.to_string(),
                     "subtitleScale": s.subtitle_scale,
                     "autoPlayNextEpisode": s.auto_play_next_episode,
+                    "respectAddonOrder": s.respect_addon_order,
                     "hardwareDecoding": s.hardware_decoding.to_string(),
                     "hdrToneMapping": s.hdr_tone_mapping,
                     "interfaceZoom": s.interface_zoom,

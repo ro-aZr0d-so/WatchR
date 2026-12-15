@@ -196,6 +196,18 @@ component SettingsContentPane inherits Flickable {
                     }
                 }
             }
+            SettingRow {
+                label: "Respecter l'ordre des addons";
+                hint: "Priorise les sources selon l'ordre défini dans l'onglet Addons";
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.settings.respect-addon-order;
+                    toggled(v) => {
+                        root.settings.respect-addon-order = v;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
             VerticalLayout {
                 spacing: 8px;
                 Text { text: "Langue audio préférée"; color: Theme.text-primary; font-size: 15px; }

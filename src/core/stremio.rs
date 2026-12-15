@@ -138,10 +138,7 @@ impl StremioClient {
             .map_err(|e| format!("JSON Stremio invalide : {e}"))?;
 
         let mut guard = self.cache.lock().await;
-        if guard.len() > 250 {
-            guard.clear();
-        }
-        guard.insert(url.to_string(), (Instant::now(), ttl, val.clone()));
+        insert_cache_entry(&mut guard, url.to_string(), ttl, val.clone());
         Ok(val)
     }
 
@@ -161,13 +158,7 @@ impl StremioClient {
             extra_str.as_deref(),
         );
         let json = self.fetch_json_cached(&url, CATALOG_TTL, false).await?;
-        let metas_val = json
-            .get("metas")
-            .cloned()
-            .unwrap_or_else(|| Value::Array(Vec::new()));
-        let metas: Vec<CatalogMeta> = serde_json::from_value(metas_val)
-            .map_err(|e| format!("Catalogue invalide : {e}"))?;
-        Ok(metas)
+        Ok(parse_catalog_metas(&json, &addon.id))
     }
 
     pub async fn search_all_addons(
@@ -210,6 +201,7 @@ impl StremioClient {
                     Some(&extra_str),
                 );
                 let http = self.http.clone();
+                let addon_id = addon.id.clone();
                 join_set.spawn(async move {
                     let Ok(res) = http.get(&url).header("Accept", "application/json").send().await
                     else {
@@ -221,11 +213,7 @@ impl StremioClient {
                     let Ok(val) = res.json::<Value>().await else {
                         return Vec::new();
                     };
-                    let metas_val = val
-                        .get("metas")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Array(Vec::new()));
-                    serde_json::from_value::<Vec<CatalogMeta>>(metas_val).unwrap_or_default()
+                    parse_catalog_metas(&val, &addon_id)
                 });
             }
         }
@@ -258,20 +246,111 @@ impl StremioClient {
         if candidates.is_empty() {
             candidates = addons.iter().filter(|a| a.enabled).collect();
         }
+        if candidates.is_empty() {
+            return Err("Métadonnées introuvables auprès des addons actifs.".into());
+        }
 
-        for addon in candidates {
-            let url = build_stremio_resource_url(&addon.base_url, "meta", media_type, media_id, None);
-            if let Ok(json) = self.fetch_json_cached(&url, CATALOG_TTL, false).await {
-                if let Some(meta_val) = json.get("meta").filter(|v| v.is_object()) {
+        let mut completed = vec![false; candidates.len()];
+        let mut pending: Vec<(usize, String)> = Vec::with_capacity(candidates.len());
+        {
+            let mut guard = self.cache.lock().await;
+            for (idx, addon) in candidates.iter().enumerate() {
+                let url = build_stremio_resource_url(
+                    &addon.base_url,
+                    "meta",
+                    media_type,
+                    media_id,
+                    None,
+                );
+                if let Some((fetched_at, item_ttl, val)) = guard.get(&url) {
+                    if fetched_at.elapsed() < *item_ttl {
+                        if let Some(meta_val) = val.get("meta").filter(|v| v.is_object()) {
+                            if let Ok(meta) = serde_json::from_value::<MetaDetail>(meta_val.clone())
+                            {
+                                return Ok(meta);
+                            }
+                        }
+                        completed[idx] = true;
+                        continue;
+                    }
+                    guard.remove(&url);
+                }
+                pending.push((idx, url));
+            }
+        }
+
+        let mut join_set = JoinSet::new();
+        for (idx, url) in pending {
+            let http = self.http.clone();
+            join_set.spawn(async move {
+                let Ok(res) = http.get(&url).header("Accept", "application/json").send().await
+                else {
+                    return (idx, url, None);
+                };
+                if !res.status().is_success() {
+                    return (idx, url, None);
+                }
+                let Ok(val) = res.json::<Value>().await else {
+                    return (idx, url, None);
+                };
+                (idx, url, Some(val))
+            });
+        }
+
+        let mut best: Option<(usize, MetaDetail)> = None;
+        let mut grace_deadline: Option<tokio::time::Instant> = None;
+
+        loop {
+            if let Some((best_idx, _)) = best {
+                if (0..best_idx).all(|i| completed[i]) {
+                    return Ok(best.expect("best checked").1);
+                }
+            }
+
+            let next_res = match grace_deadline {
+                Some(dl) => match tokio::time::timeout_at(dl, join_set.join_next()).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        if let Some((_, meta)) = best.take() {
+                            return Ok(meta);
+                        }
+                        break;
+                    }
+                },
+                None => join_set.join_next().await,
+            };
+
+            let Some(join_res) = next_res else {
+                break;
+            };
+            let Ok((idx, url, maybe_val)) = join_res else {
+                continue;
+            };
+            completed[idx] = true;
+
+            if let Some(val) = maybe_val {
+                {
+                    let mut guard = self.cache.lock().await;
+                    insert_cache_entry(&mut guard, url, CATALOG_TTL, val.clone());
+                }
+                if let Some(meta_val) = val.get("meta").filter(|v| v.is_object()) {
                     if let Ok(meta) = serde_json::from_value::<MetaDetail>(meta_val.clone()) {
-                        return Ok(meta);
+                        if best.as_ref().is_none_or(|(b_idx, _)| idx < *b_idx) {
+                            best = Some((idx, meta));
+                        }
+                        grace_deadline.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + Duration::from_millis(250)
+                        });
                     }
                 }
             }
         }
-        Err("Métadonnées introuvables auprès des addons actifs.".into())
+
+        best.map(|(_, meta)| meta)
+            .ok_or_else(|| "Métadonnées introuvables auprès des addons actifs.".into())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn fetch_streams(
         &self,
         addons: &[LocalInstalledAddon],
@@ -279,23 +358,26 @@ impl StremioClient {
         video_id: &str,
         settings: &UserSettings,
     ) -> Vec<ResolvedStream> {
-        self.fetch_streams_detailed(addons, media_type, video_id, settings)
+        self.fetch_streams_detailed(addons, media_type, video_id, settings, false)
             .await
             .streams
     }
 
-    /// Queries every enabled stream addon in parallel, preserves addon order, parses
-    /// individual `Stream` entries tolerantly, and reports per-addon errors cleanly.
+    /// Queries every enabled stream addon in parallel (with `STREAM_TTL` cache unless `bypass_cache`),
+    /// preserves addon order, parses individual `Stream` entries tolerantly, and reports errors cleanly.
     pub async fn fetch_streams_detailed(
         &self,
         addons: &[LocalInstalledAddon],
         media_type: &str,
         video_id: &str,
         settings: &UserSettings,
+        bypass_cache: bool,
     ) -> StreamFetchReport {
         let mut join_set = JoinSet::new();
         let mut addon_errors = Vec::new();
         let mut addons_queried = 0usize;
+        let mut batches: Vec<(usize, String, String, Vec<StremioStream>)> = Vec::new();
+        let mut empty_addons: Vec<String> = Vec::new();
 
         for (order_idx, addon) in addons.iter().filter(|a| a.enabled).enumerate() {
             if !addon_supports_resource(addon, "stream", media_type, video_id) {
@@ -322,6 +404,24 @@ impl StremioClient {
             addons_queried += 1;
             let url =
                 build_stremio_resource_url(&addon.base_url, "stream", media_type, video_id, None);
+
+            {
+                let mut guard = self.cache.lock().await;
+                if bypass_cache {
+                    guard.remove(&url);
+                } else if let Some((fetched_at, item_ttl, val)) = guard.get(&url) {
+                    if fetched_at.elapsed() < *item_ttl {
+                        let streams = parse_stream_array(val, &addon_name);
+                        if streams.is_empty() {
+                            empty_addons.push(addon_name.clone());
+                        }
+                        batches.push((order_idx, addon_id, addon_name, streams));
+                        continue;
+                    }
+                    guard.remove(&url);
+                }
+            }
+
             let client = self.stream_http.clone();
             tracing::debug!(
                 target: "watchr::stremio",
@@ -349,7 +449,7 @@ impl StremioClient {
                             scrub_secrets_from_text(&e.to_string(), &url)
                         };
                         tracing::warn!(target: "watchr::stremio", addon = %addon_name, error = %msg, "Échec requête /stream");
-                        return (order_idx, addon_id, addon_name, Err(msg));
+                        return (order_idx, addon_id, addon_name, url, Err(msg));
                     }
                 };
 
@@ -362,7 +462,7 @@ impl StremioClient {
                         _ => format!("HTTP {code}"),
                     };
                     tracing::warn!(target: "watchr::stremio", addon = %addon_name, status = code, "Réponse /stream non 2xx");
-                    return (order_idx, addon_id, addon_name, Err(msg));
+                    return (order_idx, addon_id, addon_name, url, Err(msg));
                 }
 
                 let val: Value = match res.json().await {
@@ -370,7 +470,7 @@ impl StremioClient {
                     Err(e) => {
                         let msg = format!("JSON invalide ({e})");
                         tracing::warn!(target: "watchr::stremio", addon = %addon_name, error = %msg, "JSON /stream illisible");
-                        return (order_idx, addon_id, addon_name, Err(msg));
+                        return (order_idx, addon_id, addon_name, url, Err(msg));
                     }
                 };
 
@@ -381,21 +481,22 @@ impl StremioClient {
                     count = streams.len(),
                     "Flux reçus depuis l'addon"
                 );
-                (order_idx, addon_id, addon_name, Ok(streams))
+                (order_idx, addon_id, addon_name, url, Ok((streams, val)))
             });
         }
 
-        let mut batches: Vec<(usize, String, String, Vec<StremioStream>)> = Vec::new();
-        let mut empty_addons: Vec<String> = Vec::new();
         while let Some(res) = join_set.join_next().await {
             match res {
-                Ok((idx, addon_id, addon_name, Ok(streams))) => {
-                    if streams.is_empty() {
+                Ok((idx, addon_id, addon_name, url, Ok((streams, val)))) => {
+                    if !streams.is_empty() {
+                        let mut guard = self.cache.lock().await;
+                        insert_cache_entry(&mut guard, url, STREAM_TTL, val);
+                    } else {
                         empty_addons.push(addon_name.clone());
                     }
                     batches.push((idx, addon_id, addon_name, streams));
                 }
-                Ok((_, _, addon_name, Err(err))) => {
+                Ok((_, _, addon_name, _, Err(err))) => {
                     addon_errors.push(format!("{addon_name} : {err}"));
                 }
                 Err(e) => {
@@ -426,8 +527,9 @@ impl StremioClient {
         }
     }
 
-    /// Follows HTTP 301/302/303/307/308 redirects (TorBox, AIOStreams, CDNs), preserves
-    /// `behaviorHints.proxyHeaders`, probes reachability, and surfaces exact HTTP error codes.
+    /// Follows HTTP 301/302/303/307/308 redirects (TorBox, AIOStreams, CDNs) using `HEAD` first
+    /// to avoid consuming one-time links, falling back to `Range: bytes=0-0` GET when needed,
+    /// passing HLS playlists directly to libmpv.
     pub async fn resolve_playable_url(
         &self,
         raw_url: &str,
@@ -448,104 +550,12 @@ impl StremioClient {
         );
 
         for hop in 0..=MAX_REDIRECT_HOPS {
-            let mut req = self.resolve_http.get(current.as_str());
-            let mut header_map = HeaderMap::new();
-            let mut has_ua = false;
-            for (k, v) in &forward_headers {
-                if k.eq_ignore_ascii_case("user-agent") {
-                    has_ua = true;
-                }
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(v),
-                ) {
-                    header_map.insert(name, val);
-                }
-            }
-            if !has_ua {
-                if let Ok(val) = HeaderValue::from_str(BROWSER_UA) {
-                    header_map.insert(reqwest::header::USER_AGENT, val);
-                }
-            }
-            header_map.insert(reqwest::header::RANGE, HeaderValue::from_static("bytes=0-0"));
-            req = req.headers(header_map);
-
-            let res = req.send().await.map_err(|e| {
-                let msg = if e.is_timeout() {
-                    "Délai dépassé lors de la connexion au flux (timeout). Essayez une autre source."
-                        .to_string()
-                } else {
-                    scrub_secrets_from_text(
-                        &format!("Erreur réseau lors de l'ouverture du flux : {e}"),
-                        current.as_str(),
-                    )
-                };
-                tracing::warn!(target: "watchr::resolve", hop, error = %msg, "Échec connexion flux");
-                msg
-            })?;
-
-            let status = res.status();
-            if is_redirect_status(status) {
-                let Some(loc) = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
-                    tracing::warn!(target: "watchr::resolve", status = status.as_u16(), "Redirection sans en-tête Location");
-                    return Ok(ResolvedPlayableUrl {
-                        url: current.to_string(),
-                        headers: forward_headers,
-                        redirect_hops: hop,
-                    });
-                };
-                if hop == MAX_REDIRECT_HOPS {
-                    return Err(format!(
-                        "Trop de redirections HTTP (>{MAX_REDIRECT_HOPS}). Essayez une autre source."
-                    ));
-                }
-                let next = current
-                    .join(loc.trim())
-                    .map_err(|_| "URL de redirection invalide retournée par l'addon.".to_string())?;
-                if !matches!(next.scheme(), "http" | "https") {
-                    return Err(format!("Redirection vers un protocole non supporté : {}", next.scheme()));
-                }
-                if next.origin() != current.origin() {
-                    strip_sensitive_cross_origin_headers(&mut forward_headers);
-                }
+            if is_hls_url(&current) {
                 tracing::debug!(
                     target: "watchr::resolve",
-                    hop = hop + 1,
-                    status = status.as_u16(),
-                    next_host = %next.host_str().unwrap_or("?"),
-                    "Redirection flux suivie"
-                );
-                current = next;
-                continue;
-            }
-
-            if status.is_success() {
-                let content_type = res
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if content_type.contains("application/json") {
-                    if let Ok(bytes) = res.bytes().await {
-                        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
-                            if let Some(err_txt) = extract_json_error_message(&val) {
-                                tracing::warn!(
-                                    target: "watchr::resolve",
-                                    error = %err_txt,
-                                    "Le résolveur JSON a renvoyé une erreur"
-                                );
-                                return Err(format!("Erreur source : {err_txt}"));
-                            }
-                        }
-                    }
-                }
-                tracing::info!(
-                    target: "watchr::resolve",
                     host = %current.host_str().unwrap_or("?"),
-                    status = status.as_u16(),
                     redirect_hops = hop,
-                    "Flux prêt pour libmpv"
+                    "Flux HLS détecté, passage direct à libmpv"
                 );
                 return Ok(ResolvedPlayableUrl {
                     url: current.to_string(),
@@ -554,7 +564,122 @@ impl StremioClient {
                 });
             }
 
-            // Some servers refuse byte-range probes (405/416/501) while allowing regular GET by libmpv.
+            let head_res = self
+                .resolve_http
+                .head(current.as_str())
+                .headers(build_probe_headers(&forward_headers, false))
+                .send()
+                .await
+                .map_err(|e| map_resolve_error(&e, current.as_str(), hop))?;
+
+            let head_status = head_res.status();
+            if is_redirect_status(head_status) {
+                match resolve_redirect_hop(head_res.headers(), &current, &mut forward_headers, hop)? {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => {
+                        return Ok(ResolvedPlayableUrl {
+                            url: current.to_string(),
+                            headers: forward_headers,
+                            redirect_hops: hop,
+                        });
+                    }
+                }
+            }
+
+            if head_status.is_success() {
+                let is_json = head_res
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+                if is_json {
+                    if let Ok(get_res) = self
+                        .resolve_http
+                        .get(current.as_str())
+                        .headers(build_probe_headers(&forward_headers, false))
+                        .send()
+                        .await
+                    {
+                        check_json_stream_error(get_res).await?;
+                    }
+                }
+                tracing::info!(
+                    target: "watchr::resolve",
+                    host = %current.host_str().unwrap_or("?"),
+                    status = head_status.as_u16(),
+                    redirect_hops = hop,
+                    "Flux prêt pour libmpv (HEAD)"
+                );
+                return Ok(ResolvedPlayableUrl {
+                    url: current.to_string(),
+                    headers: forward_headers,
+                    redirect_hops: hop,
+                });
+            }
+
+            if !matches!(
+                head_status,
+                StatusCode::BAD_REQUEST
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::RANGE_NOT_SATISFIABLE
+                    | StatusCode::NOT_IMPLEMENTED
+            ) {
+                let err = format_http_stream_error(head_status);
+                tracing::warn!(
+                    target: "watchr::resolve",
+                    host = %current.host_str().unwrap_or("?"),
+                    status = head_status.as_u16(),
+                    "Flux rejeté par le serveur (HEAD)"
+                );
+                return Err(err);
+            }
+
+            // Fallback to Range: bytes=0-0 GET for presigned S3/R2 links or servers refusing HEAD.
+            let get_res = self
+                .resolve_http
+                .get(current.as_str())
+                .headers(build_probe_headers(&forward_headers, true))
+                .send()
+                .await
+                .map_err(|e| map_resolve_error(&e, current.as_str(), hop))?;
+
+            let status = get_res.status();
+            if is_redirect_status(status) {
+                match resolve_redirect_hop(get_res.headers(), &current, &mut forward_headers, hop)? {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => {
+                        return Ok(ResolvedPlayableUrl {
+                            url: current.to_string(),
+                            headers: forward_headers,
+                            redirect_hops: hop,
+                        });
+                    }
+                }
+            }
+
+            if status.is_success() {
+                check_json_stream_error(get_res).await?;
+                tracing::info!(
+                    target: "watchr::resolve",
+                    host = %current.host_str().unwrap_or("?"),
+                    status = status.as_u16(),
+                    redirect_hops = hop,
+                    "Flux prêt pour libmpv (GET)"
+                );
+                return Ok(ResolvedPlayableUrl {
+                    url: current.to_string(),
+                    headers: forward_headers,
+                    redirect_hops: hop,
+                });
+            }
+
             if matches!(
                 status,
                 StatusCode::METHOD_NOT_ALLOWED
@@ -589,7 +714,7 @@ impl StremioClient {
 
     /// Routes raw P2P torrent streams (`infoHash` + `fileIdx` + `sources`) to a local
     /// Stremio/torrent streaming server (`WATCHR_TORRENT_SERVER` or `127.0.0.1:11470`) if active,
-    /// otherwise returns an explicit actionable error.
+    /// forwarding `tr=` trackers, otherwise returns an explicit actionable error.
     pub async fn resolve_p2p_stream(
         &self,
         info_hash: &str,
@@ -612,16 +737,22 @@ impl StremioClient {
             .build()
             .unwrap_or_else(|_| self.http.clone());
 
+        let tracker_count = sources
+            .iter()
+            .filter(|s| s.trim_start().starts_with("tracker:"))
+            .count();
+
         for probe_path in ["stats.json", "settings"] {
             let probe_url = format!("{base}/{probe_path}");
             if let Ok(res) = probe_client.get(&probe_url).send().await {
                 if res.status().is_success() {
                     let idx = file_idx.unwrap_or(0).max(0);
-                    let stream_url = format!("{base}/{hash}/{idx}");
+                    let stream_url = build_p2p_server_url(base, hash, idx, sources);
                     tracing::info!(
                         target: "watchr::resolve",
                         server = %base,
                         file_idx = idx,
+                        trackers = tracker_count,
                         "Torrent P2P routé vers serveur local"
                     );
                     return Ok(stream_url);
@@ -630,10 +761,6 @@ impl StremioClient {
         }
 
         let short_hash: String = hash.chars().take(8).collect();
-        let tracker_count = sources
-            .iter()
-            .filter(|s| s.trim_start().starts_with("tracker:"))
-            .count();
         tracing::warn!(
             target: "watchr::resolve",
             info_hash = %short_hash,
@@ -679,11 +806,7 @@ impl StremioClient {
                 let Ok(val) = res.json::<Value>().await else {
                     return Vec::new();
                 };
-                let subs_val = val
-                    .get("subtitles")
-                    .cloned()
-                    .unwrap_or_else(|| Value::Array(Vec::new()));
-                serde_json::from_value::<Vec<SubtitleItem>>(subs_val).unwrap_or_default()
+                parse_subtitle_array(&val)
             });
         }
 
@@ -786,6 +909,195 @@ pub fn addon_supports_resource(
     }
 
     false
+}
+
+fn insert_cache_entry(
+    map: &mut HashMap<String, (Instant, Duration, Value)>,
+    url: String,
+    ttl: Duration,
+    val: Value,
+) {
+    if map.len() >= 250 {
+        map.retain(|_, (fetched_at, item_ttl, _)| fetched_at.elapsed() < *item_ttl);
+    }
+    if map.len() >= 250 {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, (fetched_at, _, _))| *fetched_at)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(url, (Instant::now(), ttl, val));
+}
+
+pub(crate) fn is_hls_url(url: &Url) -> bool {
+    url.path().to_ascii_lowercase().ends_with(".m3u8")
+        || url
+            .query()
+            .is_some_and(|q| q.to_ascii_lowercase().contains("format=hls"))
+}
+
+pub(crate) fn build_p2p_server_url(
+    base: &str,
+    hash: &str,
+    file_idx: i64,
+    sources: &[String],
+) -> String {
+    let base_clean = base.trim_end_matches('/');
+    let mut trackers: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for src in sources {
+        if let Some(tr) = src.trim().strip_prefix("tracker:") {
+            let clean = tr.trim();
+            if !clean.is_empty() && seen.insert(clean) {
+                trackers.push(clean);
+            }
+        }
+    }
+    let path = format!("{base_clean}/{hash}/{file_idx}");
+    if trackers.is_empty() {
+        return path;
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for tr in trackers {
+        ser.append_pair("tr", tr);
+    }
+    format!("{path}?{}", ser.finish())
+}
+
+fn build_probe_headers(forward_headers: &HashMap<String, String>, include_range: bool) -> HeaderMap {
+    let mut header_map = HeaderMap::new();
+    let mut has_ua = false;
+    for (k, v) in forward_headers {
+        if k.eq_ignore_ascii_case("user-agent") {
+            has_ua = true;
+        }
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            header_map.insert(name, val);
+        }
+    }
+    if !has_ua {
+        if let Ok(val) = HeaderValue::from_str(BROWSER_UA) {
+            header_map.insert(reqwest::header::USER_AGENT, val);
+        }
+    }
+    if include_range {
+        header_map.insert(reqwest::header::RANGE, HeaderValue::from_static("bytes=0-0"));
+    }
+    header_map
+}
+
+fn map_resolve_error(e: &reqwest::Error, url: &str, hop: usize) -> String {
+    let msg = if e.is_timeout() {
+        "Délai dépassé lors de la connexion au flux (timeout). Essayez une autre source."
+            .to_string()
+    } else {
+        scrub_secrets_from_text(&format!("Erreur réseau lors de l'ouverture du flux : {e}"), url)
+    };
+    tracing::warn!(target: "watchr::resolve", hop, error = %msg, "Échec connexion flux");
+    msg
+}
+
+fn resolve_redirect_hop(
+    headers: &HeaderMap,
+    current: &Url,
+    forward_headers: &mut HashMap<String, String>,
+    hop: usize,
+) -> Result<Option<Url>, String> {
+    let Some(loc) = headers
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        tracing::warn!(target: "watchr::resolve", "Redirection sans en-tête Location");
+        return Ok(None);
+    };
+    if hop == MAX_REDIRECT_HOPS {
+        return Err(format!(
+            "Trop de redirections HTTP (>{MAX_REDIRECT_HOPS}). Essayez une autre source."
+        ));
+    }
+    let next = current
+        .join(loc.trim())
+        .map_err(|_| "URL de redirection invalide retournée par l'addon.".to_string())?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(format!(
+            "Redirection vers un protocole non supporté : {}",
+            next.scheme()
+        ));
+    }
+    if next.origin() != current.origin() {
+        strip_sensitive_cross_origin_headers(forward_headers);
+    }
+    tracing::debug!(
+        target: "watchr::resolve",
+        hop = hop + 1,
+        next_host = %next.host_str().unwrap_or("?"),
+        "Redirection flux suivie"
+    );
+    Ok(Some(next))
+}
+
+async fn check_json_stream_error(res: reqwest::Response) -> Result<(), String> {
+    let is_json = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+    if is_json {
+        if let Ok(bytes) = res.bytes().await {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(err_txt) = extract_json_error_message(&val) {
+                    tracing::warn!(
+                        target: "watchr::resolve",
+                        error = %err_txt,
+                        "Le résolveur JSON a renvoyé une erreur"
+                    );
+                    return Err(format!("Erreur source : {err_txt}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_catalog_metas(root: &Value, source_label: &str) -> Vec<CatalogMeta> {
+    let Some(arr) = root.get("metas").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        match serde_json::from_value::<CatalogMeta>(item.clone()) {
+            Ok(meta) => out.push(meta),
+            Err(err) => {
+                tracing::warn!(
+                    target: "watchr::stremio",
+                    addon = %source_label,
+                    index = idx,
+                    error = %err,
+                    "Objet CatalogMeta malformé ignoré"
+                );
+            }
+        }
+    }
+    out
+}
+
+fn parse_subtitle_array(root: &Value) -> Vec<SubtitleItem> {
+    let Some(arr) = root.get("subtitles").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Ok(sub) = serde_json::from_value::<SubtitleItem>(item.clone()) {
+            out.push(sub);
+        }
+    }
+    out
 }
 
 fn parse_stream_array(root: &Value, addon_name: &str) -> Vec<StremioStream> {
@@ -953,5 +1265,69 @@ mod tests {
         assert!(!clean.contains_key("Cookie"));
         assert_eq!(clean.get("User-Agent").map(String::as_str), Some("WatchR/1.0"));
         assert_eq!(clean.get("Referer").map(String::as_str), Some("https://origin.example/"));
+    }
+
+    #[test]
+    fn parse_catalog_metas_skips_malformed_entries() {
+        let payload = serde_json::json!({
+            "metas": [
+                { "id": "tt0133093", "type": "movie", "name": "The Matrix" },
+                { "id": 42, "name": "Bad" },
+                { "id": "tt0944947", "type": "series", "name": "Game of Thrones" }
+            ]
+        });
+        let metas = parse_catalog_metas(&payload, "Cinemeta");
+        assert_eq!(metas.len(), 2);
+        assert_eq!(metas[0].id, "tt0133093");
+        assert_eq!(metas[1].id, "tt0944947");
+    }
+
+    #[test]
+    fn is_hls_url_detects_m3u8_and_hls_query() {
+        let m3u8 = Url::parse("https://cdn.example/master.m3u8?token=abc").unwrap();
+        let query_hls = Url::parse("https://cdn.example/play?format=hls&id=1").unwrap();
+        let mp4 = Url::parse("https://cdn.example/movie.mp4").unwrap();
+        assert!(is_hls_url(&m3u8));
+        assert!(is_hls_url(&query_hls));
+        assert!(!is_hls_url(&mp4));
+    }
+
+    #[test]
+    fn build_p2p_server_url_forwards_deduplicated_trackers() {
+        let url = build_p2p_server_url(
+            "http://127.0.0.1:11470/",
+            "deadbeef1234",
+            2,
+            &[
+                "tracker:udp://tracker.opentrackr.org:1337/announce".into(),
+                "tracker:udp://tracker.opentrackr.org:1337/announce".into(),
+                "dht:deadbeef1234".into(),
+                "tracker:https://tracker.example/announce".into(),
+            ],
+        );
+        assert!(url.starts_with("http://127.0.0.1:11470/deadbeef1234/2?"));
+        assert_eq!(url.matches("tr=").count(), 2);
+        assert!(url.contains("tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"));
+        assert!(url.contains("tr=https%3A%2F%2Ftracker.example%2Fannounce"));
+    }
+
+    #[tokio::test]
+    async fn stream_cache_entry_hit_and_bypass() {
+        let client = StremioClient::new();
+        let key = "https://addon.example/stream/movie/tt0133093.json".to_string();
+        let payload = serde_json::json!({
+            "streams": [{ "name": "1080p", "url": "https://cdn.example/1.mkv" }]
+        });
+        {
+            let mut guard = client.cache.lock().await;
+            insert_cache_entry(&mut guard, key.clone(), StremioClient::stream_ttl(), payload);
+        }
+        {
+            let guard = client.cache.lock().await;
+            let (fetched_at, ttl, _) = guard.get(&key).unwrap();
+            assert!(fetched_at.elapsed() < *ttl);
+        }
+        client.clear_cache().await;
+        assert!(client.cache.lock().await.is_empty());
     }
 }

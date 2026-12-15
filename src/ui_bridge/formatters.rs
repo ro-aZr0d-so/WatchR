@@ -405,6 +405,7 @@ pub fn settings_to_ui(
         default_subtitle_language: settings.default_subtitle_language.as_str().into(),
         subtitle_scale: settings.subtitle_scale as i32,
         auto_play_next_episode: settings.auto_play_next_episode,
+        respect_addon_order: settings.respect_addon_order,
         hardware_decoding: settings.hardware_decoding.as_str().into(),
         hdr_tone_mapping: settings.hdr_tone_mapping,
         interface_zoom: settings.interface_zoom as i32,

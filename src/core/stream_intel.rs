@@ -231,6 +231,12 @@ pub fn build_and_rank_streams(
     raw_entries: Vec<(String, String, StremioStream)>,
     settings: &UserSettings,
 ) -> Vec<ResolvedStream> {
+    let mut addon_order: HashMap<String, usize> = HashMap::new();
+    for (addon_id, _, _) in &raw_entries {
+        let next_idx = addon_order.len();
+        addon_order.entry(addon_id.clone()).or_insert(next_idx);
+    }
+
     let items: Vec<ResolvedStream> = raw_entries
         .into_iter()
         .map(|(addon_id, addon_name, stream)| {
@@ -266,11 +272,25 @@ pub fn build_and_rank_streams(
         deduped[idx].is_recommended = true;
     }
 
-    deduped.sort_by(|a, b| {
-        stream_priority_tier(a)
-            .cmp(&stream_priority_tier(b))
-            .then_with(|| b.recommendation_score.cmp(&a.recommendation_score))
-    });
+    if settings.respect_addon_order {
+        deduped.sort_by(|a, b| {
+            let a_err = is_addon_error_stream(&a.stream);
+            let b_err = is_addon_error_stream(&b.stream);
+            let a_ord = addon_order.get(&a.addon_id).copied().unwrap_or(usize::MAX);
+            let b_ord = addon_order.get(&b.addon_id).copied().unwrap_or(usize::MAX);
+            a_err
+                .cmp(&b_err)
+                .then_with(|| a_ord.cmp(&b_ord))
+                .then_with(|| stream_priority_tier(a).cmp(&stream_priority_tier(b)))
+                .then_with(|| b.recommendation_score.cmp(&a.recommendation_score))
+        });
+    } else {
+        deduped.sort_by(|a, b| {
+            stream_priority_tier(a)
+                .cmp(&stream_priority_tier(b))
+                .then_with(|| b.recommendation_score.cmp(&a.recommendation_score))
+        });
+    }
 
     deduped
 }
@@ -366,5 +386,60 @@ mod tests {
         assert!(magnet.contains("&dn=Dune+Part+Two"));
         assert!(magnet.contains("&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"));
         assert!(!magnet.contains("dht%3A"));
+    }
+
+    #[test]
+    fn respects_addon_order_setting_across_addons() {
+        let raw = vec![
+            (
+                "addon1".into(),
+                "AddonOne".into(),
+                StremioStream {
+                    name: Some("TB error".into()),
+                    title: Some("invalid api key".into()),
+                    url: Some("https://addon1.example/err.mkv".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "addon1".into(),
+                "AddonOne".into(),
+                StremioStream {
+                    name: Some("1080p".into()),
+                    title: Some("Movie.2024.1080p.FRENCH".into()),
+                    url: Some("https://addon1.example/1080.mkv".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "addon2".into(),
+                "AddonTwo".into(),
+                StremioStream {
+                    name: Some("[TB+] 4K".into()),
+                    title: Some("Movie.2024.2160p.FRENCH".into()),
+                    url: Some("https://cdn.torbox.app/4k.mkv".into()),
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        let ordered_settings = UserSettings {
+            respect_addon_order: true,
+            ..UserSettings::default()
+        };
+        let ordered = build_and_rank_streams(raw.clone(), &ordered_settings);
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[0].addon_id, "addon1");
+        assert_eq!(ordered[1].addon_id, "addon2");
+        assert_eq!(ordered[2].addon_id, "addon1");
+        assert!(is_addon_error_stream(&ordered[2].stream));
+
+        let global_settings = UserSettings {
+            respect_addon_order: false,
+            ..UserSettings::default()
+        };
+        let global = build_and_rank_streams(raw, &global_settings);
+        assert_eq!(global[0].addon_id, "addon2");
+        assert_eq!(global[1].addon_id, "addon1");
     }
 }
