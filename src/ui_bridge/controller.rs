@@ -20,7 +20,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -193,7 +193,7 @@ impl AppController {
 
     fn refresh_local_views(self: &Arc<Self>) {
         let (addons, library, progress, settings) = {
-            let guard = self.store.lock().unwrap();
+            let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             let addons = guard.list_public_addons();
             let lib: Vec<LibraryEntry> = guard
                 .list_library()
@@ -1107,7 +1107,7 @@ impl AppController {
         self.player.set_event_callback(Arc::new(move |ev| match ev {
             PlayerEvent::State(state) => {
                 let (has_next, next_label, should_save, scrobble_info) = {
-                    let mut guard = ctrl.active_session.lock().unwrap();
+                    let mut guard = ctrl.active_session.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(session) = guard.as_mut() {
                         let has_next = session.next_episode.is_some();
                         let next_label = session
@@ -1174,7 +1174,7 @@ impl AppController {
                 ctrl.persist_progress(&state);
 
                 let (next_ep_opt, scrobble_stop) = {
-                    let guard = ctrl.active_session.lock().unwrap();
+                    let guard = ctrl.active_session.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(session) = guard.as_ref() {
                         (
                             session.next_episode.clone(),
