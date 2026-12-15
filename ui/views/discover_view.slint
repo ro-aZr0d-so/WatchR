@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { CatalogRailData, MediaCardData } from "../types.slint";
 import { HeroBanner } from "../components/hero_banner.slint";
 import { MediaCard } from "../components/media_card.slint";
+import { WatchrButton } from "../components/watchr_input.slint";
 import { Skeleton } from "../components/kit.slint";
 
 export component DiscoverView inherits Rectangle {
@@ -20,10 +21,12 @@ export component DiscoverView inherits Rectangle {
     in property <[MediaCardData]> continue-items;
     in property <[CatalogRailData]> rails;
     in property <bool> loading: false;
+    in property <string> error-message: "";
 
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
     callback resume-play(MediaCardData);
+    callback retry();
 
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 28px : (root.width >= 1800px ? 64px : 48px)));
@@ -65,6 +68,57 @@ export component DiscoverView inherits Rectangle {
                     spacing: 14px;
                     alignment: start;
                     for i in 5: Skeleton { width: root.card-w; height: root.rail-h - 46px; }
+                }
+            }
+
+            if !root.loading && root.error-message != "": Rectangle {
+                x: root.pad;
+                width: parent.width - 2 * root.pad;
+                height: err-box.preferred-height;
+                border-radius: Theme.radius-md;
+                background: #ef44441f;
+                border-width: 1px;
+                border-color: #ef444466;
+
+                err-box := VerticalLayout {
+                    padding: root.phone ? 12px : 14px;
+                    spacing: 10px;
+
+                    if !root.phone: HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.error-message;
+                            color: #fca5a5;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        WatchrButton {
+                            y: (parent.height - self.height) / 2;
+                            label: "Réessayer";
+                            active: true;
+                            clicked => { root.retry(); }
+                        }
+                    }
+
+                    if root.phone: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.error-message;
+                            color: #fca5a5;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            WatchrButton {
+                                label: "Réessayer";
+                                active: true;
+                                clicked => { root.retry(); }
+                            }
+                        }
+                    }
                 }
             }
 

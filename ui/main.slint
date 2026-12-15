@@ -51,6 +51,7 @@ export component MainWindow inherits Window {
     in-out property <[MediaCardData]> continue-items;
     in-out property <[CatalogRailData]> discover-rails;
     in-out property <bool> discover-loading: false;
+    in-out property <string> discover-error: "";
 
     // Explore
     in-out property <string> explore-query: "";
@@ -119,6 +120,9 @@ export component MainWindow inherits Window {
     callback filter-addons();
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
+    in-out property <string> backup-path: "";
+    in-out property <string> backup-status: "";
+    in-out property <bool> backup-busy: false;
 
     // Player
     in-out property <image> video-frame;
@@ -156,6 +160,9 @@ export component MainWindow inherits Window {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback export-backup(string);
+    callback import-backup(string);
+    callback retry-discover();
     callback player-close();
     callback player-toggle-pause();
     callback player-seek-relative(float);
@@ -171,22 +178,28 @@ export component MainWindow inherits Window {
     callback player-switch-stream(int);
     callback player-adjust(string, float);
 
-    if !root.player-open: FocusScope {
+    public function restore-focus() {
+        main-focus.focus();
+    }
+
+    main-focus := FocusScope {
         width: parent.width;
         height: parent.height;
 
         property <bool> phone: root.width < 640px;
         property <bool> compact: root.width < 960px;
 
+        init => { self.focus(); }
+
         key-pressed(event) => {
-            if event.text == Key.F11 {
+            if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
                 return accept;
             }
             reject
         }
 
-        VerticalLayout {
+        if !root.player-open: VerticalLayout {
             width: parent.width;
             height: parent.height;
 
@@ -286,9 +299,11 @@ export component MainWindow inherits Window {
                             continue-items: root.continue-items;
                             rails: root.discover-rails;
                             loading: root.discover-loading;
+                            error-message: root.discover-error;
                             open-detail(m) => { root.open-detail(m); }
                             quick-play(m) => { root.quick-play(m); }
                             resume-play(m) => { root.resume-play(m); }
+                            retry => { root.retry-discover(); }
                         }
 
                         if root.current-page == "explore": ExploreView {
@@ -402,9 +417,14 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             settings <=> root.settings;
                             trakt <=> root.trakt;
+                            backup-path <=> root.backup-path;
+                            backup-status: root.backup-status;
+                            backup-busy: root.backup-busy;
                             save-settings(s) => { root.save-settings(s); }
                             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                             disconnect-trakt => { root.disconnect-trakt(); }
+                            export-backup(p) => { root.export-backup(p); }
+                            import-backup(p) => { root.import-backup(p); }
                         }
                     }
                 }
@@ -415,31 +435,31 @@ export component MainWindow inherits Window {
                 navigate(p) => { root.navigate(p); }
             }
         }
-    }
 
-    if root.player-open: PlayerView {
-        width: parent.width;
-        height: parent.height;
-        video-frame: root.video-frame;
-        state: root.player-state;
-        streams: root.detail-streams;
-        active-stream-index: root.player-active-stream-index;
-        resolving-stream: root.detail-resolving-stream;
-        is-fullscreen: root.is-fullscreen;
-        close-player => { root.player-close(); }
-        toggle-pause => { root.player-toggle-pause(); }
-        seek-relative(s) => { root.player-seek-relative(s); }
-        seek-absolute(s) => { root.player-seek-absolute(s); }
-        set-volume(v) => { root.player-set-volume(v); }
-        toggle-mute => { root.player-toggle-mute(); }
-        select-audio(id) => { root.player-select-audio(id); }
-        select-subtitle(id) => { root.player-select-subtitle(id); }
-        cycle-speed => { root.player-cycle-speed(); }
-        toggle-fullscreen => { root.player-toggle-fullscreen(); }
-        play-next-episode => { root.player-next-episode(); }
-        open-external-mpv => { root.player-open-external(); }
-        switch-stream(idx) => { root.player-switch-stream(idx); }
-        adjust(action, value) => { root.player-adjust(action, value); }
+        if root.player-open: PlayerView {
+            width: parent.width;
+            height: parent.height;
+            video-frame: root.video-frame;
+            state: root.player-state;
+            streams: root.detail-streams;
+            active-stream-index: root.player-active-stream-index;
+            resolving-stream: root.detail-resolving-stream;
+            is-fullscreen: root.is-fullscreen;
+            close-player => { root.player-close(); }
+            toggle-pause => { root.player-toggle-pause(); }
+            seek-relative(s) => { root.player-seek-relative(s); }
+            seek-absolute(s) => { root.player-seek-absolute(s); }
+            set-volume(v) => { root.player-set-volume(v); }
+            toggle-mute => { root.player-toggle-mute(); }
+            select-audio(id) => { root.player-select-audio(id); }
+            select-subtitle(id) => { root.player-select-subtitle(id); }
+            cycle-speed => { root.player-cycle-speed(); }
+            toggle-fullscreen => { root.player-toggle-fullscreen(); }
+            play-next-episode => { root.player-next-episode(); }
+            open-external-mpv => { root.player-open-external(); }
+            switch-stream(idx) => { root.player-switch-stream(idx); }
+            adjust(action, value) => { root.player-adjust(action, value); }
+        }
     }
 
     if root.toast-message != "": Rectangle {

@@ -171,17 +171,6 @@ component DetailInfoPane inherits Flickable {
                         }
                     }
 
-                    Text {
-                        text: root.media.description != ""
-                            ? root.media.description
-                            : (root.loading-meta ? "Chargement des informations..." : "Aucun synopsis disponible.");
-                        color: Theme.text-secondary;
-                        font-size: root.compact ? 13px : 14px;
-                        wrap: word-wrap;
-                        max-height: root.compact ? 60px : 84px;
-                        overflow: elide;
-                    }
-
                     HorizontalLayout {
                         spacing: 10px;
                         padding-top: 4px;
@@ -246,12 +235,14 @@ component DetailInfoPane inherits Flickable {
         }
 
         // Synopsis
-        if root.media.description != "": VerticalLayout {
+        VerticalLayout {
             spacing: 6px;
             Text { text: "SYNOPSIS"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
             Text {
-                text: root.media.description;
-                color: Theme.text-secondary;
+                text: root.media.description != ""
+                    ? root.media.description
+                    : (root.loading-meta ? "Chargement des informations..." : "Aucun synopsis disponible.");
+                color: root.media.description != "" ? Theme.text-secondary : Theme.text-muted;
                 font-size: 14px;
                 wrap: word-wrap;
             }

@@ -7,15 +7,18 @@ component BadgePill inherits Rectangle {
     in property <color> fg: Theme.text-secondary;
 
     height: 22px;
-    width: lbl.preferred-width + 14px;
+    width: Math.min(140px, lbl.preferred-width + 14px);
     border-radius: 5px;
     background: root.bg;
+    clip: true;
 
     lbl := Text {
+        width: Math.min(self.preferred-width, parent.width - 10px);
         text: root.text;
         color: root.fg;
         font-size: 11px;
         font-weight: 700;
+        overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -26,7 +29,7 @@ export component StreamRow inherits Rectangle {
     in property <bool> active: false;
     callback clicked(int);
 
-    min-height: 76px;
+    min-height: 82px;
     border-radius: Theme.radius-md;
     background: root.active ? Theme.accent-soft
         : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
@@ -91,22 +94,48 @@ export component StreamRow inherits Rectangle {
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
+                    min-width: 0px;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
+            if root.stream.addon-name != "" || root.stream.size-label != "" || root.stream.seeders-label != "": HorizontalLayout {
+                spacing: 8px;
                 alignment: start;
 
-                if root.stream.addon-name != "": Text {
+                Text {
                     text: root.stream.addon-name;
                     color: Theme.text-muted;
                     font-size: 11px;
                     overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
+                if root.stream.size-label != "": Text {
+                    text: "💾 " + root.stream.size-label;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-stretch: 0;
+                    min-width: self.preferred-width;
+                    vertical-alignment: center;
+                }
+                if root.stream.seeders-label != "": Text {
+                    text: "👤 " + root.stream.seeders-label;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    horizontal-stretch: 0;
+                    min-width: self.preferred-width;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.stream.languages != "" || root.stream.hdr != "" || root.stream.audio != "" || root.stream.not-web-ready: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
                 if root.stream.languages != "": BadgePill {
                     text: root.stream.languages;
                     bg: Theme.accent-soft;
@@ -117,27 +146,17 @@ export component StreamRow inherits Rectangle {
                     bg: Theme.warning-soft;
                     fg: #fcd34d;
                 }
-                if root.stream.size-label != "": Text {
-                    text: "💾 " + root.stream.size-label;
-                    color: Theme.text-secondary;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                if root.stream.seeders-label != "": Text {
-                    text: "👤 " + root.stream.seeders-label;
+                if root.stream.audio != "" || root.stream.not-web-ready: Text {
+                    text: root.stream.not-web-ready && root.stream.audio != ""
+                        ? (root.stream.audio + " · natif mpv")
+                        : (root.stream.audio != "" ? root.stream.audio : "Lecture native mpv");
                     color: Theme.text-muted;
                     font-size: 11px;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
-            }
-
-            if root.stream.audio != "" || root.stream.not-web-ready: Text {
-                text: root.stream.not-web-ready && root.stream.audio != ""
-                    ? (root.stream.audio + " · natif mpv")
-                    : (root.stream.audio != "" ? root.stream.audio : "Lecture native mpv");
-                color: Theme.text-muted;
-                font-size: 11px;
-                overflow: elide;
             }
         }
 

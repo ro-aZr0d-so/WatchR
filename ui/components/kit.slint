@@ -47,6 +47,7 @@ export component PillSelect inherits Rectangle {
     in property <[string]> options;
     in property <string> prefix;
     in-out property <int> current: 0;
+    in property <length> max-popup-height: 280px;
     callback changed(int);
 
     height: 46px;
@@ -73,37 +74,66 @@ export component PillSelect inherits Rectangle {
 
     t := TouchArea {
         mouse-cursor: pointer;
-        clicked => { popup.show(); }
+        clicked => {
+            if root.options.length > 0 {
+                popup.show();
+            }
+        }
     }
 
     popup := PopupWindow {
         x: 0;
         y: root.height + 6px;
         width: root.width;
+        height: Math.min(root.max-popup-height, Math.max(50px, root.options.length * 38px + 12px));
+        close-policy: close-on-click-outside;
+
         Rectangle {
+            width: parent.width;
+            height: parent.height;
             border-radius: 14px;
             background: Theme.bg-elevated;
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: 24px;
             drop-shadow-color: #00000099;
-            VerticalLayout {
-                padding: 6px;
-                for opt[i] in root.options: Rectangle {
-                    height: 38px;
-                    border-radius: 10px;
-                    background: o.has-hover ? Theme.bg-hover : (i == root.current ? Theme.accent-soft : transparent);
-                    Text {
-                        x: 12px;
-                        text: opt;
-                        color: i == root.current ? Theme.accent-hover : Theme.text-primary;
-                        font-size: 14px;
-                        vertical-alignment: center;
-                    }
-                    o := TouchArea {
-                        clicked => {
-                            root.current = i;
-                            root.changed(i);
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                border-radius: 14px;
+                clip: true;
+
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: opts-col.preferred-height;
+
+                    opts-col := VerticalLayout {
+                        width: parent.width;
+                        padding: 6px;
+                        for opt[i] in root.options: Rectangle {
+                            height: 38px;
+                            border-radius: 10px;
+                            background: o.has-hover ? Theme.bg-hover : (i == root.current ? Theme.accent-soft : transparent);
+                            Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                text: opt;
+                                color: i == root.current ? Theme.accent-hover : Theme.text-primary;
+                                font-size: 14px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            o := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.current = i;
+                                    root.changed(i);
+                                    popup.close();
+                                }
+                            }
                         }
                     }
                 }

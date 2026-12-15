@@ -73,7 +73,7 @@ component SettingRow inherits HorizontalLayout {
         alignment: center;
         horizontal-stretch: 1;
         spacing: 2px;
-        Text { text: root.label; color: Theme.text-primary; font-size: 16px; }
+        Text { text: root.label; color: Theme.text-primary; font-size: 16px; wrap: word-wrap; }
         if root.hint != "": Text { text: root.hint; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
     }
     @children
@@ -100,10 +100,15 @@ component SettingsContentPane inherits Flickable {
     in-out property <TraktStateData> trakt;
     in property <string> section: "interface";
     in property <bool> compact: false;
+    in-out property <string> backup-path: "";
+    in property <string> backup-status: "";
+    in property <bool> backup-busy: false;
 
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback export-backup(string);
+    callback import-backup(string);
 
     content := VerticalLayout {
         width: parent.width;
@@ -246,6 +251,42 @@ component SettingsContentPane inherits Flickable {
                     }
                 }
             }
+            SettingRow {
+                label: "Taille des sous-titres";
+                hint: "Échelle par défaut dans le lecteur (50 % à 250 %)";
+                HorizontalLayout {
+                    height: 36px;
+                    y: (parent.height - self.height) / 2;
+                    spacing: 8px;
+                    WatchrButton {
+                        label: "−";
+                        min-width: 38px;
+                        disabled: root.settings.subtitle-scale <= 50;
+                        clicked => {
+                            root.settings.subtitle-scale = Math.max(50, root.settings.subtitle-scale - 10);
+                            root.save-settings(root.settings);
+                        }
+                    }
+                    Text {
+                        min-width: 52px;
+                        text: root.settings.subtitle-scale + " %";
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    WatchrButton {
+                        label: "+";
+                        min-width: 38px;
+                        disabled: root.settings.subtitle-scale >= 250;
+                        clicked => {
+                            root.settings.subtitle-scale = Math.min(250, root.settings.subtitle-scale + 10);
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+            }
         }
 
         if root.section == "device": VerticalLayout {
@@ -307,6 +348,40 @@ component SettingsContentPane inherits Flickable {
                 }
                 Text { text: "Base SQLite : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
                 Text { text: "Dossier config : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+            }
+            SettingCard {
+                title: "Sauvegarde et restauration";
+                Text {
+                    text: "Exporte ou importe vos addons, bibliothèque, progression et préférences au format JSON. Conservez ce fichier en lieu sûr (peut contenir des jetons personnels).";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                WatchrInput {
+                    text <=> root.backup-path;
+                    placeholder: "Chemin du fichier JSON (vide = sélecteur ou dossier config)";
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    WatchrButton {
+                        label: root.backup-busy ? "En cours..." : "Exporter JSON";
+                        primary: true;
+                        disabled: root.backup-busy;
+                        clicked => { root.export-backup(root.backup-path); }
+                    }
+                    WatchrButton {
+                        label: "Importer JSON";
+                        disabled: root.backup-busy;
+                        clicked => { root.import-backup(root.backup-path); }
+                    }
+                }
+                if root.backup-status != "": Text {
+                    text: root.backup-status;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
             }
         }
 
@@ -379,10 +454,15 @@ export component SettingsView inherits Rectangle {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
     in-out property <string> section: "interface";
+    in-out property <string> backup-path: "";
+    in property <string> backup-status: "";
+    in property <bool> backup-busy: false;
 
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback export-backup(string);
+    callback import-backup(string);
 
     property <bool> stacked: root.width < 880px;
     property <bool> phone: root.width < 580px;
@@ -442,9 +522,14 @@ export component SettingsView inherits Rectangle {
             trakt <=> root.trakt;
             section: root.section;
             compact: false;
+            backup-path <=> root.backup-path;
+            backup-status: root.backup-status;
+            backup-busy: root.backup-busy;
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
+            export-backup(p) => { root.export-backup(p); }
+            import-backup(p) => { root.import-backup(p); }
         }
     }
 
@@ -484,9 +569,14 @@ export component SettingsView inherits Rectangle {
             trakt <=> root.trakt;
             section: root.section;
             compact: true;
+            backup-path <=> root.backup-path;
+            backup-status: root.backup-status;
+            backup-busy: root.backup-busy;
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
+            export-backup(p) => { root.export-backup(p); }
+            import-backup(p) => { root.import-backup(p); }
         }
     }
 }

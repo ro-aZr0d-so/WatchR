@@ -109,8 +109,25 @@ export component PlayerView inherits Rectangle {
     property <bool> compact: root.width < 780px;
     property <bool> phone: root.width < 580px;
     property <duration> last-activity: 0ms;
-    // The HUD stays up while paused, loading, resolving or with a popover open.
-    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || root.streams-panel-open || root.resolving-stream || !root.state.video-ready || root.state.error != "";
+    property <bool> seeking: false;
+    property <float> scrub-ratio: 0.0;
+    property <bool> dragging-volume: false;
+    property <int> drag-volume: 100;
+    // The HUD stays up while paused, loading, resolving, dragging or with a popover open.
+    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || root.streams-panel-open || root.resolving-stream || !root.state.video-ready || root.state.error != "" || root.seeking || root.dragging-volume;
+
+    pure function format-seconds(total: int) -> string {
+        return (Math.floor(Math.max(0, total) / 3600) > 0 ? Math.floor(Math.max(0, total) / 3600) + ":" : "")
+            + (Math.mod(Math.floor(Math.max(0, total) / 60), 60) < 10 ? "0" : "")
+            + Math.mod(Math.floor(Math.max(0, total) / 60), 60)
+            + ":"
+            + (Math.mod(Math.max(0, total), 60) < 10 ? "0" : "")
+            + Math.mod(Math.max(0, total), 60);
+    }
+
+    pure function calc-volume(mx: length, w: length) -> int {
+        return w > 0px ? Math.round(Math.clamp(mx / w, 0.0, 1.0) * 130) : 0;
+    }
 
     function wake() {
         root.last-activity = animation-tick();
@@ -310,6 +327,11 @@ export component PlayerView inherits Rectangle {
         width: parent.width;
         height: root.compact ? 88px : 106px;
         background: @linear-gradient(180deg, #000000d9 0%, #00000000 100%);
+
+        TouchArea {
+            moved => { root.wake(); }
+            clicked => { root.wake(); }
+        }
 
         HorizontalLayout {
             padding-left: root.compact ? 16px : 28px;
@@ -552,6 +574,11 @@ export component PlayerView inherits Rectangle {
         height: root.phone ? 112px : (root.compact ? 124px : 146px);
         background: @linear-gradient(0deg, #000000e6 0%, #00000000 100%);
 
+        TouchArea {
+            moved => { root.wake(); }
+            clicked => { root.wake(); }
+        }
+
         VerticalLayout {
             padding-left: root.phone ? 10px : (root.compact ? 14px : 28px);
             padding-right: root.phone ? 10px : (root.compact ? 14px : 28px);
@@ -563,7 +590,9 @@ export component PlayerView inherits Rectangle {
             HorizontalLayout {
                 spacing: root.phone ? 8px : (root.compact ? 10px : 16px);
                 Text {
-                    text: root.state.time-label;
+                    text: root.seeking && root.state.duration > 0.0
+                        ? root.format-seconds(Math.floor(root.scrub-ratio * root.state.duration))
+                        : root.state.time-label;
                     color: Theme.text-primary;
                     font-size: root.compact ? 12px : 13px;
                     font-weight: 600;
@@ -574,8 +603,8 @@ export component PlayerView inherits Rectangle {
                     height: 20px;
                     horizontal-stretch: 1;
 
-                    property <float> ratio: Math.clamp(root.state.progress-ratio, 0.0, 1.0);
-                    property <length> bar-h: seek-touch.has-hover ? 8px : 5px;
+                    property <float> ratio: root.seeking ? root.scrub-ratio : Math.clamp(root.state.progress-ratio, 0.0, 1.0);
+                    property <length> bar-h: (seek-touch.has-hover || root.seeking) ? 8px : 5px;
 
                     Rectangle {
                         y: (parent.height - self.height) / 2;
@@ -587,7 +616,7 @@ export component PlayerView inherits Rectangle {
                     if seek-touch.has-hover && root.state.duration > 0: Rectangle {
                         x: 0;
                         y: (parent.height - self.height) / 2;
-                        width: seek-touch.mouse-x;
+                        width: Math.clamp(seek-touch.mouse-x, 0px, parent.width);
                         height: parent.bar-h;
                         border-radius: self.height / 2;
                         background: #ffffff30;
@@ -604,7 +633,7 @@ export component PlayerView inherits Rectangle {
                     Rectangle {
                         x: parent.width * parent.ratio - self.width / 2;
                         y: (parent.height - self.height) / 2;
-                        width: seek-touch.has-hover ? 16px : 12px;
+                        width: (seek-touch.has-hover || root.seeking) ? 16px : 12px;
                         height: self.width;
                         border-radius: self.width / 2;
                         background: #ffffff;
@@ -613,19 +642,35 @@ export component PlayerView inherits Rectangle {
                     }
                     seek-touch := TouchArea {
                         mouse-cursor: pointer;
-                        moved => { root.wake(); }
-                        clicked => {
-                            if root.state.duration > 0.0 {
-                                root.seek-absolute(Math.clamp(self.mouse-x / self.width, 0.0, 1.0) * root.state.duration);
+                        moved => {
+                            root.wake();
+                            if root.seeking && self.width > 0px {
+                                root.scrub-ratio = Math.clamp(self.mouse-x / self.width, 0.0, 1.0);
+                            }
+                        }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                root.wake();
+                                if root.state.duration > 0.0 && self.width > 0px {
+                                    root.seeking = true;
+                                    root.scrub-ratio = Math.clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                }
+                            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                if root.seeking {
+                                    root.seeking = false;
+                                    if root.state.duration > 0.0 && self.width > 0px {
+                                        root.scrub-ratio = Math.clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.seek-absolute(root.scrub-ratio * root.state.duration);
+                                    }
+                                }
+                            } else if event.kind == PointerEventKind.cancel {
+                                root.seeking = false;
                             }
                         }
                     }
-                    if seek-touch.has-hover && root.state.duration > 0.0: Rectangle {
-                        property <int> secs: Math.floor(Math.clamp(seek-touch.mouse-x / seek-touch.width, 0, 1) * root.state.duration);
-                        property <int> h: Math.floor(secs / 3600);
-                        property <int> m: Math.mod(Math.floor(secs / 60), 60);
-                        property <int> s: Math.mod(secs, 60);
-                        x: Math.clamp(seek-touch.mouse-x - self.width / 2, 0, parent.width - self.width);
+                    if (seek-touch.has-hover || root.seeking) && root.state.duration > 0.0 && seek-touch.width > 0px: Rectangle {
+                        property <int> secs: Math.floor(Math.clamp(seek-touch.mouse-x / seek-touch.width, 0.0, 1.0) * root.state.duration);
+                        x: Math.clamp(seek-touch.mouse-x - self.width / 2, 0px, parent.width - self.width);
                         y: -30px;
                         width: 68px;
                         height: 24px;
@@ -634,7 +679,7 @@ export component PlayerView inherits Rectangle {
                         border-width: 1px;
                         border-color: Theme.border-strong;
                         Text {
-                            text: (h > 0 ? h + ":" : "") + (h > 0 && m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+                            text: root.format-seconds(parent.secs);
                             color: Theme.text-primary;
                             font-size: 12px;
                             font-weight: 600;
@@ -692,31 +737,62 @@ export component PlayerView inherits Rectangle {
                     // Volume slider, 0–130 % like mpv (hidden on phone widths)
                     if !root.phone: Rectangle {
                         width: root.compact ? 68px : 110px;
-                        property <float> vol: root.state.muted ? 0 : Math.clamp(root.state.volume / 130, 0, 1);
+                        property <float> vol: root.dragging-volume
+                            ? Math.clamp(root.drag-volume / 130.0, 0.0, 1.0)
+                            : (root.state.muted ? 0.0 : Math.clamp(root.state.volume / 130.0, 0.0, 1.0));
+                        property <length> vbar-h: (vol-touch.has-hover || root.dragging-volume) ? 7px : 5px;
                         Rectangle {
                             y: (parent.height - self.height) / 2;
-                            height: 5px;
-                            border-radius: 2.5px;
+                            height: parent.vbar-h;
+                            border-radius: self.height / 2;
                             background: #ffffff38;
                         }
                         Rectangle {
                             x: 0;
                             y: (parent.height - self.height) / 2;
                             width: parent.width * parent.vol;
-                            height: 5px;
-                            border-radius: 2.5px;
+                            height: parent.vbar-h;
+                            border-radius: self.height / 2;
                             background: #ffffff;
                         }
-                        TouchArea {
+                        Rectangle {
+                            x: parent.width * parent.vol - self.width / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: (vol-touch.has-hover || root.dragging-volume) ? 13px : 10px;
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            background: #ffffff;
+                        }
+                        vol-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.set-volume(Math.round(Math.clamp(self.mouse-x / self.width, 0, 1) * 130)); }
+                            moved => {
+                                root.wake();
+                                if root.dragging-volume && self.width > 0px {
+                                    if root.calc-volume(self.mouse-x, self.width) != root.drag-volume {
+                                        root.drag-volume = root.calc-volume(self.mouse-x, self.width);
+                                        root.set-volume(root.drag-volume);
+                                    }
+                                }
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    root.wake();
+                                    if self.width > 0px {
+                                        root.dragging-volume = true;
+                                        root.drag-volume = root.calc-volume(self.mouse-x, self.width);
+                                        root.set-volume(root.drag-volume);
+                                    }
+                                } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) || event.kind == PointerEventKind.cancel {
+                                    root.dragging-volume = false;
+                                }
+                            }
                         }
                         accessible-role: slider;
                         accessible-label: "Volume";
                         accessible-value: root.state.volume + " %";
                     }
                     if !root.compact: Text {
-                        text: root.state.muted ? "Muet" : root.state.volume + " %";
+                        text: root.dragging-volume ? (root.drag-volume + " %") : (root.state.muted ? "Muet" : root.state.volume + " %");
                         color: Theme.text-secondary;
                         font-size: 13px;
                         vertical-alignment: center;

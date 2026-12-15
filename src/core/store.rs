@@ -840,6 +840,38 @@ fn init_and_migrate_db(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Impossible de créer le dossier parent : {e}"))?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("Impossible d'ouvrir le fichier : {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Impossible d'écrire le fichier : {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Impossible de synchroniser le fichier : {e}"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Impossible de restreindre les permissions : {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes).map_err(|e| format!("Impossible d'écrire le fichier : {e}"))
+    }
+}
+
 fn restrict_db_permissions(db_path: &Path) {
     #[cfg(unix)]
     {
@@ -1669,7 +1701,6 @@ impl LocalStandaloneStore {
         merged
     }
 
-    #[allow(dead_code)]
     pub fn export_backup(&self) -> Value {
         json!({
             "version": 1,
@@ -1681,7 +1712,6 @@ impl LocalStandaloneStore {
         })
     }
 
-    #[allow(dead_code)]
     pub fn import_backup(&mut self, payload: Value) -> Value {
         let mut imported_addons = 0usize;
         let mut imported_library = 0usize;
@@ -2242,5 +2272,93 @@ mod tests {
         assert!(!scrubbed.contains("SECRET_TOKEN_99"));
         assert!(!scrubbed.contains("MYKEY123"));
         assert!(scrubbed.contains("[redacted]"));
+    }
+
+    #[test]
+    fn export_and_import_backup_roundtrip_preserves_state() {
+        let src_dir = std::env::temp_dir().join(format!(
+            "watchr-backup-src-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dst_dir = std::env::temp_dir().join(format!(
+            "watchr-backup-dst-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&src_dir);
+        let _ = fs::create_dir_all(&dst_dir);
+
+        let payload = {
+            let mut src = LocalStandaloneStore::open(&src_dir);
+            let _ = src.upsert_addon(
+                "https://addon.example.com/manifest.json".into(),
+                "https://addon.example.com".into(),
+                json!({
+                    "id": "org.example.addon",
+                    "version": "1.2.3",
+                    "name": "Example",
+                    "resources": ["stream"],
+                    "types": ["movie"]
+                }),
+            );
+            let _ = src.upsert_library(json!({
+                "id": "tt0133093",
+                "type": "movie",
+                "name": "The Matrix"
+            }));
+            let _ = src.upsert_progress(json!({
+                "mediaId": "tt0133093",
+                "type": "movie",
+                "name": "The Matrix",
+                "currentTime": 420.0,
+                "duration": 8160.0
+            }));
+            src.update_settings(json!({
+                "subtitleScale": 140,
+                "respectAddonOrder": false
+            }));
+            src.export_backup()
+        };
+
+        let mut dst = LocalStandaloneStore::open(&dst_dir);
+        let report = dst.import_backup(payload);
+        assert_eq!(
+            report.get("imported").and_then(|v| v.get("addons")).and_then(Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            report.get("imported").and_then(|v| v.get("library")).and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            report.get("imported").and_then(|v| v.get("progress")).and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            report.get("imported").and_then(|v| v.get("settings")).and_then(Value::as_bool),
+            Some(true)
+        );
+        assert!(dst.is_in_library("movie", "tt0133093"));
+        assert!(dst.find_addon("org.example.addon").is_some());
+        let settings = dst.typed_settings();
+        assert_eq!(settings.subtitle_scale, 140);
+        assert!(!settings.respect_addon_order);
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_file_enforces_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-privfile-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let target = tmp.join("nested/backup.json");
+        write_private_file(&target, b"{\"version\":1}").unwrap();
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
