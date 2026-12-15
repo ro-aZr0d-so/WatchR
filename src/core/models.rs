@@ -345,4 +345,6 @@ pub struct ProgressEntry {
     pub last_stream_name: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub watched: bool,
 }

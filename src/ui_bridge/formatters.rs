@@ -117,7 +117,7 @@ pub fn progress_entry_to_card(entry: &ProgressEntry) -> MediaCardData {
     }
 }
 
-pub fn episode_to_item(ep: &EpisodeVideo) -> EpisodeItemData {
+pub fn episode_to_item(ep: &EpisodeVideo, watched: &std::collections::HashSet<(i64, i64)>) -> EpisodeItemData {
     let s = ep.season.unwrap_or(1);
     let e = ep.episode.unwrap_or(1);
     let released = ep
@@ -133,6 +133,7 @@ pub fn episode_to_item(ep: &EpisodeVideo) -> EpisodeItemData {
         summary: ep.summary().into(),
         released: released.into(),
         code: format!("S{s:02}E{e:02}").into(),
+        watched: watched.contains(&(s, e)),
     }
 }
 

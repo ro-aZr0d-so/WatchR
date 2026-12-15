@@ -17,7 +17,7 @@ use crate::ui_bridge::formatters::{
 use crate::{CatalogRailData, MainWindow, MediaCardData, SettingsData};
 use serde_json::json;
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -191,6 +191,20 @@ impl AppController {
             .unwrap_or_default()
     }
 
+    /// (season, episode) pairs of `media_id` marked watched in local progress.
+    fn watched_episodes(&self, media_id: &str) -> HashSet<(i64, i64)> {
+        let Ok(store) = self.store.lock() else {
+            return HashSet::new();
+        };
+        store
+            .list_progress()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
+            .filter(|p| p.watched && p.media_id == media_id)
+            .filter_map(|p| Some((p.season?, p.episode?)))
+            .collect()
+    }
+
     fn refresh_local_views(self: &Arc<Self>) {
         let (addons, library, progress, settings) = {
             let guard = self.store.lock().unwrap();
@@ -213,7 +227,7 @@ impl AppController {
 
         let continue_urls: Vec<(usize, String)> = progress
             .iter()
-            .filter(|p| p.current_time > 5.0)
+            .filter(|p| p.current_time > 5.0 && !p.watched)
             .take(15)
             .enumerate()
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
@@ -238,7 +252,7 @@ impl AppController {
             let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
             let continue_cards: Vec<_> = progress
                 .iter()
-                .filter(|p| p.current_time > 5.0)
+                .filter(|p| p.current_time > 5.0 && !p.watched)
                 .take(15)
                 .map(progress_entry_to_card)
                 .collect();
@@ -722,6 +736,7 @@ impl AppController {
                     }
                 }
 
+                let watched = ctrl.watched_episodes(&media_id);
                 let weak_ui = ctrl.ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak_ui.upgrade() else {
@@ -735,7 +750,7 @@ impl AppController {
                     updated.poster_url = poster_url_ui.into();
                     updated.backdrop_url = backdrop_url_ui.into();
 
-                    let ui_eps: Vec<_> = season_eps.iter().map(episode_to_item).collect();
+                    let ui_eps: Vec<_> = season_eps.iter().map(|ep| episode_to_item(ep, &watched)).collect();
                     ui.set_detail_loading_meta(false);
                     ui.set_detail_media(updated);
                     ui.set_detail_genres(genres_txt.into());
@@ -1417,7 +1432,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_detail_select_season(move |season| {
-                let eps: Vec<_> = {
+                let eps = {
                     let Ok(guard) = ctrl.detail.lock() else {
                         return;
                     };
@@ -1431,10 +1446,12 @@ impl AppController {
                         .cloned()
                         .collect();
                     list.sort_by_key(|e| e.episode.unwrap_or(0));
-                    list
+                    (list, ctx.media_id.clone())
                 };
+                let (eps, media_id) = eps;
+                let watched = ctrl.watched_episodes(&media_id);
                 let first_id = eps.first().map(|e| e.id.clone()).unwrap_or_default();
-                let ui_eps: Vec<_> = eps.iter().map(episode_to_item).collect();
+                let ui_eps: Vec<_> = eps.iter().map(|ep| episode_to_item(ep, &watched)).collect();
                 if let Some(ui) = weak.upgrade() {
                     ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
                     ui.set_detail_selected_episode_id(first_id.clone().into());
