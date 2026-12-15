@@ -153,6 +153,7 @@ export component DiscoverView inherits Rectangle {
                         for item in root.continue-items: MediaCard {
                             card-width: root.card-w;
                             item: item;
+                            show-play: true;
                             clicked(m) => { root.resume-play(m); }
                         }
                     }

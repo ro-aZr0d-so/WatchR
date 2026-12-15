@@ -107,25 +107,21 @@ export component TopBar inherits Rectangle {
             }
         }
 
-        // Player status badge + fullscreen
+        // Player warning (only when libmpv is missing) + fullscreen
         HorizontalLayout {
             alignment: end;
             spacing: root.phone ? 4px : 8px;
-            Rectangle {
+            if !root.libmpv-ready: Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: root.tight ? 26px : (badge.preferred-width + 24px);
                 height: root.phone ? 26px : 32px;
                 border-radius: self.height / 2;
-                background: root.libmpv-ready ? #22c55e1f : #ef44441f;
+                background: #ef44441f;
                 border-width: 1px;
-                border-color: root.libmpv-ready ? #22c55e55 : #ef444455;
+                border-color: #ef444455;
                 badge := Text {
-                    text: root.tight
-                        ? "●"
-                        : (root.compact
-                            ? (root.libmpv-ready ? "● Prêt" : "● Absent")
-                            : (root.libmpv-ready ? "● Lecteur prêt" : "● libmpv absent"));
-                    color: root.libmpv-ready ? #4ade80 : #f87171;
+                    text: root.tight ? "●" : (root.compact ? "● Absent" : "● libmpv absent");
+                    color: #f87171;
                     font-size: 12px;
                     font-weight: 600;
                 }

@@ -5,6 +5,7 @@ export component MediaCard inherits Rectangle {
     in property <MediaCardData> item;
     in property <bool> selected: false;
     in property <length> card-width: 164px;
+    in property <bool> show-play: false;
     callback clicked(MediaCardData);
 
     property <length> poster-height: Math.round(root.card-width * 1.48 / 1px) * 1px;
@@ -103,6 +104,24 @@ export component MediaCard inherits Rectangle {
                     width: parent.width * Math.clamp(root.item.progress-ratio, 0.0, 1.0);
                     height: parent.height;
                     background: Theme.accent;
+                }
+            }
+
+            // Resume affordance; the whole poster stays clickable.
+            if root.show-play: Rectangle {
+                width: touch.has-hover ? 54px : 46px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: touch.has-hover ? Theme.accent-hover : #f25426e6;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: #00000099;
+                animate width, background { duration: 120ms; }
+                Image {
+                    x: (parent.width - self.width) / 2 + 2px;
+                    source: @image-url("../../assets/icons/play.svg");
+                    width: parent.width * 0.4;
+                    height: self.width;
+                    colorize: #ffffff;
                 }
             }
 
