@@ -2,6 +2,82 @@ import { Theme } from "../theme.slint";
 import { PlayerStateData } from "../types.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
 
+// Round translucent HUD button: icon, or short text when no icon fits.
+component HudButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> label;
+    in property <length> size: 44px;
+    in property <bool> primary: false;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: root.text != "" && root.size < 50px ? Math.max(root.size, txt.preferred-width + 24px) : root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.primary ? (t.has-hover ? Theme.accent-hover : Theme.accent)
+        : root.active ? #f254262e
+        : t.has-hover ? #ffffff24 : #ffffff12;
+    border-width: root.primary ? 0 : 1px;
+    border-color: root.active ? Theme.accent : #ffffff26;
+    animate background { duration: 120ms; }
+
+    if root.text == "": Image {
+        source: root.icon;
+        width: root.size * 0.42;
+        height: root.size * 0.42;
+        colorize: root.active ? Theme.accent : #ffffff;
+    }
+    txt := Text {
+        visible: root.text != "";
+        text: root.text;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
+component TrackOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 10px;
+    background: root.selected ? #f254261f : (t.has-hover ? #ffffff14 : transparent);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.text-primary : Theme.text-secondary;
+            font-size: 14px;
+            font-weight: root.selected ? 600 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.selected: Image {
+            source: @image-url("../../assets/icons/check.svg");
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.accent;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component PlayerView inherits Rectangle {
     in property <image> video-frame;
     in property <PlayerStateData> state;
@@ -22,6 +98,17 @@ export component PlayerView inherits Rectangle {
     callback play-next-episode();
     callback open-external-mpv();
 
+    property <duration> last-activity: 0ms;
+    // The HUD stays up while paused, loading or with the tracks panel open.
+    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || !root.state.video-ready || root.state.error != "";
+
+    function wake() {
+        root.last-activity = animation-tick();
+        root.hud-visible = true;
+    }
+
+    init => { root.wake(); }
+
     background: #000000;
 
     // Video texture rendered directly by libmpv into the OpenGL FBO
@@ -32,69 +119,14 @@ export component PlayerView inherits Rectangle {
         image-fit: contain;
     }
 
-    // Center buffering / error notice
-    if root.state.error != "": Rectangle {
-        width: 520px;
-        height: 190px;
-        border-radius: Theme.radius-lg;
-        background: #0e131dee;
-        border-width: 1px;
-        border-color: Theme.danger;
-
-        VerticalLayout {
-            padding: 20px;
-            spacing: 10px;
-            alignment: center;
-            Text {
-                text: "Erreur de lecture";
-                color: #fca5a5;
-                font-size: 16px;
-                font-weight: 700;
+    // Auto-hide the HUD after 3 s without activity (Stremio behaviour).
+    Timer {
+        interval: 500ms;
+        running: root.hud-visible && !root.hud-pinned;
+        triggered => {
+            if animation-tick() - root.last-activity > 3s {
+                root.hud-visible = false;
             }
-            Text {
-                text: root.state.error;
-                color: Theme.text-primary;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-            if root.state.install-hint != "": Text {
-                text: root.state.install-hint;
-                color: Theme.text-secondary;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 10px;
-                WatchrButton {
-                    label: "Fermer";
-                    clicked => { root.close-player(); }
-                }
-                WatchrButton {
-                    label: "Lecteur externe mpv";
-                    primary: true;
-                    clicked => { root.open-external-mpv(); }
-                }
-            }
-        }
-    }
-
-    if root.state.error == "" && (!root.state.video-ready || root.state.buffering): Rectangle {
-        width: 240px;
-        height: 46px;
-        border-radius: 23px;
-        background: #0e131dcc;
-        border-width: 1px;
-        border-color: Theme.border-subtle;
-
-        Text {
-            text: root.state.cache-percent > 0 ?
-                  ("Mise en cache " + root.state.cache-percent + "%...") :
-                  "Chargement du flux...";
-            color: Theme.text-primary;
-            font-size: 13px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
     }
 
@@ -104,7 +136,7 @@ export component PlayerView inherits Rectangle {
         height: parent.height;
 
         key-pressed(event) => {
-            root.hud-visible = true;
+            root.wake();
             if event.text == " " {
                 root.toggle-pause();
                 return accept;
@@ -137,15 +169,82 @@ export component PlayerView inherits Rectangle {
         }
 
         TouchArea {
-            moved => {
-                root.hud-visible = true;
-            }
+            mouse-cursor: root.hud-visible ? MouseCursor.default : MouseCursor.none;
+            moved => { root.wake(); }
             clicked => {
                 focus.focus();
-                root.hud-visible = !root.hud-visible;
+                if root.tracks-panel-open {
+                    root.tracks-panel-open = false;
+                } else {
+                    root.toggle-pause();
+                }
+                root.wake();
             }
-            double-clicked => {
-                root.toggle-fullscreen();
+            double-clicked => { root.toggle-fullscreen(); }
+        }
+    }
+
+    // Loading notice
+    if root.state.error == "" && (!root.state.video-ready || root.state.buffering): Rectangle {
+        width: 260px;
+        height: 120px;
+        VerticalLayout {
+            spacing: 16px;
+            alignment: center;
+            Rectangle {
+                width: 46px;
+                height: 46px;
+                x: (parent.width - self.width) / 2;
+                border-radius: 23px;
+                border-width: 4px;
+                border-color: #ffffff1f;
+                Rectangle {
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Theme.accent;
+                    x: parent.width / 2 - 6px + 19px * cos(animation-tick() / 1000ms * 360deg);
+                    y: parent.height / 2 - 6px + 19px * sin(animation-tick() / 1000ms * 360deg);
+                }
+            }
+            Text {
+                text: root.state.cache-percent > 0 ? ("Mise en cache " + root.state.cache-percent + " %") : "Chargement du flux…";
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // Error card
+    if root.state.error != "": Rectangle {
+        width: Math.min(560px, parent.width - 48px);
+        height: err-layout.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: #0e131df2;
+        border-width: 1px;
+        border-color: #ef444466;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000099;
+
+        err-layout := VerticalLayout {
+            padding: 26px;
+            spacing: 12px;
+            Text { text: "Erreur de lecture"; color: #fca5a5; font-size: 18px; font-weight: 700; }
+            Text { text: root.state.error; color: Theme.text-primary; font-size: 14px; wrap: word-wrap; }
+            if root.state.install-hint != "": Text {
+                text: root.state.install-hint;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                padding-top: 6px;
+                alignment: start;
+                WatchrButton { label: "Fermer"; clicked => { root.close-player(); } }
+                WatchrButton { label: "Lecteur externe mpv"; primary: true; clicked => { root.open-external-mpv(); } }
             }
         }
     }
@@ -155,101 +254,87 @@ export component PlayerView inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: 76px;
-        background: @linear-gradient(180deg, #000000cc 0%, #00000000 100%);
+        height: 110px;
+        background: @linear-gradient(180deg, #000000d9 0%, #00000000 100%);
 
         HorizontalLayout {
-            padding: 18px;
-            spacing: 14px;
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 22px;
+            padding-bottom: 40px;
+            spacing: 18px;
 
-            WatchrButton {
-                label: "← Quitter";
+            HudButton {
+                icon: @image-url("../../assets/icons/chevron-left.svg");
+                label: "Quitter le lecteur";
                 clicked => { root.close-player(); }
             }
 
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
+                spacing: 2px;
                 Text {
                     text: root.state.title;
                     color: Theme.text-primary;
-                    font-size: 16px;
+                    font-size: 20px;
                     font-weight: 700;
                     overflow: elide;
                 }
                 if root.state.tech-summary != "": Text {
                     text: root.state.tech-summary;
                     color: Theme.text-secondary;
-                    font-size: 11px;
+                    font-size: 12px;
                     overflow: elide;
                 }
             }
 
-            if root.state.has-next-episode: WatchrButton {
-                label: "Épisode suivant →";
-                primary: true;
-                clicked => { root.play-next-episode(); }
-            }
-
-            WatchrButton {
-                label: "Pistes (" + root.state.audio-tracks.length + " / " + root.state.subtitle-tracks.length + ")";
-                active: root.tracks-panel-open;
-                clicked => { root.tracks-panel-open = !root.tracks-panel-open; }
-            }
-
-            WatchrButton {
-                label: "mpv externe";
+            HudButton {
+                text: "mpv";
+                label: "Ouvrir dans mpv externe";
                 clicked => { root.open-external-mpv(); }
             }
         }
     }
 
-    // Track selector drawer
+    // Track selector panel
     if root.hud-visible && root.tracks-panel-open: Rectangle {
-        x: parent.width - 360px;
-        y: 82px;
+        x: parent.width - self.width - 28px;
+        y: parent.height - self.height - 130px;
         width: 340px;
-        height: Math.min(440px, parent.height - 210px);
+        height: Math.min(460px, parent.height - 260px);
         border-radius: Theme.radius-lg;
-        background: #151c2af2;
+        background: #0e131df2;
         border-width: 1px;
         border-color: Theme.border-strong;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000099;
 
+        TouchArea {}  // swallow clicks so they don't toggle pause underneath
         Flickable {
-            width: parent.width;
-            height: parent.height;
             VerticalLayout {
                 padding: 16px;
-                spacing: 10px;
-                width: parent.width;
+                spacing: 4px;
+                alignment: start;
 
-                Text {
-                    text: "Audio";
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 700;
-                }
-                for tr in root.state.audio-tracks: WatchrButton {
-                    label: (tr.selected ? "✓ " : "") + tr.label;
-                    active: tr.selected;
+                Text { text: "AUDIO"; color: Theme.text-muted; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+                if root.state.audio-tracks.length == 0: Text { text: "Aucune piste"; color: Theme.text-muted; font-size: 13px; }
+                for tr in root.state.audio-tracks: TrackOption {
+                    label: tr.label;
+                    selected: tr.selected;
                     clicked => { root.select-audio(tr.id); }
                 }
 
-                Rectangle { height: 6px; }
-                Text {
-                    text: "Sous-titres";
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 700;
-                }
-                WatchrButton {
-                    label: (root.state.active-subtitle-id <= 0 ? "✓ " : "") + "Désactivés";
-                    active: root.state.active-subtitle-id <= 0;
+                Rectangle { height: 12px; }
+                Text { text: "SOUS-TITRES"; color: Theme.text-muted; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+                TrackOption {
+                    label: "Désactivés";
+                    selected: root.state.active-subtitle-id <= 0;
                     clicked => { root.select-subtitle(-1); }
                 }
-                for st in root.state.subtitle-tracks: WatchrButton {
-                    label: (st.selected ? "✓ " : "") + st.label;
-                    active: st.selected;
+                for st in root.state.subtitle-tracks: TrackOption {
+                    label: st.label;
+                    selected: st.selected;
                     clicked => { root.select-subtitle(st.id); }
                 }
             }
@@ -259,94 +344,184 @@ export component PlayerView inherits Rectangle {
     // Bottom HUD bar
     if root.hud-visible: Rectangle {
         x: 0;
-        y: parent.height - 104px;
+        y: parent.height - self.height;
         width: parent.width;
-        height: 104px;
-        background: @linear-gradient(0deg, #000000dd 0%, #00000000 100%);
+        height: 150px;
+        background: @linear-gradient(0deg, #000000e6 0%, #00000000 100%);
 
         VerticalLayout {
-            padding: 18px;
-            spacing: 12px;
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 40px;
+            padding-bottom: 22px;
+            spacing: 14px;
 
-            // Seek bar
-            seek-bar := Rectangle {
-                height: 14px;
-                background: transparent;
-
+            // Seek bar with elapsed / total labels
+            HorizontalLayout {
+                spacing: 16px;
+                Text {
+                    text: root.state.time-label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    min-width: 56px;
+                }
                 Rectangle {
-                    y: 4px;
-                    width: parent.width;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: #ffffff33;
+                    height: 20px;
+                    horizontal-stretch: 1;
+
+                    property <float> ratio: Math.clamp(root.state.progress-ratio, 0.0, 1.0);
+                    property <length> bar-h: seek-touch.has-hover ? 8px : 5px;
 
                     Rectangle {
-                        width: parent.width * Math.clamp(root.state.progress-ratio, 0.0, 1.0);
-                        height: parent.height;
-                        border-radius: 3px;
-                        background: Theme.accent;
+                        y: (parent.height - self.height) / 2;
+                        height: parent.bar-h;
+                        border-radius: self.height / 2;
+                        background: #ffffff38;
+                        animate height { duration: 100ms; }
                     }
-                }
-
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        if root.state.duration > 0.0 {
-                            root.seek-absolute((self.mouse-x / self.width) * root.state.duration);
+                    if seek-touch.has-hover && root.state.duration > 0: Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: seek-touch.mouse-x;
+                        height: parent.bar-h;
+                        border-radius: self.height / 2;
+                        background: #ffffff30;
+                    }
+                    Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width * parent.ratio;
+                        height: parent.bar-h;
+                        border-radius: self.height / 2;
+                        background: Theme.accent;
+                        animate height { duration: 100ms; }
+                    }
+                    Rectangle {
+                        x: parent.width * parent.ratio - self.width / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: seek-touch.has-hover ? 16px : 12px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: #ffffff;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-color: Theme.accent-glow;
+                    }
+                    seek-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        moved => { root.wake(); }
+                        clicked => {
+                            if root.state.duration > 0.0 {
+                                root.seek-absolute(Math.clamp(self.mouse-x / self.width, 0.0, 1.0) * root.state.duration);
+                            }
                         }
                     }
+                }
+                Text {
+                    text: root.state.duration-label;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    min-width: 56px;
                 }
             }
 
             // Transport controls
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 12px;
+                alignment: space-between;
 
-                WatchrButton {
-                    label: root.state.paused ? "▶" : "❚❚";
-                    primary: true;
-                    clicked => { root.toggle-pause(); }
-                }
-                WatchrButton {
-                    label: "-10s";
-                    clicked => { root.seek-relative(-10.0); }
-                }
-                WatchrButton {
-                    label: "+10s";
-                    clicked => { root.seek-relative(10.0); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    HudButton {
+                        size: 52px;
+                        primary: true;
+                        icon: root.state.paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg");
+                        label: root.state.paused ? "Lecture" : "Pause";
+                        clicked => { root.toggle-pause(); }
+                    }
+                    HudButton {
+                        y: 4px;
+                        icon: @image-url("../../assets/icons/rotate-ccw.svg");
+                        label: "Reculer de 10 secondes";
+                        clicked => { root.seek-relative(-10.0); }
+                    }
+                    HudButton {
+                        y: 4px;
+                        icon: @image-url("../../assets/icons/rotate-cw.svg");
+                        label: "Avancer de 10 secondes";
+                        clicked => { root.seek-relative(10.0); }
+                    }
+                    HudButton {
+                        y: 4px;
+                        icon: root.state.muted || root.state.volume == 0 ? @image-url("../../assets/icons/volume-x.svg") : @image-url("../../assets/icons/volume.svg");
+                        label: root.state.muted ? "Réactiver le son" : "Couper le son";
+                        clicked => { root.toggle-mute(); }
+                    }
+                    // Volume slider, 0–130 % like mpv
+                    Rectangle {
+                        width: 120px;
+                        property <float> vol: root.state.muted ? 0 : Math.clamp(root.state.volume / 130, 0, 1);
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: #ffffff38;
+                        }
+                        Rectangle {
+                            x: 0;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width * parent.vol;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: #ffffff;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-volume(Math.round(Math.clamp(self.mouse-x / self.width, 0, 1) * 130)); }
+                        }
+                        accessible-role: slider;
+                        accessible-label: "Volume";
+                        accessible-value: root.state.volume + " %";
+                    }
+                    Text {
+                        text: root.state.muted ? "Muet" : root.state.volume + " %";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
                 }
 
-                Text {
-                    text: root.state.time-label + " / " + root.state.duration-label;
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                WatchrButton {
-                    label: root.state.muted ? "🔇 Muet" : ("🔊 " + root.state.volume + "%");
-                    clicked => { root.toggle-mute(); }
-                }
-                WatchrButton {
-                    label: "-";
-                    min-width: 38px;
-                    clicked => { root.set-volume(Math.max(0, root.state.volume - 10)); }
-                }
-                WatchrButton {
-                    label: "+";
-                    min-width: 38px;
-                    clicked => { root.set-volume(Math.min(130, root.state.volume + 10)); }
-                }
-                WatchrButton {
-                    label: root.state.speed + "x";
-                    clicked => { root.cycle-speed(); }
-                }
-                WatchrButton {
-                    label: root.is-fullscreen ? "⤓ Fenêtre" : "⤢ Plein écran";
-                    clicked => { root.toggle-fullscreen(); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    if root.state.has-next-episode: HudButton {
+                        y: 4px;
+                        icon: @image-url("../../assets/icons/skip-forward.svg");
+                        label: "Épisode suivant";
+                        clicked => { root.play-next-episode(); }
+                    }
+                    HudButton {
+                        y: 4px;
+                        text: root.state.speed + "x";
+                        label: "Vitesse de lecture";
+                        clicked => { root.cycle-speed(); }
+                    }
+                    HudButton {
+                        y: 4px;
+                        icon: @image-url("../../assets/icons/captions.svg");
+                        label: "Pistes audio et sous-titres";
+                        active: root.tracks-panel-open;
+                        clicked => { root.tracks-panel-open = !root.tracks-panel-open; }
+                    }
+                    HudButton {
+                        y: 4px;
+                        icon: root.is-fullscreen ? @image-url("../../assets/icons/minimize.svg") : @image-url("../../assets/icons/maximize.svg");
+                        label: root.is-fullscreen ? "Quitter le plein écran" : "Plein écran";
+                        clicked => { root.toggle-fullscreen(); }
+                    }
                 }
             }
         }
