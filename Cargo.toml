@@ -5,7 +5,7 @@ edition = "2021"
 description = "WatchR — Application desktop 100 % Rust native avec Slint et libmpv intégré"
 
 [dependencies]
-slint = { version = "1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg"] }
+slint = { version = "1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "unstable-winit-030"] }
 glow = "0.16"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }

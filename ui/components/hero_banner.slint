@@ -17,13 +17,17 @@ export component HeroBanner inherits Rectangle {
     callback toggle-library();
     callback trailer();
 
+    property <bool> phone: root.width < 580px;
+    property <bool> compact: root.width < 940px;
+    property <length> pad: root.phone ? 14px : (root.width < 760px ? 18px : (root.width < 1100px ? 32px : (root.width >= 1800px ? 64px : 52px)));
+
     Timer {
         interval: 8s;
         running: !root.paused && root.count > 1;
         triggered => { root.goto(root.index + 1); }
     }
 
-    height: 560px;
+    height: Math.clamp(root.width * 0.38, 250px, 540px);
     clip: true;
 
     if root.has-backdrop: Image {
@@ -43,82 +47,88 @@ export component HeroBanner inherits Rectangle {
     Rectangle {
         y: parent.height - self.height;
         width: parent.width;
-        height: 160px;
+        height: 140px;
         background: @linear-gradient(0deg, #0e131d 0%, #0e131d00 100%);
     }
 
     VerticalLayout {
-        padding-left: 60px;
-        padding-right: 60px;
-        padding-bottom: 56px;
-        spacing: 18px;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-bottom: root.phone ? 18px : (root.compact ? 24px : 44px);
+        spacing: root.phone ? 8px : (root.compact ? 12px : 16px);
         alignment: end;
 
         Text {
             text: root.item.title != "" ? root.item.title : "WatchR";
             color: Theme.text-primary;
-            font-size: 46px;
+            font-size: root.phone ? 22px : (root.width < 780px ? 28px : (root.compact ? 36px : 44px));
             font-weight: 800;
-            letter-spacing: 1px;
+            letter-spacing: 0.6px;
             overflow: elide;
         }
 
         HorizontalLayout {
-            spacing: 18px;
+            spacing: root.phone ? 10px : 14px;
             alignment: start;
             if root.item.year != "": Text {
                 text: root.item.year;
                 color: Theme.text-primary;
-                font-size: 18px;
+                font-size: root.phone ? 13px : (root.compact ? 14px : 17px);
             }
             if root.item.rating != "": Text {
                 text: "★ " + root.item.rating;
                 color: #fbbf24;
-                font-size: 18px;
+                font-size: root.phone ? 13px : (root.compact ? 14px : 17px);
                 font-weight: 700;
             }
-            if root.details != "": Text {
+            if root.details != "" && !root.phone: Text {
                 text: root.details;
                 color: Theme.text-primary;
-                font-size: 18px;
+                font-size: root.compact ? 14px : 17px;
+                overflow: elide;
+                horizontal-stretch: 1;
             }
         }
 
-        Text {
+        if !root.phone: Text {
             text: root.item.description != "" ? root.item.description : "Chargement du catalogue...";
             color: #e2e8f0;
-            font-size: 18px;
+            font-size: root.compact ? 14px : 17px;
             wrap: word-wrap;
-            max-width: 860px;
+            max-width: Math.min(820px, parent.width - 2 * root.pad);
             overflow: elide;
-            height: 58px;
+            height: root.compact ? 42px : 54px;
         }
 
         HorizontalLayout {
-            spacing: 14px;
+            spacing: root.phone ? 8px : (root.compact ? 10px : 14px);
             alignment: start;
 
             watch := Rectangle {
-                width: 156px;
-                height: 60px;
-                border-radius: 30px;
+                width: root.phone ? 116px : (root.compact ? 132px : 156px);
+                height: root.phone ? 40px : (root.compact ? 46px : 56px);
+                border-radius: self.height / 2;
                 background: watch-touch.has-hover ? Theme.accent-hover : Theme.accent;
                 drop-shadow-blur: 24px;
                 drop-shadow-color: #f2542666;
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 10px;
+                    spacing: 8px;
                     Image {
                         source: @image-url("../../assets/icons/play.svg");
-                        width: 18px;
-                        height: 18px;
+                        width: root.compact ? 14px : 18px;
+                        height: root.compact ? 14px : 18px;
                         y: (parent.height - self.height) / 2;
                         colorize: #ffffff;
                     }
                     Text {
                         text: "Regarder";
                         color: #ffffff;
-                        font-size: 19px;
+                        font-size: root.phone ? 14px : (root.compact ? 15px : 18px);
                         font-weight: 700;
                         vertical-alignment: center;
                     }
@@ -132,20 +142,20 @@ export component HeroBanner inherits Rectangle {
             }
 
             IconButton {
-                size: 60px;
-                icon: @image-url("../../assets/icons/check.svg");
+                size: root.phone ? 40px : (root.compact ? 46px : 56px);
+                icon: root.in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
                 label: root.in-library ? "Retirer de ma liste" : "Ajouter à ma liste";
                 active: root.in-library;
                 clicked => { root.toggle-library(); }
             }
             IconButton {
-                size: 60px;
+                size: root.phone ? 40px : (root.compact ? 46px : 56px);
                 icon: @image-url("../../assets/icons/video.svg");
                 label: "Bande-annonce";
                 clicked => { root.trailer(); }
             }
             IconButton {
-                size: 60px;
+                size: root.phone ? 40px : (root.compact ? 46px : 56px);
                 icon: @image-url("../../assets/icons/info.svg");
                 label: "Plus d'infos";
                 clicked => { root.open-detail(root.item); }
@@ -153,15 +163,15 @@ export component HeroBanner inherits Rectangle {
         }
     }
 
-    if root.count > 1: HorizontalLayout {
-        // 3 buttons of 44px, dashes (active 34px, others 14px, 6px gaps), 3 gaps of 12px.
-        width: 3 * 44px + 3 * 12px + 34px + (root.count - 1) * 20px;
-        x: parent.width - self.width - Theme.page-padding;
-        y: parent.height - 56px - 44px;
-        height: 44px;
-        spacing: 12px;
+    if root.count > 1 && !root.phone: HorizontalLayout {
+        // 3 buttons of 40px, dashes (active 28px, others 12px, 6px gaps), 3 gaps of 10px.
+        width: 3 * 40px + 3 * 10px + 28px + (root.count - 1) * 18px;
+        x: parent.width - self.width - root.pad;
+        y: root.compact ? 18px : (parent.height - 44px - 40px);
+        height: 40px;
+        spacing: 10px;
         IconButton {
-            size: 44px;
+            size: 40px;
             icon: @image-url("../../assets/icons/chevron-left.svg");
             label: "Précédent";
             clicked => { root.goto(root.index - 1); }
@@ -171,7 +181,7 @@ export component HeroBanner inherits Rectangle {
             alignment: center;
             for i in root.count: Rectangle {
                 y: (parent.height - self.height) / 2;
-                width: i == root.index ? 34px : 14px;
+                width: i == root.index ? 28px : 12px;
                 height: 5px;
                 border-radius: 3px;
                 background: i == root.index ? #ffffff : #ffffff55;
@@ -183,16 +193,36 @@ export component HeroBanner inherits Rectangle {
             }
         }
         IconButton {
-            size: 44px;
+            size: 40px;
             icon: @image-url("../../assets/icons/chevron-right.svg");
             label: "Suivant";
             clicked => { root.goto(root.index + 1); }
         }
         IconButton {
-            size: 44px;
+            size: 40px;
             icon: root.paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg");
             label: root.paused ? "Reprendre le défilement" : "Mettre en pause le défilement";
             clicked => { root.paused = !root.paused; }
+        }
+    }
+
+    if root.count > 1 && root.phone: HorizontalLayout {
+        width: 80px;
+        x: parent.width - self.width - root.pad;
+        y: 12px;
+        height: 36px;
+        spacing: 8px;
+        IconButton {
+            size: 36px;
+            icon: @image-url("../../assets/icons/chevron-left.svg");
+            label: "Précédent";
+            clicked => { root.goto(root.index - 1); }
+        }
+        IconButton {
+            size: 36px;
+            icon: @image-url("../../assets/icons/chevron-right.svg");
+            label: "Suivant";
+            clicked => { root.goto(root.index + 1); }
         }
     }
 }

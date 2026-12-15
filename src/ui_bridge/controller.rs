@@ -4,6 +4,7 @@ use crate::core::models::{
     StreamTransportKind, SubtitleItem, UserSettings,
 };
 use crate::core::store::{LocalInstalledAddon, LocalStandaloneStore};
+use crate::core::stream_parser::is_addon_error_stream;
 use crate::core::stremio::{catalog_supports_extra, StremioClient};
 use crate::core::trakt::{self, ScrobbleAction, TraktPollResult};
 use crate::player::engine::{
@@ -17,6 +18,7 @@ use crate::ui_bridge::formatters::{
 use crate::{AddonItemData, CalendarEpisodeData, CatalogRailData, MainWindow, MediaCardData, SettingsData};
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use serde_json::json;
+use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -48,6 +50,7 @@ struct DetailContext {
     all_episodes: Vec<EpisodeVideo>,
     selected_episode_id: String,
     all_streams: Vec<ResolvedStream>,
+    last_stream_error: String,
     subtitles: Vec<SubtitleItem>,
 }
 
@@ -119,6 +122,10 @@ pub struct AppController {
     last_open_request: Mutex<Option<MpvOpenRequest>>,
     explore_gen: AtomicU64,
     detail_gen: AtomicU64,
+    streams_gen: AtomicU64,
+    stream_open_gen: AtomicU64,
+    streams_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     toast_gen: AtomicU64,
     hero_items: Mutex<Vec<CatalogMeta>>,
     hero_gen: AtomicU64,
@@ -145,6 +152,10 @@ impl AppController {
             last_open_request: Mutex::new(None),
             explore_gen: AtomicU64::new(0),
             detail_gen: AtomicU64::new(0),
+            streams_gen: AtomicU64::new(0),
+            stream_open_gen: AtomicU64::new(0),
+            streams_task: Mutex::new(None),
+            stream_open_task: Mutex::new(None),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
@@ -194,8 +205,28 @@ impl AppController {
     fn enabled_addons(&self) -> Vec<LocalInstalledAddon> {
         self.store
             .lock()
-            .map(|s| s.list_public_addons())
+            .map(|s| s.list_addons())
             .unwrap_or_default()
+    }
+
+    fn cancel_streams_task(&self) -> u64 {
+        let gen = self.streams_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.streams_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        gen
+    }
+
+    fn cancel_stream_open_task(&self) -> u64 {
+        let gen = self.stream_open_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.stream_open_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        gen
     }
 
     /// Displays hero slide `idx` (wrapping) and loads its backdrop; stale loads are dropped.
@@ -712,6 +743,8 @@ impl AppController {
 
     fn open_detail_page(self: &Arc<Self>, card: CardOpenInput, auto_play_best: bool) {
         let gen = self.detail_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let sgen = self.cancel_streams_task();
+        let _ = self.cancel_stream_open_task();
         let media_id = card.id.clone();
         let media_type = card.media_type.clone();
         if media_id.is_empty() {
@@ -732,6 +765,7 @@ impl AppController {
                 all_episodes: Vec::new(),
                 selected_episode_id: card.episode_id.clone(),
                 all_streams: Vec::new(),
+                last_stream_error: String::new(),
                 subtitles: Vec::new(),
             });
         }
@@ -757,6 +791,9 @@ impl AppController {
             ui.set_detail_can_resume(false);
             ui.set_detail_loading_meta(true);
             ui.set_detail_loading_streams(true);
+            ui.set_detail_resolving_stream(false);
+            ui.set_detail_stream_error("".into());
+            ui.set_player_active_stream_index(-1);
             ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::<i32>::default())));
             ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::default())));
             ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
@@ -777,7 +814,7 @@ impl AppController {
         let requested_season = card.season;
         let fallback_poster = card.poster_url.clone();
 
-        self.rt.spawn(async move {
+        let task_handle = self.rt.spawn(async move {
             let meta_res = ctrl
                 .stremio
                 .fetch_meta(&addons, &media_type, &media_id)
@@ -933,53 +970,82 @@ impl AppController {
                 });
             }
 
-            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen
+                || ctrl.streams_gen.load(Ordering::Acquire) != sgen
+            {
                 return;
             }
 
-            let (streams, subs) = tokio::join!(
+            let (stream_report, subs) = tokio::join!(
                 ctrl.stremio
-                    .fetch_streams(&addons, &media_type, &target_video_id, &settings),
+                    .fetch_streams_detailed(&addons, &media_type, &target_video_id, &settings),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &target_video_id)
             );
 
-            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen
+                || ctrl.streams_gen.load(Ordering::Acquire) != sgen
+            {
                 return;
             }
 
+            let streams = stream_report.streams;
+            let err_banner = if streams.is_empty() && !stream_report.addon_errors.is_empty() {
+                stream_report.addon_errors.join(" · ")
+            } else if streams.is_empty() && stream_report.addons_queried == 0 {
+                "Aucun addon de sources actif pour ce type de média.".into()
+            } else {
+                String::new()
+            };
+
+            let err_banner_ui = err_banner.clone();
             if let Ok(mut d) = ctrl.detail.lock() {
                 if let Some(ctx) = d.as_mut() {
                     ctx.all_streams = streams.clone();
+                    ctx.last_stream_error = err_banner.clone();
                     ctx.subtitles = subs;
                 }
             }
 
+            let weak_err = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_err.upgrade() {
+                    ui.set_detail_stream_error(err_banner_ui.into());
+                }
+            });
+
             ctrl.apply_stream_filters("all", "all", "default");
 
             if auto_play_best {
-                if let Some(best_idx) = streams.iter().position(|s| {
-                    matches!(
-                        s.kind,
-                        StreamTransportKind::Http | StreamTransportKind::Hls
-                    )
-                }) {
-                    ctrl.launch_stream_index(best_idx, resume_secs);
+                if let Some(best_idx) = pick_best_stream_index(&streams) {
+                    ctrl.launch_stream_index(best_idx, resume_secs, false);
                 } else {
+                    let msg = if !err_banner.is_empty() {
+                        err_banner
+                    } else {
+                        "Aucune source jouable trouvée : vérifiez vos addons dans l'onglet Addons."
+                            .into()
+                    };
                     let weak_ui = ctrl.ui_weak.clone();
+                    let msg_ui = msg.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak_ui.upgrade() {
                             ui.set_current_page("detail".into());
+                            ui.set_detail_stream_error(msg_ui.into());
                         }
                     });
-                    ctrl.show_toast("Aucun flux direct jouable trouvé.");
+                    ctrl.show_toast(msg);
                 }
             }
         });
+        if let Ok(mut guard) = self.streams_task.lock() {
+            *guard = Some(task_handle);
+        }
     }
 
     fn reload_streams_for_video(self: &Arc<Self>, video_id: String) {
         let gen = self.detail_gen.load(Ordering::Acquire);
+        let sgen = self.cancel_streams_task();
         let media_type = {
             let Ok(mut guard) = self.detail.lock() else {
                 return;
@@ -996,6 +1062,7 @@ impl AppController {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_detail_loading_streams(true);
+                ui.set_detail_stream_error("".into());
                 ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
                 ui.set_detail_quality_filter("all".into());
                 ui.set_detail_lang_filter("all".into());
@@ -1007,24 +1074,44 @@ impl AppController {
         let settings = self.current_settings();
         let ctrl = Arc::clone(self);
 
-        self.rt.spawn(async move {
-            let (streams, subs) = tokio::join!(
+        let task_handle = self.rt.spawn(async move {
+            let (stream_report, subs) = tokio::join!(
                 ctrl.stremio
-                    .fetch_streams(&addons, &media_type, &video_id, &settings),
+                    .fetch_streams_detailed(&addons, &media_type, &video_id, &settings),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &video_id)
             );
-            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen
+                || ctrl.streams_gen.load(Ordering::Acquire) != sgen
+            {
                 return;
             }
+            let err_banner = if stream_report.streams.is_empty() && !stream_report.addon_errors.is_empty() {
+                stream_report.addon_errors.join(" · ")
+            } else if stream_report.streams.is_empty() && stream_report.addons_queried == 0 {
+                "Aucun addon de sources actif pour ce type de média.".into()
+            } else {
+                String::new()
+            };
+            let err_banner_ui = err_banner.clone();
             if let Ok(mut d) = ctrl.detail.lock() {
                 if let Some(ctx) = d.as_mut() {
-                    ctx.all_streams = streams;
+                    ctx.all_streams = stream_report.streams;
+                    ctx.last_stream_error = err_banner;
                     ctx.subtitles = subs;
                 }
             }
+            let weak_err = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_err.upgrade() {
+                    ui.set_detail_stream_error(err_banner_ui.into());
+                }
+            });
             ctrl.apply_stream_filters("all", "all", "default");
         });
+        if let Ok(mut guard) = self.streams_task.lock() {
+            *guard = Some(task_handle);
+        }
     }
 
     fn apply_stream_filters(&self, quality_filter: &str, lang_filter: &str, sort_mode: &str) {
@@ -1057,9 +1144,36 @@ impl AppController {
         });
     }
 
-    fn launch_stream_index(self: &Arc<Self>, stream_idx: usize, start_time: Option<f64>) {
+    fn launch_stream_index(
+        self: &Arc<Self>,
+        stream_idx: usize,
+        start_time: Option<f64>,
+        keep_player_open: bool,
+    ) {
+        let open_gen = self.cancel_stream_open_task();
         let settings = self.current_settings();
-        let (req, session) = {
+
+        enum StreamAction {
+            Http {
+                req: MpvOpenRequest,
+                session: ActiveMediaSession,
+                addon_name: String,
+            },
+            P2p {
+                req: MpvOpenRequest,
+                session: ActiveMediaSession,
+                info_hash: String,
+                file_idx: Option<i64>,
+                sources: Vec<String>,
+            },
+            OpenBrowser {
+                url: String,
+                toast: &'static str,
+            },
+            Error(String),
+        }
+
+        let action = {
             let Ok(guard) = self.detail.lock() else {
                 return;
             };
@@ -1067,10 +1181,6 @@ impl AppController {
                 return;
             };
             let Some(chosen) = ctx.all_streams.get(stream_idx) else {
-                return;
-            };
-            let Some(url) = chosen.stream.url.clone().filter(|u| !u.trim().is_empty()) else {
-                self.show_toast("Ce flux P2P/externe nécessite un débrideur ou un lien HTTP direct.");
                 return;
             };
 
@@ -1134,81 +1244,307 @@ impl AppController {
                 _ => "fre,fra,fr,eng,en",
             };
 
-            let req = MpvOpenRequest {
-                url: url.clone(),
-                title,
-                start_time,
-                headers,
-                subtitles: if subs.is_empty() { None } else { Some(subs) },
-                external_window: Some(false),
-                alang: Some(alang.into()),
-                slang: Some(slang.into()),
-                hwdec: Some(settings.hardware_decoding.clone()),
-                tone_mapping: Some(settings.hdr_tone_mapping),
-            };
-
-            let session = ActiveMediaSession {
-                media_type: ctx.media_type.clone(),
-                media_id: ctx.media_id.clone(),
-                name: meta_name,
-                poster: ctx.meta.as_ref().and_then(|m| m.poster.clone()),
-                background: ctx.meta.as_ref().and_then(|m| m.background.clone()),
-                season: current_ep.as_ref().and_then(|e| e.season),
-                episode: current_ep.as_ref().and_then(|e| e.episode),
-                episode_title: current_ep.as_ref().map(|e| e.display_title()),
-                stream_url: url,
-                stream_name: chosen.parsed.clean_title.clone(),
-                next_episode: next_ep,
-                last_saved_at: Instant::now(),
-                last_scrobble_paused: None,
-            };
-
-            (req, session)
+            match chosen.kind {
+                StreamTransportKind::Http | StreamTransportKind::Hls => {
+                    let Some(url) = chosen
+                        .stream
+                        .url
+                        .clone()
+                        .map(|u| u.trim().to_string())
+                        .filter(|u| !u.is_empty())
+                    else {
+                        return;
+                    };
+                    let req = MpvOpenRequest {
+                        url: url.clone(),
+                        title,
+                        start_time,
+                        headers,
+                        subtitles: if subs.is_empty() { None } else { Some(subs) },
+                        external_window: Some(false),
+                        alang: Some(alang.into()),
+                        slang: Some(slang.into()),
+                        hwdec: Some(settings.hardware_decoding.clone()),
+                        tone_mapping: Some(settings.hdr_tone_mapping),
+                    };
+                    let session = ActiveMediaSession {
+                        media_type: ctx.media_type.clone(),
+                        media_id: ctx.media_id.clone(),
+                        name: meta_name,
+                        poster: ctx.meta.as_ref().and_then(|m| m.poster.clone()),
+                        background: ctx.meta.as_ref().and_then(|m| m.background.clone()),
+                        season: current_ep.as_ref().and_then(|e| e.season),
+                        episode: current_ep.as_ref().and_then(|e| e.episode),
+                        episode_title: current_ep.as_ref().map(|e| e.display_title()),
+                        stream_url: url,
+                        stream_name: chosen.parsed.clean_title.clone(),
+                        next_episode: next_ep,
+                        last_saved_at: Instant::now(),
+                        last_scrobble_paused: None,
+                    };
+                    StreamAction::Http {
+                        req,
+                        session,
+                        addon_name: chosen.addon_name.clone(),
+                    }
+                }
+                StreamTransportKind::P2p => {
+                    let hash = chosen
+                        .stream
+                        .info_hash
+                        .clone()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    let req = MpvOpenRequest {
+                        url: String::new(),
+                        title,
+                        start_time,
+                        headers,
+                        subtitles: if subs.is_empty() { None } else { Some(subs) },
+                        external_window: Some(false),
+                        alang: Some(alang.into()),
+                        slang: Some(slang.into()),
+                        hwdec: Some(settings.hardware_decoding.clone()),
+                        tone_mapping: Some(settings.hdr_tone_mapping),
+                    };
+                    let session = ActiveMediaSession {
+                        media_type: ctx.media_type.clone(),
+                        media_id: ctx.media_id.clone(),
+                        name: meta_name,
+                        poster: ctx.meta.as_ref().and_then(|m| m.poster.clone()),
+                        background: ctx.meta.as_ref().and_then(|m| m.background.clone()),
+                        season: current_ep.as_ref().and_then(|e| e.season),
+                        episode: current_ep.as_ref().and_then(|e| e.episode),
+                        episode_title: current_ep.as_ref().map(|e| e.display_title()),
+                        stream_url: format!("p2p:{hash}"),
+                        stream_name: chosen.parsed.clean_title.clone(),
+                        next_episode: next_ep,
+                        last_saved_at: Instant::now(),
+                        last_scrobble_paused: None,
+                    };
+                    StreamAction::P2p {
+                        req,
+                        session,
+                        info_hash: hash,
+                        file_idx: chosen.stream.file_idx,
+                        sources: chosen.stream.sources.clone(),
+                    }
+                }
+                StreamTransportKind::Youtube => {
+                    let yt = chosen
+                        .stream
+                        .yt_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|y| !y.is_empty())
+                        .map(|y| format!("https://www.youtube.com/watch?v={y}"));
+                    match yt {
+                        Some(url) => StreamAction::OpenBrowser {
+                            url,
+                            toast: "Lien YouTube ouvert dans le navigateur.",
+                        },
+                        None => StreamAction::Error("Identifiant YouTube manquant.".into()),
+                    }
+                }
+                StreamTransportKind::External => {
+                    match chosen
+                        .stream
+                        .external_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                    {
+                        Some(url) => StreamAction::OpenBrowser {
+                            url: url.to_string(),
+                            toast: "Lien externe ouvert dans le navigateur.",
+                        },
+                        None => StreamAction::Error("URL externe manquante.".into()),
+                    }
+                }
+                StreamTransportKind::Unsupported => StreamAction::Error(
+                    "Flux non supporté : aucune URL HTTP ni infoHash Torrent.".into(),
+                ),
+            }
         };
 
-        if let Ok(mut guard) = self.active_session.lock() {
-            *guard = Some(session.clone());
-        }
-        if let Ok(mut guard) = self.last_open_request.lock() {
-            *guard = Some(req.clone());
+        match action {
+            StreamAction::OpenBrowser { url, toast } => {
+                open_in_browser(&url);
+                self.show_toast(toast);
+                return;
+            }
+            StreamAction::Error(msg) => {
+                let weak = self.ui_weak.clone();
+                let err_ui = msg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_detail_resolving_stream(false);
+                        ui.set_detail_stream_error(err_ui.into());
+                    }
+                });
+                self.show_toast(msg);
+                return;
+            }
+            StreamAction::Http { .. } | StreamAction::P2p { .. } => {}
         }
 
-        let has_next = session.next_episode.is_some();
-        let next_label = session
-            .next_episode
-            .as_ref()
-            .map(|e| format!("S{:02}E{:02}", e.season.unwrap_or(1), e.episode.unwrap_or(1)))
-            .unwrap_or_default();
-
-        let weak = self.ui_weak.clone();
-        let initial_title = req.title.clone();
+        let weak_busy = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_player_open(true);
-                let init_state = playback_state_to_ui(
-                    &MpvPlaybackState {
-                        status: "starting".into(),
-                        title: initial_title,
-                        buffering: true,
-                        ..Default::default()
-                    },
-                    has_next,
-                    &next_label,
-                );
-                ui.set_player_state(init_state);
+            if let Some(ui) = weak_busy.upgrade() {
+                ui.set_detail_resolving_stream(true);
+                ui.set_detail_stream_error("".into());
             }
         });
 
-        let player = Arc::clone(&self.player);
         let ctrl = Arc::clone(self);
-        self.rt.spawn_blocking(move || {
-            let res = player.open(req, "");
-            if !res.ok {
-                if let Some(err) = res.error {
+        let task_handle = self.rt.spawn(async move {
+            let resolved = match action {
+                StreamAction::Http {
+                    mut req,
+                    mut session,
+                    addon_name,
+                } => {
+                    tracing::info!(
+                        target: "watchr::controller",
+                        addon = %addon_name,
+                        stream_idx,
+                        "Résolution de la source sélectionnée"
+                    );
+                    match ctrl
+                        .stremio
+                        .resolve_playable_url(&req.url, req.headers.as_ref())
+                        .await
+                    {
+                        Ok(res) => {
+                            tracing::debug!(
+                                target: "watchr::controller",
+                                hops = res.redirect_hops,
+                                "Flux HTTP résolu"
+                            );
+                            req.url = res.url.clone();
+                            req.headers = (!res.headers.is_empty()).then_some(res.headers);
+                            session.stream_url = res.url;
+                            Ok((req, session))
+                        }
+                        Err(err) => Err((err, req.title)),
+                    }
+                }
+                StreamAction::P2p {
+                    mut req,
+                    mut session,
+                    info_hash,
+                    file_idx,
+                    sources,
+                } => match ctrl
+                    .stremio
+                    .resolve_p2p_stream(&info_hash, file_idx, &sources)
+                    .await
+                {
+                    Ok(url) => {
+                        req.url = url.clone();
+                        session.stream_url = url;
+                        Ok((req, session))
+                    }
+                    Err(err) => Err((err, req.title)),
+                },
+                StreamAction::OpenBrowser { .. } | StreamAction::Error(_) => unreachable!(),
+            };
+
+            if ctrl.stream_open_gen.load(Ordering::Acquire) != open_gen {
+                return;
+            }
+
+            match resolved {
+                Err((err, req_title)) => {
+                    let weak = ctrl.ui_weak.clone();
+                    let err_detail = err.clone();
+                    let err_player = err.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_detail_resolving_stream(false);
+                            ui.set_detail_stream_error(err_detail.into());
+                            if keep_player_open {
+                                let mut ps = ui.get_player_state();
+                                ps.status = "error".into();
+                                ps.title = req_title.into();
+                                ps.buffering = false;
+                                ps.error = err_player.into();
+                                ui.set_player_state(ps);
+                            }
+                        }
+                    });
                     ctrl.show_toast(err);
+                }
+                Ok((req, session)) => {
+                    if let Ok(mut guard) = ctrl.active_session.lock() {
+                        *guard = Some(session.clone());
+                    }
+                    if let Ok(mut guard) = ctrl.last_open_request.lock() {
+                        *guard = Some(req.clone());
+                    }
+
+                    let has_next = session.next_episode.is_some();
+                    let next_label = session
+                        .next_episode
+                        .as_ref()
+                        .map(|e| {
+                            format!(
+                                "S{:02}E{:02}",
+                                e.season.unwrap_or(1),
+                                e.episode.unwrap_or(1)
+                            )
+                        })
+                        .unwrap_or_default();
+
+                    let weak = ctrl.ui_weak.clone();
+                    let initial_title = req.title.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_detail_resolving_stream(false);
+                            ui.set_detail_stream_error("".into());
+                            ui.set_player_active_stream_index(stream_idx as i32);
+                            ui.set_player_open(true);
+                            let init_state = playback_state_to_ui(
+                                &MpvPlaybackState {
+                                    status: "starting".into(),
+                                    title: initial_title,
+                                    buffering: true,
+                                    ..Default::default()
+                                },
+                                has_next,
+                                &next_label,
+                            );
+                            ui.set_player_state(init_state);
+                        }
+                    });
+
+                    let player = Arc::clone(&ctrl.player);
+                    let c = Arc::clone(&ctrl);
+                    let _ = ctrl
+                        .rt
+                        .spawn_blocking(move || {
+                            let res = player.open(req, "");
+                            if !res.ok {
+                                if let Some(err) = res.error {
+                                    let w = c.ui_weak.clone();
+                                    let err_copy = err.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(ui) = w.upgrade() {
+                                            ui.set_detail_stream_error(err_copy.into());
+                                        }
+                                    });
+                                    c.show_toast(err);
+                                }
+                            }
+                        })
+                        .await;
                 }
             }
         });
+        if let Ok(mut guard) = self.stream_open_task.lock() {
+            *guard = Some(task_handle);
+        }
     }
 
     fn persist_progress(&self, state: &MpvPlaybackState) {
@@ -1360,8 +1696,7 @@ impl AppController {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_player_open(false);
-                        ui.window().set_fullscreen(false);
-                        ui.set_is_fullscreen(false);
+                        apply_fullscreen(&ui, false);
                     }
                 });
                 ctrl.refresh_local_views();
@@ -1398,13 +1733,8 @@ impl AppController {
                     ctx.subtitles = subs;
                 }
             }
-            if let Some(best_idx) = streams.iter().position(|s| {
-                matches!(
-                    s.kind,
-                    StreamTransportKind::Http | StreamTransportKind::Hls
-                )
-            }) {
-                ctrl.launch_stream_index(best_idx, None);
+            if let Some(best_idx) = pick_best_stream_index(&streams) {
+                ctrl.launch_stream_index(best_idx, None, true);
             } else {
                 let weak = ctrl.ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -1498,6 +1828,22 @@ impl AppController {
     }
 
     fn bind_ui_callbacks(self: &Arc<Self>, ui: &MainWindow) {
+        {
+            let weak_fs = ui.as_weak();
+            ui.window().on_winit_window_event(move |win, event| {
+                if matches!(event, winit::event::WindowEvent::Resized(_)) {
+                    let real_fs = win
+                        .with_winit_window(|w| w.fullscreen().is_some())
+                        .unwrap_or_else(|| win.is_fullscreen());
+                    if let Some(ui) = weak_fs.upgrade() {
+                        if ui.get_is_fullscreen() != real_fs {
+                            ui.set_is_fullscreen(real_fs);
+                        }
+                    }
+                }
+                EventResult::Propagate
+            });
+        }
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
@@ -1620,13 +1966,24 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_detail_back(move || {
+                let _ = ctrl.cancel_streams_task();
+                let _ = ctrl.cancel_stream_open_task();
                 let prev = ctrl
                     .previous_page
                     .lock()
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| "discover".into());
                 if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_resolving_stream(false);
                     ui.set_current_page(prev.into());
+                }
+            });
+        }
+        {
+            let weak = ui.as_weak();
+            ui.on_detail_dismiss_stream_error(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_stream_error("".into());
                 }
             });
         }
@@ -1867,20 +2224,16 @@ impl AppController {
 
         {
             let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_detail_play_best(move || {
-                let (best_idx, resume_at) = {
+                let (best_idx, resume_at, err_msg) = {
                     let Ok(guard) = ctrl.detail.lock() else {
                         return;
                     };
                     let Some(ctx) = guard.as_ref() else {
                         return;
                     };
-                    let best = ctx.all_streams.iter().position(|s| {
-                        matches!(
-                            s.kind,
-                            StreamTransportKind::Http | StreamTransportKind::Hls
-                        )
-                    });
+                    let best = pick_best_stream_index(&ctx.all_streams);
                     let cur_ep = ctx
                         .all_episodes
                         .iter()
@@ -1890,12 +2243,21 @@ impl AppController {
                         cur_ep.and_then(|e| e.season).map(|s| s as i32),
                         cur_ep.and_then(|e| e.episode).map(|e| e as i32),
                     );
-                    (best, resume)
+                    (best, resume, ctx.last_stream_error.clone())
                 };
                 if let Some(idx) = best_idx {
-                    ctrl.launch_stream_index(idx, resume_at);
+                    ctrl.launch_stream_index(idx, resume_at, false);
                 } else {
-                    ctrl.show_toast("Aucun flux direct jouable.");
+                    let msg = if !err_msg.is_empty() {
+                        err_msg
+                    } else {
+                        "Aucune source jouable trouvée : vérifiez vos addons dans l'onglet Addons."
+                            .into()
+                    };
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_detail_stream_error(msg.clone().into());
+                    }
+                    ctrl.show_toast(msg);
                 }
             });
         }
@@ -1903,7 +2265,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_detail_play_stream(move |idx| {
                 if idx >= 0 {
-                    ctrl.launch_stream_index(idx as usize, None);
+                    ctrl.launch_stream_index(idx as usize, None, false);
                 }
             });
         }
@@ -2155,6 +2517,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_player_close(move || {
+                let _ = ctrl.cancel_stream_open_task();
                 let state = ctrl.player.get_state();
                 ctrl.persist_progress(&state);
                 let player = Arc::clone(&ctrl.player);
@@ -2162,11 +2525,21 @@ impl AppController {
                     let _ = player.stop();
                 });
                 if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_resolving_stream(false);
                     ui.set_player_open(false);
-                    ui.window().set_fullscreen(false);
-                    ui.set_is_fullscreen(false);
+                    apply_fullscreen(&ui, false);
                 }
                 ctrl.refresh_local_views();
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_player_switch_stream(move |idx| {
+                if idx >= 0 {
+                    let pos = ctrl.player.get_state().time_pos;
+                    let resume = (pos > 5.0).then_some(pos);
+                    ctrl.launch_stream_index(idx as usize, resume, true);
+                }
             });
         }
         {
@@ -2265,9 +2638,11 @@ impl AppController {
             let weak = ui.as_weak();
             ui.on_player_toggle_fullscreen(move || {
                 if let Some(ui) = weak.upgrade() {
-                    let next = !ui.get_is_fullscreen();
-                    ui.window().set_fullscreen(next);
-                    ui.set_is_fullscreen(next);
+                    let currently_fs = ui
+                        .window()
+                        .with_winit_window(|w| w.fullscreen().is_some())
+                        .unwrap_or_else(|| ui.window().is_fullscreen() || ui.get_is_fullscreen());
+                    apply_fullscreen(&ui, !currently_fs);
                 }
             });
         }
@@ -2357,6 +2732,42 @@ enum CardTarget {
 }
 
 const HERO_SLIDES: usize = 6;
+
+/// Applies borderless fullscreen reliably on Wayland/KDE, X11, Windows, and macOS.
+fn apply_fullscreen(ui: &MainWindow, enabled: bool) {
+    ui.set_is_fullscreen(enabled);
+    if enabled {
+        ui.window().set_maximized(false);
+    }
+    ui.window().set_fullscreen(enabled);
+    ui.window().with_winit_window(|w| {
+        let target = if enabled {
+            Some(winit::window::Fullscreen::Borderless(w.current_monitor()))
+        } else {
+            None
+        };
+        w.set_fullscreen(target);
+        w.request_redraw();
+    });
+    ui.window().request_redraw();
+}
+
+/// Picks the best non-error HTTP/HLS stream, falling back to P2P if no direct stream exists.
+fn pick_best_stream_index(streams: &[ResolvedStream]) -> Option<usize> {
+    streams
+        .iter()
+        .position(|s| {
+            matches!(
+                s.kind,
+                StreamTransportKind::Http | StreamTransportKind::Hls
+            ) && !is_addon_error_stream(&s.stream)
+        })
+        .or_else(|| {
+            streams
+                .iter()
+                .position(|s| s.kind == StreamTransportKind::P2p && !is_addon_error_stream(&s.stream))
+        })
+}
 
 /// Opens `url` in the system browser without blocking the UI.
 fn open_in_browser(url: &str) {
@@ -2480,7 +2891,7 @@ fn apply_library_view(ui: &MainWindow) {
 fn stream_matches_filters(s: &ResolvedStream, quality_filter: &str, lang_filter: &str) -> bool {
     let quality_ok = match quality_filter {
         "all" => true,
-        "torbox_cached" => s.parsed.is_torbox && s.parsed.is_debrid_cached == Some(true),
+        "torbox_cached" => s.parsed.is_debrid_cached == Some(true),
         q => s
             .parsed
             .resolution

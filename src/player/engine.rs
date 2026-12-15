@@ -298,7 +298,7 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_option_string(
             raw,
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
         );
         let _ = lib.set_option_string(raw, "user-agent", BROWSER_USER_AGENT);
         let _ = lib.set_option_string(raw, "audio-channels", "auto-safe");
@@ -487,6 +487,16 @@ impl EmbeddedMpvPlayer {
                             .get_property_string(handle, "container-fps")
                             .and_then(|v| v.parse::<f64>().ok());
                         let hw = lib.get_property_string(handle, "hwdec-current");
+                        tracing::info!(
+                            target: "watchr::player",
+                            codec = ?v_codec,
+                            width = ?v_w,
+                            height = ?v_h,
+                            hwdec = ?hw,
+                            audio_tracks = audio_tracks.len(),
+                            subtitle_tracks = subtitle_tracks.len(),
+                            "Fichier chargé dans libmpv"
+                        );
                         if let Ok(mut s) = player.state.lock() {
                             s.video_ready = true;
                             s.buffering = false;
@@ -552,9 +562,15 @@ impl EmbeddedMpvPlayer {
                                     should_emit = true;
                                 } else if reason == MPV_END_FILE_REASON_ERROR {
                                     player.active_playback.store(false, Ordering::Release);
+                                    let detail = lib.error_string(err_code);
+                                    tracing::error!(
+                                        target: "watchr::player",
+                                        code = err_code,
+                                        detail = %detail,
+                                        "Fin de lecture sur erreur libmpv"
+                                    );
                                     s.error = Some(format!(
-                                        "Erreur de lecture libmpv : {}",
-                                        lib.error_string(err_code)
+                                        "Erreur de lecture libmpv ({detail}) — le flux est peut-être expiré ou refusé. Essayez une autre source."
                                     ));
                                     s.status = "error".into();
                                     should_emit = true;
@@ -933,6 +949,7 @@ impl EmbeddedMpvPlayer {
 
         // Queue external subtitles to attach asynchronously right after FILE_LOADED
         self.subtitles_attached.store(false, Ordering::Release);
+        let mut subtitle_count = 0usize;
         if let Ok(mut pending) = self.pending_subtitles.lock() {
             pending.clear();
             if let Some(subs) = req.subtitles {
@@ -946,6 +963,7 @@ impl EmbeddedMpvPlayer {
                     }
                 }
             }
+            subtitle_count = pending.len();
         }
 
         let start_secs = req.start_time.unwrap_or(0.0);
@@ -978,8 +996,32 @@ impl EmbeddedMpvPlayer {
         }
         self.emit_state_now();
 
+        let header_keys: Vec<String> = req
+            .headers
+            .as_ref()
+            .map(|h| h.keys().cloned().collect())
+            .unwrap_or_default();
+        let host_label = Url::parse(&safe_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        tracing::info!(
+            target: "watchr::player",
+            host = %host_label,
+            start_secs,
+            headers = ?header_keys,
+            subtitles = subtitle_count,
+            "Ouverture du flux dans libmpv"
+        );
+
         if let Err(err) = lib.command(handle, &["loadfile", &safe_url, "replace"]) {
             self.active_playback.store(false, Ordering::Release);
+            tracing::error!(
+                target: "watchr::player",
+                host = %host_label,
+                error = %crate::core::store::scrub_secrets_from_text(&err, &safe_url),
+                "Commande loadfile refusée par libmpv"
+            );
             if let Ok(mut s) = self.state.lock() {
                 s.status = "error".into();
                 s.buffering = false;

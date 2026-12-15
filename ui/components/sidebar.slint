@@ -5,37 +5,40 @@ component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     in property <bool> expanded: false;
+    in property <bool> compact: false;
     callback clicked();
 
-    width: root.expanded ? 196px : 62px;
-    height: 62px;
-    border-radius: 16px;
+    width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
+    height: root.compact ? 46px : 56px;
+    border-radius: root.compact ? 12px : 16px;
     background: root.active ? #f2542626 : (touch.has-hover ? Theme.bg-elevated : transparent);
     border-width: 1px;
     border-color: root.active ? #f2542680 : transparent;
 
     Image {
-        x: root.expanded ? 19px : (parent.width - self.width) / 2;
+        x: root.expanded ? 16px : (parent.width - self.width) / 2;
         source: root.icon;
-        width: 24px;
-        height: 24px;
+        width: root.compact ? 20px : 24px;
+        height: root.compact ? 20px : 24px;
         colorize: root.active ? Theme.accent-hover : (touch.has-hover ? Theme.text-primary : Theme.text-secondary);
     }
     if root.expanded: Text {
-        x: 58px;
+        x: 50px;
+        width: parent.width - 58px;
         text: root.label;
         color: root.active ? Theme.text-primary : Theme.text-secondary;
-        font-size: 15px;
+        font-size: root.compact ? 14px : 15px;
         font-weight: root.active ? 700 : 500;
+        overflow: elide;
         vertical-alignment: center;
     }
 
     // Active indicator on the rail edge
     if root.active: Rectangle {
-        x: -18px;
+        x: root.compact ? -10px : -15px;
         y: (parent.height - self.height) / 2;
         width: 4px;
-        height: 24px;
+        height: 22px;
         border-radius: 2px;
         background: Theme.accent;
     }
@@ -52,10 +55,11 @@ component NavItem inherits Rectangle {
 export component Sidebar inherits Rectangle {
     in property <string> current-page: "discover";
     in property <bool> libmpv-ready: true;
+    in property <bool> compact: false;
     in-out property <bool> expanded: false;
     callback navigate(string);
 
-    width: root.expanded ? 230px : 96px;
+    width: root.expanded ? (root.compact ? 196px : 230px) : (root.compact ? 68px : 88px);
     animate width { duration: 160ms; easing: ease-out; }
     background: #0b1019;
     border-width: 0px;
@@ -67,17 +71,17 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: 20px;
-        padding-bottom: 24px;
-        spacing: 8px;
+        padding-top: root.compact ? 14px : 20px;
+        padding-bottom: root.compact ? 14px : 22px;
+        spacing: root.compact ? 6px : 8px;
         alignment: start;
 
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 60px;
-                height: 60px;
-                border-radius: 16px;
+                width: root.compact ? 44px : 56px;
+                height: root.compact ? 44px : 56px;
+                border-radius: root.compact ? 12px : 16px;
                 background: Theme.bg-surface;
                 border-width: 1px;
                 border-color: Theme.border-subtle;
@@ -85,13 +89,13 @@ export component Sidebar inherits Rectangle {
                 drop-shadow-color: #f2542640;
                 Image {
                     source: @image-url("../../assets/icon.png");
-                    width: 38px;
-                    height: 38px;
+                    width: root.compact ? 28px : 36px;
+                    height: root.compact ? 28px : 36px;
                 }
             }
         }
 
-        Rectangle { height: 22px; }
+        Rectangle { height: root.compact ? 8px : 16px; }
 
         for page in [
             { id: "discover", label: "Accueil", icon: @image-url("../../assets/icons/home.svg") },
@@ -103,22 +107,24 @@ export component Sidebar inherits Rectangle {
             alignment: center;
             NavItem {
                 expanded: root.expanded;
+                compact: root.compact;
                 icon: page.icon;
                 label: page.label;
                 active: root.current-page == page.id;
                 clicked => { root.navigate(page.id); }
             }
         }
-    }
 
-    VerticalLayout {
-        y: parent.height - self.preferred-height - 24px;
-        height: self.preferred-height;
-        alignment: end;
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 8px;
+        }
+
         HorizontalLayout {
             alignment: center;
             NavItem {
                 expanded: root.expanded;
+                compact: root.compact;
                 icon: @image-url("../../assets/icons/settings.svg");
                 label: "Paramètres";
                 active: root.current-page == "settings";
@@ -128,9 +134,9 @@ export component Sidebar inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 40px;
-                height: 40px;
-                border-radius: 20px;
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
                 background: chev.has-hover ? Theme.bg-elevated : transparent;
                 Image {
                     source: root.expanded ? @image-url("../../assets/icons/chevron-left.svg") : @image-url("../../assets/icons/chevron-right.svg");
@@ -145,6 +151,67 @@ export component Sidebar inherits Rectangle {
                 accessible-role: button;
                 accessible-label: root.expanded ? "Replier le menu" : "Déplier le menu";
             }
+        }
+    }
+}
+
+export component BottomNavBar inherits Rectangle {
+    in property <string> current-page: "discover";
+    callback navigate(string);
+
+    height: 58px;
+    background: #0b1019;
+
+    Rectangle {
+        y: 0;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 2px;
+
+        for page in [
+            { id: "discover", label: "Accueil", icon: @image-url("../../assets/icons/home.svg") },
+            { id: "explore", label: "Explorer", icon: @image-url("../../assets/icons/compass.svg") },
+            { id: "library", label: "Bibliothèque", icon: @image-url("../../assets/icons/bookmark.svg") },
+            { id: "calendar", label: "Calendrier", icon: @image-url("../../assets/icons/calendar.svg") },
+            { id: "addons", label: "Addons", icon: @image-url("../../assets/icons/puzzle.svg") },
+            { id: "settings", label: "Paramètres", icon: @image-url("../../assets/icons/settings.svg") },
+        ]: Rectangle {
+            horizontal-stretch: 1;
+            background: nav-touch.has-hover ? #ffffff0a : transparent;
+            border-radius: 10px;
+
+            if root.current-page == page.id: Rectangle {
+                y: 2px;
+                x: (parent.width - self.width) / 2;
+                width: 24px;
+                height: 3px;
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+
+            Image {
+                source: page.icon;
+                width: 20px;
+                height: 20px;
+                colorize: root.current-page == page.id ? Theme.accent-hover : Theme.text-secondary;
+            }
+
+            nav-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.navigate(page.id); }
+            }
+            accessible-role: button;
+            accessible-label: page.label;
         }
     }
 }

@@ -33,6 +33,604 @@ component FilterPill inherits Rectangle {
     accessible-label: root.label;
 }
 
+component DetailInfoPane inherits Flickable {
+    in property <MediaCardData> media;
+    in property <image> poster;
+    in property <bool> has-poster: false;
+    in property <image> backdrop;
+    in property <bool> has-backdrop: false;
+    in property <string> genres-text;
+    in property <string> director-text;
+    in property <string> cast-text;
+    in property <string> runtime-text;
+    in property <bool> in-library: false;
+    in property <bool> has-trailer: false;
+    in property <bool> can-resume: false;
+    in property <bool> loading-meta: false;
+    in property <int> streams-count: 0;
+    in property <[int]> seasons;
+    in-out property <int> selected-season: 1;
+    in property <[EpisodeItemData]> episodes;
+    in-out property <string> selected-episode-id: "";
+    in property <bool> compact: false;
+    in property <bool> phone: false;
+    in property <bool> show-poster: true;
+
+    callback toggle-library();
+    callback open-trailer();
+    callback select-season(int);
+    callback select-episode(EpisodeItemData);
+    callback mark-season-watched(int);
+    callback play-best-stream();
+
+    VerticalLayout {
+        width: parent.width;
+        spacing: root.compact ? 16px : 20px;
+        padding-bottom: 18px;
+        alignment: start;
+
+        // Cinematic header card
+        Rectangle {
+            min-height: root.phone ? 180px : (root.compact ? 220px : 276px);
+            border-radius: root.phone ? Theme.radius-lg : Theme.radius-xl;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            clip: true;
+
+            if root.has-backdrop: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.backdrop;
+                image-fit: cover;
+                opacity: 0.36;
+            }
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: @linear-gradient(90deg, #0e131df5 0%, #0e131dcc 55%, #0e131d88 100%);
+            }
+
+            HorizontalLayout {
+                padding: root.phone ? 12px : (root.compact ? 16px : 22px);
+                spacing: root.phone ? 12px : (root.compact ? 16px : 22px);
+
+                if root.show-poster: Rectangle {
+                    width: root.phone ? 84px : (root.compact ? 114px : 160px);
+                    height: root.phone ? 124px : (root.compact ? 168px : 236px);
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    clip: true;
+
+                    if root.has-poster: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.poster;
+                        image-fit: cover;
+                    }
+                    if !root.has-poster: Text {
+                        width: parent.width - 12px;
+                        text: root.media.title;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: root.phone ? 6px : (root.compact ? 8px : 11px);
+                    horizontal-stretch: 1;
+                    alignment: center;
+
+                    Text {
+                        text: root.media.title;
+                        color: Theme.text-primary;
+                        font-size: root.phone ? 19px : (root.compact ? 22px : 30px);
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        if root.media.year != "": Rectangle {
+                            height: 24px;
+                            width: yr.preferred-width + 16px;
+                            border-radius: 6px;
+                            background: #ffffff14;
+                            yr := Text { text: root.media.year; color: Theme.text-primary; font-size: 11px; font-weight: 600; }
+                        }
+                        if root.runtime-text != "": Rectangle {
+                            height: 24px;
+                            width: rt.preferred-width + 16px;
+                            border-radius: 6px;
+                            background: #ffffff14;
+                            rt := Text { text: root.runtime-text; color: Theme.text-secondary; font-size: 11px; }
+                        }
+                        if root.media.rating != "": Rectangle {
+                            height: 24px;
+                            width: st.preferred-width + 16px;
+                            border-radius: 6px;
+                            background: Theme.warning-soft;
+                            st := Text { text: "★ " + root.media.rating; color: Theme.star; font-size: 11px; font-weight: 700; }
+                        }
+                        if root.genres-text != "": Text {
+                            text: root.genres-text;
+                            color: Theme.accent-hover;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    Text {
+                        text: root.media.description != ""
+                            ? root.media.description
+                            : (root.loading-meta ? "Chargement des informations..." : "Aucun synopsis disponible.");
+                        color: Theme.text-secondary;
+                        font-size: root.compact ? 13px : 14px;
+                        wrap: word-wrap;
+                        max-height: root.compact ? 60px : 84px;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        padding-top: 4px;
+                        alignment: start;
+
+                        play-btn := Rectangle {
+                            width: play-lbl.preferred-width + (root.compact ? 48px : 58px);
+                            height: root.compact ? 42px : 46px;
+                            border-radius: self.height / 2;
+                            background: root.streams-count == 0
+                                ? Theme.bg-elevated
+                                : (play-t.has-hover ? Theme.accent-hover : Theme.accent);
+                            opacity: root.streams-count == 0 ? 0.55 : 1.0;
+                            drop-shadow-blur: root.streams-count > 0 ? 20px : 0px;
+                            drop-shadow-color: Theme.accent-glow;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Image {
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("../../assets/icons/play.svg");
+                                    width: 15px;
+                                    height: 15px;
+                                    colorize: #ffffff;
+                                }
+                                play-lbl := Text {
+                                    text: root.can-resume ? "Reprendre" : "Regarder";
+                                    color: #ffffff;
+                                    font-size: root.compact ? 14px : 15px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            play-t := TouchArea {
+                                enabled: root.streams-count > 0;
+                                mouse-cursor: pointer;
+                                clicked => { root.play-best-stream(); }
+                            }
+                            accessible-role: button;
+                            accessible-label: root.can-resume ? "Reprendre" : "Regarder";
+                        }
+
+                        IconButton {
+                            size: root.compact ? 42px : 46px;
+                            icon: root.in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
+                            label: root.in-library ? "Dans ma liste" : "Ajouter à ma liste";
+                            active: root.in-library;
+                            clicked => { root.toggle-library(); }
+                        }
+
+                        if root.has-trailer: IconButton {
+                            size: root.compact ? 42px : 46px;
+                            icon: @image-url("../../assets/icons/video.svg");
+                            label: "Bande-annonce";
+                            clicked => { root.open-trailer(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Synopsis
+        if root.media.description != "": VerticalLayout {
+            spacing: 6px;
+            Text { text: "SYNOPSIS"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+            Text {
+                text: root.media.description;
+                color: Theme.text-secondary;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+
+        // Director / Cast
+        if root.director-text != "" || root.cast-text != "": Rectangle {
+            height: credits-box.preferred-height;
+            border-radius: Theme.radius-lg;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            credits-box := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                if !root.compact: HorizontalLayout {
+                    spacing: 24px;
+                    if root.director-text != "": VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text { text: "RÉALISATION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                        Text { text: root.director-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
+                    }
+                    if root.cast-text != "": VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 2;
+                        Text { text: "DISTRIBUTION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                        Text { text: root.cast-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
+                    }
+                }
+                if root.compact && root.director-text != "": VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "RÉALISATION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    Text { text: root.director-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
+                }
+                if root.compact && root.cast-text != "": VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "DISTRIBUTION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    Text { text: root.cast-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+        }
+
+        // Seasons & vertical episodes list
+        if root.seasons.length > 0: VerticalLayout {
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Text {
+                    text: "Épisodes";
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.episodes.length > 0: WatchrButton {
+                    label: "Tout marquer vu";
+                    clicked => { root.mark-season-watched(root.selected-season); }
+                }
+            }
+
+            Flickable {
+                height: 38px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for s in root.seasons: WatchrButton {
+                        label: s == 0 ? "Spéciaux" : "Saison " + s;
+                        active: root.selected-season == s;
+                        clicked => {
+                            root.selected-season = s;
+                            root.select-season(s);
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 8px;
+                for ep in root.episodes: Rectangle {
+                    min-height: 70px;
+                    border-radius: Theme.radius-md;
+                    background: ep.id == root.selected-episode-id
+                        ? Theme.accent-soft
+                        : (ep-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                    border-width: 1px;
+                    border-color: ep.id == root.selected-episode-id ? Theme.accent : Theme.border-subtle;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: ep.code;
+                                color: Theme.accent-hover;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: ep.title;
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 600;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            if ep.watched: Rectangle {
+                                height: 20px;
+                                width: w-txt.preferred-width + 12px;
+                                border-radius: 10px;
+                                background: Theme.success-soft;
+                                w-txt := Text { text: "✓ Vu"; color: #86efac; font-size: 11px; font-weight: 700; }
+                            }
+                            if ep.released != "": Text {
+                                text: ep.released;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if ep.summary != "": Text {
+                            text: ep.summary;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            max-height: 36px;
+                            overflow: elide;
+                        }
+                    }
+
+                    if ep.progress-ratio > 0.01: Rectangle {
+                        x: 0;
+                        y: parent.height - 3px;
+                        width: parent.width;
+                        height: 3px;
+                        background: #ffffff1a;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: parent.width * Math.clamp(ep.progress-ratio, 0.0, 1.0);
+                            height: parent.height;
+                            background: ep.watched ? Theme.success : Theme.accent;
+                        }
+                    }
+
+                    ep-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected-episode-id = ep.id;
+                            root.select-episode(ep);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DetailStreamsPane inherits Rectangle {
+    in property <[StreamItemData]> streams;
+    in property <bool> loading-streams: false;
+    in property <bool> resolving-stream: false;
+    in property <string> stream-error: "";
+    in-out property <string> quality-filter: "all";
+    in-out property <string> lang-filter: "all";
+    in-out property <string> sort-mode: "default";
+    property <[string]> sort-keys: ["default", "quality", "size", "seeders"];
+
+    callback refresh-streams();
+    callback filter-streams(string, string, string);
+    callback play-stream(int);
+    callback dismiss-stream-error();
+
+    border-radius: 20px;
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    clip: true;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Sources (" + root.streams.length + ")";
+                color: Theme.text-primary;
+                font-size: 18px;
+                font-weight: 800;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            IconButton {
+                size: 34px;
+                icon: @image-url("../../assets/icons/refresh-cw.svg");
+                label: "Actualiser les sources";
+                clicked => { root.refresh-streams(); }
+            }
+        }
+
+        // Scrollable single-line filter chips so they never clip horizontally on narrow windows
+        Flickable {
+            height: 32px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                FilterPill {
+                    label: "Toutes";
+                    active: root.quality-filter == "all";
+                    clicked => {
+                        root.quality-filter = "all";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                FilterPill {
+                    label: "⚡ Cache";
+                    active: root.quality-filter == "torbox_cached";
+                    clicked => {
+                        root.quality-filter = root.quality-filter == "torbox_cached" ? "all" : "torbox_cached";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                FilterPill {
+                    label: "4K";
+                    active: root.quality-filter == "4K";
+                    clicked => {
+                        root.quality-filter = root.quality-filter == "4K" ? "all" : "4K";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                FilterPill {
+                    label: "1080p";
+                    active: root.quality-filter == "1080p";
+                    clicked => {
+                        root.quality-filter = root.quality-filter == "1080p" ? "all" : "1080p";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                FilterPill {
+                    label: "FR / MULTI";
+                    active: root.lang-filter == "fr";
+                    clicked => {
+                        root.lang-filter = root.lang-filter == "fr" ? "all" : "fr";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                FilterPill {
+                    label: "VOSTFR";
+                    active: root.lang-filter == "vostfr";
+                    clicked => {
+                        root.lang-filter = root.lang-filter == "vostfr" ? "all" : "vostfr";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+            }
+        }
+
+        PillSelect {
+            prefix: "Tri : ";
+            options: ["Recommandé", "Qualité", "Taille", "Seeders"];
+            current: root.sort-mode == "quality" ? 1 : (root.sort-mode == "size" ? 2 : (root.sort-mode == "seeders" ? 3 : 0));
+            changed(i) => {
+                root.sort-mode = root.sort-keys[i];
+                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+            }
+        }
+
+        if root.resolving-stream: Rectangle {
+            height: res-txt.preferred-height + 16px;
+            border-radius: 10px;
+            background: Theme.accent-soft;
+            border-width: 1px;
+            border-color: Theme.accent;
+            res-txt := Text {
+                width: parent.width - 20px;
+                text: "⏳ Résolution de la source et des redirections… Cliquez une autre source pour changer.";
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.stream-error != "": Rectangle {
+            height: err-row.preferred-height + 14px;
+            border-radius: 10px;
+            background: #ef44441f;
+            border-width: 1px;
+            border-color: #ef444466;
+            err-row := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.stream-error;
+                    color: #fca5a5;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: close-err-t.has-hover ? #ef444444 : transparent;
+                    Text { text: "×"; color: #fca5a5; font-size: 15px; font-weight: 700; }
+                    close-err-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismiss-stream-error(); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Fermer l'erreur";
+                }
+            }
+        }
+
+        if root.loading-streams: VerticalLayout {
+            spacing: 10px;
+            for i in 4: Skeleton { height: 74px; }
+        }
+
+        if !root.loading-streams && root.streams.length == 0: Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                if root.stream-error == "": Text {
+                    width: parent.width - 24px;
+                    text: "Aucun flux trouvé.\nVérifiez vos addons dans l'onglet Addons ou relâchez les filtres.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    WatchrButton {
+                        label: "Réessayer";
+                        active: true;
+                        clicked => { root.refresh-streams(); }
+                    }
+                }
+            }
+        }
+
+        if !root.loading-streams && root.streams.length > 0: Flickable {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: parent.width;
+                spacing: 8px;
+                alignment: start;
+                for st in root.streams: StreamRow {
+                    stream: st;
+                    clicked(idx) => { root.play-stream(idx); }
+                }
+            }
+        }
+    }
+}
+
 export component DetailView inherits Rectangle {
     in property <MediaCardData> media;
     in property <image> poster;
@@ -48,6 +646,8 @@ export component DetailView inherits Rectangle {
     in property <bool> can-resume: false;
     in property <bool> loading-meta: false;
     in property <bool> loading-streams: false;
+    in property <bool> resolving-stream: false;
+    in property <string> stream-error: "";
     in property <[int]> seasons;
     in-out property <int> selected-season: 1;
     in property <[EpisodeItemData]> episodes;
@@ -56,7 +656,6 @@ export component DetailView inherits Rectangle {
     in-out property <string> quality-filter: "all";
     in-out property <string> lang-filter: "all";
     in-out property <string> sort-mode: "default";
-    property <[string]> sort-keys: ["default", "quality", "size", "seeders"];
 
     callback go-back();
     callback toggle-library();
@@ -67,496 +666,122 @@ export component DetailView inherits Rectangle {
     callback play-best-stream();
     callback play-stream(int);
     callback refresh-streams();
+    callback dismiss-stream-error();
     callback filter-streams(string, string, string);
+
+    property <bool> stacked: root.width < 920px;
+    property <bool> narrow: root.width < 760px;
+    property <bool> phone: root.width < 560px;
+    property <length> pad: root.phone ? 12px : (root.narrow ? 16px : (root.width < 1100px ? 24px : (root.width >= 1800px ? Math.min(80px, (root.width - 1440px) / 2 + 44px) : 44px)));
 
     background: transparent;
 
-    HorizontalLayout {
-        padding-left: Theme.page-padding;
-        padding-right: 32px;
-        padding-top: 24px;
-        padding-bottom: 24px;
-        spacing: 28px;
+    if !root.stacked: HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: 20px;
+        padding-bottom: 20px;
+        spacing: 24px;
 
-        // Left column: Backdrop + Meta + Synopsis + Cast + Episodes
-        Flickable {
+        DetailInfoPane {
             horizontal-stretch: 1;
-
-            VerticalLayout {
-                width: parent.width;
-                spacing: 22px;
-                padding-bottom: 24px;
-                alignment: start;
-
-                // Cinematic header card
-                Rectangle {
-                    min-height: 292px;
-                    border-radius: Theme.radius-xl;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-                    clip: true;
-
-                    if root.has-backdrop: Image {
-                        width: parent.width;
-                        height: parent.height;
-                        source: root.backdrop;
-                        image-fit: cover;
-                        opacity: 0.36;
-                    }
-
-                    Rectangle {
-                        width: parent.width;
-                        height: parent.height;
-                        background: @linear-gradient(90deg, #0e131df5 0%, #0e131dcc 55%, #0e131d88 100%);
-                    }
-
-                    HorizontalLayout {
-                        padding: 24px;
-                        spacing: 24px;
-
-                        Rectangle {
-                            width: 168px;
-                            height: 248px;
-                            border-radius: Theme.radius-lg;
-                            background: Theme.bg-elevated;
-                            border-width: 1px;
-                            border-color: Theme.border-strong;
-                            clip: true;
-
-                            if root.has-poster: Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: root.poster;
-                                image-fit: cover;
-                            }
-                            if !root.has-poster: Text {
-                                text: root.media.title;
-                                color: Theme.text-muted;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 12px;
-                            horizontal-stretch: 1;
-                            alignment: center;
-
-                            Text {
-                                text: root.media.title;
-                                color: Theme.text-primary;
-                                font-size: 32px;
-                                font-weight: 800;
-                                wrap: word-wrap;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 10px;
-                                alignment: start;
-
-                                if root.media.year != "": Rectangle {
-                                    height: 26px;
-                                    width: yr.preferred-width + 18px;
-                                    border-radius: 7px;
-                                    background: #ffffff14;
-                                    yr := Text { text: root.media.year; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
-                                }
-                                if root.runtime-text != "": Rectangle {
-                                    height: 26px;
-                                    width: rt.preferred-width + 18px;
-                                    border-radius: 7px;
-                                    background: #ffffff14;
-                                    rt := Text { text: root.runtime-text; color: Theme.text-secondary; font-size: 12px; }
-                                }
-                                if root.media.rating != "": Rectangle {
-                                    height: 26px;
-                                    width: st.preferred-width + 18px;
-                                    border-radius: 7px;
-                                    background: Theme.warning-soft;
-                                    st := Text { text: "★ " + root.media.rating; color: Theme.star; font-size: 12px; font-weight: 700; }
-                                }
-                                if root.genres-text != "": Text {
-                                    text: root.genres-text;
-                                    color: Theme.accent-hover;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                            }
-
-                            Text {
-                                text: root.media.description != ""
-                                    ? root.media.description
-                                    : (root.loading-meta ? "Chargement des informations..." : "Aucun synopsis disponible.");
-                                color: Theme.text-secondary;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                                max-height: 88px;
-                                overflow: elide;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 12px;
-                                padding-top: 4px;
-                                alignment: start;
-
-                                play-btn := Rectangle {
-                                    width: play-lbl.preferred-width + 62px;
-                                    height: 48px;
-                                    border-radius: 24px;
-                                    background: root.streams.length == 0
-                                        ? Theme.bg-elevated
-                                        : (play-t.has-hover ? Theme.accent-hover : Theme.accent);
-                                    opacity: root.streams.length == 0 ? 0.55 : 1.0;
-                                    drop-shadow-blur: root.streams.length > 0 ? 20px : 0px;
-                                    drop-shadow-color: Theme.accent-glow;
-
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        spacing: 10px;
-                                        Image {
-                                            y: (parent.height - self.height) / 2;
-                                            source: @image-url("../../assets/icons/play.svg");
-                                            width: 16px;
-                                            height: 16px;
-                                            colorize: #ffffff;
-                                        }
-                                        play-lbl := Text {
-                                            text: root.can-resume ? "Reprendre" : "Regarder";
-                                            color: #ffffff;
-                                            font-size: 15px;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    play-t := TouchArea {
-                                        enabled: root.streams.length > 0;
-                                        mouse-cursor: pointer;
-                                        clicked => { root.play-best-stream(); }
-                                    }
-                                    accessible-role: button;
-                                    accessible-label: root.can-resume ? "Reprendre" : "Regarder";
-                                }
-
-                                IconButton {
-                                    size: 48px;
-                                    icon: root.in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
-                                    label: root.in-library ? "Dans ma liste" : "Ajouter à ma liste";
-                                    active: root.in-library;
-                                    clicked => { root.toggle-library(); }
-                                }
-
-                                if root.has-trailer: IconButton {
-                                    size: 48px;
-                                    icon: @image-url("../../assets/icons/video.svg");
-                                    label: "Bande-annonce";
-                                    clicked => { root.open-trailer(); }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Synopsis + Director / Cast
-                if root.media.description != "": VerticalLayout {
-                    spacing: 8px;
-                    Text { text: "SYNOPSIS"; color: Theme.text-muted; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
-                    Text {
-                        text: root.media.description;
-                        color: Theme.text-secondary;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-                }
-
-                if root.director-text != "" || root.cast-text != "": Rectangle {
-                    height: credits-col.preferred-height;
-                    border-radius: Theme.radius-lg;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-
-                    credits-col := HorizontalLayout {
-                        padding: 18px;
-                        spacing: 24px;
-                        if root.director-text != "": VerticalLayout {
-                            spacing: 4px;
-                            horizontal-stretch: 1;
-                            Text { text: "RÉALISATION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
-                            Text { text: root.director-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
-                        }
-                        if root.cast-text != "": VerticalLayout {
-                            spacing: 4px;
-                            horizontal-stretch: 2;
-                            Text { text: "DISTRIBUTION"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
-                            Text { text: root.cast-text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
-                        }
-                    }
-                }
-
-                // Seasons & vertical episodes list (WatchR V1 / Stremio style)
-                if root.seasons.length > 0: VerticalLayout {
-                    spacing: 12px;
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-
-                        Text {
-                            text: "Épisodes";
-                            color: Theme.text-primary;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        if root.episodes.length > 0: WatchrButton {
-                            label: "Tout marquer vu";
-                            clicked => { root.mark-season-watched(root.selected-season); }
-                        }
-                        Flickable {
-                            height: 38px;
-                            horizontal-stretch: 1;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: end;
-                                for s in root.seasons: WatchrButton {
-                                    label: s == 0 ? "Spéciaux" : "Saison " + s;
-                                    active: root.selected-season == s;
-                                    clicked => {
-                                        root.selected-season = s;
-                                        root.select-season(s);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        spacing: 8px;
-                        for ep in root.episodes: Rectangle {
-                            min-height: 76px;
-                            border-radius: Theme.radius-md;
-                            background: ep.id == root.selected-episode-id
-                                ? Theme.accent-soft
-                                : (ep-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
-                            border-width: 1px;
-                            border-color: ep.id == root.selected-episode-id ? Theme.accent : Theme.border-subtle;
-                            clip: true;
-
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 4px;
-
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    Text {
-                                        text: ep.code;
-                                        color: Theme.accent-hover;
-                                        font-size: 12px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        text: ep.title;
-                                        color: Theme.text-primary;
-                                        font-size: 14px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
-                                    }
-                                    if ep.watched: Rectangle {
-                                        height: 20px;
-                                        width: w-txt.preferred-width + 14px;
-                                        border-radius: 10px;
-                                        background: Theme.success-soft;
-                                        w-txt := Text { text: "✓ Vu"; color: #86efac; font-size: 11px; font-weight: 700; }
-                                    }
-                                    if ep.released != "": Text {
-                                        text: ep.released;
-                                        color: Theme.text-muted;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                if ep.summary != "": Text {
-                                    text: ep.summary;
-                                    color: Theme.text-secondary;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                    max-height: 36px;
-                                    overflow: elide;
-                                }
-                            }
-
-                            if ep.progress-ratio > 0.01: Rectangle {
-                                x: 0;
-                                y: parent.height - 3px;
-                                width: parent.width;
-                                height: 3px;
-                                background: #ffffff1a;
-                                Rectangle {
-                                    x: 0;
-                                    y: 0;
-                                    width: parent.width * Math.clamp(ep.progress-ratio, 0.0, 1.0);
-                                    height: parent.height;
-                                    background: ep.watched ? Theme.success : Theme.accent;
-                                }
-                            }
-
-                            ep-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.selected-episode-id = ep.id;
-                                    root.select-episode(ep);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            media: root.media;
+            poster: root.poster;
+            has-poster: root.has-poster;
+            backdrop: root.backdrop;
+            has-backdrop: root.has-backdrop;
+            genres-text: root.genres-text;
+            director-text: root.director-text;
+            cast-text: root.cast-text;
+            runtime-text: root.runtime-text;
+            in-library: root.in-library;
+            has-trailer: root.has-trailer;
+            can-resume: root.can-resume;
+            loading-meta: root.loading-meta;
+            streams-count: root.streams.length;
+            seasons: root.seasons;
+            selected-season <=> root.selected-season;
+            episodes: root.episodes;
+            selected-episode-id <=> root.selected-episode-id;
+            compact: root.width < 1100px;
+            phone: false;
+            show-poster: true;
+            toggle-library => { root.toggle-library(); }
+            open-trailer => { root.open-trailer(); }
+            select-season(s) => { root.select-season(s); }
+            select-episode(ep) => { root.select-episode(ep); }
+            mark-season-watched(s) => { root.mark-season-watched(s); }
+            play-best-stream => { root.play-best-stream(); }
         }
 
-        // Right column: Sticky Streams Panel (Stremio / WatchR V1)
-        Rectangle {
-            width: 420px;
-            border-radius: 20px;
-            background: Theme.bg-surface;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
-            clip: true;
+        DetailStreamsPane {
+            width: Math.clamp(root.width * 0.34, 320px, 460px);
+            streams: root.streams;
+            loading-streams: root.loading-streams;
+            resolving-stream: root.resolving-stream;
+            stream-error: root.stream-error;
+            quality-filter <=> root.quality-filter;
+            lang-filter <=> root.lang-filter;
+            sort-mode <=> root.sort-mode;
+            refresh-streams => { root.refresh-streams(); }
+            filter-streams(q, l, s) => { root.filter-streams(q, l, s); }
+            play-stream(idx) => { root.play-stream(idx); }
+            dismiss-stream-error => { root.dismiss-stream-error(); }
+        }
+    }
 
-            VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
+    if root.stacked: VerticalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.phone ? 10px : 14px;
+        padding-bottom: root.phone ? 10px : 14px;
+        spacing: root.phone ? 10px : 14px;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: "Sources (" + root.streams.length + ")";
-                        color: Theme.text-primary;
-                        font-size: 19px;
-                        font-weight: 800;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    IconButton {
-                        size: 36px;
-                        icon: @image-url("../../assets/icons/refresh-cw.svg");
-                        label: "Actualiser les sources";
-                        clicked => { root.refresh-streams(); }
-                    }
-                }
+        DetailInfoPane {
+            vertical-stretch: 1;
+            media: root.media;
+            poster: root.poster;
+            has-poster: root.has-poster;
+            backdrop: root.backdrop;
+            has-backdrop: root.has-backdrop;
+            genres-text: root.genres-text;
+            director-text: root.director-text;
+            cast-text: root.cast-text;
+            runtime-text: root.runtime-text;
+            in-library: root.in-library;
+            has-trailer: root.has-trailer;
+            can-resume: root.can-resume;
+            loading-meta: root.loading-meta;
+            streams-count: root.streams.length;
+            seasons: root.seasons;
+            selected-season <=> root.selected-season;
+            episodes: root.episodes;
+            selected-episode-id <=> root.selected-episode-id;
+            compact: true;
+            phone: root.phone;
+            show-poster: root.width >= 420px;
+            toggle-library => { root.toggle-library(); }
+            open-trailer => { root.open-trailer(); }
+            select-season(s) => { root.select-season(s); }
+            select-episode(ep) => { root.select-episode(ep); }
+            mark-season-watched(s) => { root.mark-season-watched(s); }
+            play-best-stream => { root.play-best-stream(); }
+        }
 
-                // Filter chips (2 compact rows)
-                VerticalLayout {
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        FilterPill {
-                            label: "Toutes";
-                            active: root.quality-filter == "all";
-                            clicked => {
-                                root.quality-filter = "all";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                        FilterPill {
-                            label: "⚡ TB+";
-                            active: root.quality-filter == "torbox_cached";
-                            clicked => {
-                                root.quality-filter = root.quality-filter == "torbox_cached" ? "all" : "torbox_cached";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                        FilterPill {
-                            label: "4K";
-                            active: root.quality-filter == "4K";
-                            clicked => {
-                                root.quality-filter = root.quality-filter == "4K" ? "all" : "4K";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                        FilterPill {
-                            label: "1080p";
-                            active: root.quality-filter == "1080p";
-                            clicked => {
-                                root.quality-filter = root.quality-filter == "1080p" ? "all" : "1080p";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        FilterPill {
-                            label: "FR / MULTI";
-                            active: root.lang-filter == "fr";
-                            clicked => {
-                                root.lang-filter = root.lang-filter == "fr" ? "all" : "fr";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                        FilterPill {
-                            label: "VOSTFR";
-                            active: root.lang-filter == "vostfr";
-                            clicked => {
-                                root.lang-filter = root.lang-filter == "vostfr" ? "all" : "vostfr";
-                                root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                            }
-                        }
-                    }
-                }
-
-                PillSelect {
-                    prefix: "Tri : ";
-                    options: ["Recommandé", "Qualité", "Taille", "Seeders"];
-                    current: root.sort-mode == "quality" ? 1 : (root.sort-mode == "size" ? 2 : (root.sort-mode == "seeders" ? 3 : 0));
-                    changed(i) => {
-                        root.sort-mode = root.sort-keys[i];
-                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
-                    }
-                }
-
-                if root.loading-streams: VerticalLayout {
-                    spacing: 10px;
-                    for i in 4: Skeleton { height: 74px; }
-                }
-
-                if !root.loading-streams && root.streams.length == 0: Rectangle {
-                    vertical-stretch: 1;
-                    Text {
-                        width: parent.width - 24px;
-                        text: "Aucun flux trouvé.\nVérifiez vos addons dans l'onglet Addons ou relâchez les filtres.";
-                        color: Theme.text-muted;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                if !root.loading-streams && root.streams.length > 0: Flickable {
-                    vertical-stretch: 1;
-
-                    VerticalLayout {
-                        width: parent.width;
-                        spacing: 8px;
-                        alignment: start;
-                        for st in root.streams: StreamRow {
-                            stream: st;
-                            clicked(idx) => { root.play-stream(idx); }
-                        }
-                    }
-                }
-            }
+        DetailStreamsPane {
+            vertical-stretch: 1;
+            min-height: 240px;
+            streams: root.streams;
+            loading-streams: root.loading-streams;
+            resolving-stream: root.resolving-stream;
+            stream-error: root.stream-error;
+            quality-filter <=> root.quality-filter;
+            lang-filter <=> root.lang-filter;
+            sort-mode <=> root.sort-mode;
+            refresh-streams => { root.refresh-streams(); }
+            filter-streams(q, l, s) => { root.filter-streams(q, l, s); }
+            play-stream(idx) => { root.play-stream(idx); }
+            dismiss-stream-error => { root.dismiss-stream-error(); }
         }
     }
 }

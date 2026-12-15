@@ -187,6 +187,19 @@ pub fn stream_to_item(idx: usize, item: &ResolvedStream) -> StreamItemData {
         is_recommended: item.is_recommended,
         playable,
         transport_label: transport_label.into(),
+        debrid_label: item
+            .parsed
+            .debrid_label
+            .clone()
+            .unwrap_or_else(|| {
+                if item.kind == StreamTransportKind::P2p {
+                    "🧲 P2P".into()
+                } else {
+                    String::new()
+                }
+            })
+            .into(),
+        not_web_ready: item.parsed.not_web_ready,
     }
 }
 

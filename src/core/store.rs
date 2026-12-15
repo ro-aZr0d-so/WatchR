@@ -366,16 +366,19 @@ pub fn normalize_stremio_manifest_url(raw_input: &str) -> Result<(String, String
         clean_path
     };
 
-    let base_url = format!("{origin}{base_path}");
-    let manifest_url = if let Some(q) = parsed.query() {
-        format!("{base_url}/manifest.json?{q}")
+    let base_path_url = format!("{origin}{base_path}");
+    let (manifest_url, base_url) = if let Some(q) = parsed.query().filter(|q| !q.is_empty()) {
+        (
+            format!("{base_path_url}/manifest.json?{q}"),
+            format!("{base_path_url}?{q}"),
+        )
     } else {
-        format!("{base_url}/manifest.json")
+        (format!("{base_path_url}/manifest.json"), base_path_url)
     };
     Ok((manifest_url, base_url))
 }
 
-/// Builds `{baseUrl}/{resource}/{type}/{id}[/{extra}].json` preserving `baseUrl` verbatim.
+/// Builds `{baseUrl}/{resource}/{type}/{id}[/{extra}].json[?{query}]` preserving `baseUrl` verbatim.
 pub fn build_stremio_resource_url(
     base_url: &str,
     resource: &str,
@@ -383,11 +386,16 @@ pub fn build_stremio_resource_url(
     id: &str,
     extra_json: Option<&str>,
 ) -> String {
-    let clean_base = base_url.trim_end_matches('/');
+    let (raw_base, base_query) = match base_url.split_once('?') {
+        Some((path_part, query_part)) => (path_part, Some(query_part.trim()).filter(|q| !q.is_empty())),
+        None => (base_url, None),
+    };
+    let clean_base = raw_base.trim_end_matches('/');
     let enc_res = percent_encode_component(resource);
     let enc_type = percent_encode_component(content_type);
     let enc_id = percent_encode_component(id);
 
+    let mut url = format!("{clean_base}/{enc_res}/{enc_type}/{enc_id}.json");
     if let Some(raw_extra) = extra_json {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_extra) {
             let mut pairs = Vec::new();
@@ -404,7 +412,7 @@ pub fn build_stremio_resource_url(
                 ));
             }
             if !pairs.is_empty() {
-                return format!(
+                url = format!(
                     "{clean_base}/{enc_res}/{enc_type}/{enc_id}/{}.json",
                     pairs.join("&")
                 );
@@ -412,7 +420,11 @@ pub fn build_stremio_resource_url(
         }
     }
 
-    format!("{clean_base}/{enc_res}/{enc_type}/{enc_id}.json")
+    if let Some(q) = base_query {
+        format!("{url}?{q}")
+    } else {
+        url
+    }
 }
 
 fn percent_encode_component(input: &str) -> String {
@@ -808,10 +820,18 @@ impl LocalStandaloneStore {
         let _ = self.save();
     }
 
-    pub fn list_public_addons(&self) -> Vec<LocalInstalledAddon> {
+    /// Returns all addons sorted by `sort_order` with unmasked URLs for internal Stremio requests.
+    pub fn list_addons(&self) -> Vec<LocalInstalledAddon> {
         let mut sorted = self.state.addons.clone();
         sorted.sort_by_key(|a| a.sort_order);
-        sorted.iter().map(to_public_local_addon).collect()
+        sorted
+    }
+
+    pub fn list_public_addons(&self) -> Vec<LocalInstalledAddon> {
+        self.list_addons()
+            .iter()
+            .map(to_public_local_addon)
+            .collect()
     }
 
     pub fn find_addon(&self, id: &str) -> Option<LocalInstalledAddon> {
@@ -1341,6 +1361,68 @@ mod tests {
         assert_eq!(
             norm["resources"][0]["types"],
             json!(["movie"])
+        );
+    }
+
+    #[test]
+    fn list_addons_preserves_secret_urls_while_public_masks_them() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-addons-mask-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+        let raw_url =
+            "https://torrentio.strem.fun/sort=qualitysize|torbox=SECRET_KEY_123456/manifest.json";
+        let (manifest_url, base_url) = normalize_stremio_manifest_url(raw_url).unwrap();
+        let manifest = json!({
+            "id": "com.stremio.torrentio.addon",
+            "name": "Torrentio",
+            "resources": ["stream"],
+            "types": ["movie", "series"]
+        });
+        store
+            .upsert_addon(manifest_url, base_url.clone(), manifest)
+            .unwrap();
+
+        let internal = store
+            .list_addons()
+            .into_iter()
+            .find(|a| a.id == "com.stremio.torrentio.addon")
+            .unwrap();
+        assert_eq!(internal.base_url, base_url);
+        assert_eq!(internal.manifest_url, raw_url);
+
+        let public = store
+            .list_public_addons()
+            .into_iter()
+            .find(|a| a.id == "com.stremio.torrentio.addon")
+            .unwrap();
+        assert!(public.base_url.is_empty());
+        assert!(public.manifest_url.is_empty());
+        assert_eq!(public.has_secret_config, Some(true));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preserves_query_string_on_resource_urls() {
+        let raw = "https://addon.example/manifest.json?apikey=secret123";
+        let (manifest_url, base_url) = normalize_stremio_manifest_url(raw).unwrap();
+        assert_eq!(manifest_url, raw);
+        assert_eq!(
+            build_stremio_resource_url(&base_url, "stream", "movie", "tt0133093", None),
+            "https://addon.example/stream/movie/tt0133093.json?apikey=secret123"
+        );
+        assert_eq!(
+            build_stremio_resource_url(
+                &base_url,
+                "catalog",
+                "movie",
+                "top",
+                Some("{\"search\":\"dune\"}")
+            ),
+            "https://addon.example/catalog/movie/top/search=dune.json?apikey=secret123"
         );
     }
 }

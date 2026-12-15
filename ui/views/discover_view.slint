@@ -25,6 +25,11 @@ export component DiscoverView inherits Rectangle {
     callback quick-play(MediaCardData);
     callback resume-play(MediaCardData);
 
+    property <bool> phone: root.width < 580px;
+    property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 28px : (root.width >= 1800px ? 64px : 48px)));
+    property <length> card-w: root.width < 560px ? 122px : (root.width < 760px ? 140px : (root.width >= 1800px ? 184px : 164px));
+    property <length> rail-h: Math.round(root.card-w * 1.48 / 1px) * 1px + 54px;
+
     background: transparent;
 
     Flickable {
@@ -33,7 +38,7 @@ export component DiscoverView inherits Rectangle {
 
         VerticalLayout {
             padding-bottom: 32px;
-            spacing: 28px;
+            spacing: root.width < 760px ? 20px : 28px;
             width: parent.width;
 
             if root.show-spotlight: HeroBanner {
@@ -52,33 +57,34 @@ export component DiscoverView inherits Rectangle {
             }
 
             if root.loading && root.rails.length == 0: VerticalLayout {
-                padding-left: Theme.page-padding;
-                padding-right: Theme.page-padding;
+                padding-left: root.pad;
+                padding-right: root.pad;
                 spacing: 14px;
-                Skeleton { width: 260px; height: 28px; }
+                Skeleton { width: Math.min(260px, parent.width - 2 * root.pad); height: 28px; }
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
-                    for i in 6: Skeleton { width: 180px; height: 270px; }
+                    for i in 5: Skeleton { width: root.card-w; height: root.rail-h - 46px; }
                 }
             }
 
             if root.continue-items.length > 0: VerticalLayout {
-                padding-left: 60px;
-                padding-right: 60px;
+                padding-left: root.pad;
+                padding-right: root.pad;
                 spacing: 14px;
                 HorizontalLayout {
                     Text {
                         text: "Continuer la lecture";
                         color: Theme.text-primary;
-                        font-size: 24px;
+                        font-size: root.width < 760px ? 20px : 24px;
                         font-weight: 700;
+                        overflow: elide;
                         horizontal-stretch: 1;
                     }
                     Text {
                         text: "Tout voir ›";
                         color: see-all-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
-                        font-size: 16px;
+                        font-size: 15px;
                         vertical-alignment: center;
                         see-all-touch := TouchArea {
                             mouse-cursor: pointer;
@@ -87,10 +93,11 @@ export component DiscoverView inherits Rectangle {
                     }
                 }
                 Flickable {
-                    height: 298px;
+                    height: root.rail-h;
                     HorizontalLayout {
                         spacing: 14px;
                         for item in root.continue-items: MediaCard {
+                            card-width: root.card-w;
                             item: item;
                             clicked(m) => { root.resume-play(m); }
                         }
@@ -99,8 +106,8 @@ export component DiscoverView inherits Rectangle {
             }
 
             for rail in root.rails: VerticalLayout {
-                padding-left: 60px;
-                padding-right: 60px;
+                padding-left: root.pad;
+                padding-right: root.pad;
                 spacing: 14px;
                 HorizontalLayout {
                     spacing: 10px;
@@ -108,23 +115,26 @@ export component DiscoverView inherits Rectangle {
                     Text {
                         text: rail.title;
                         color: Theme.text-primary;
-                        font-size: 24px;
+                        font-size: root.width < 760px ? 20px : 24px;
                         font-weight: 700;
+                        overflow: elide;
                         vertical-alignment: center;
                     }
                     if rail.subtitle != "": Text {
                         text: rail.subtitle;
                         color: Theme.text-muted;
                         font-size: 12px;
+                        overflow: elide;
                         vertical-alignment: center;
                     }
                 }
 
                 Flickable {
-                    height: 298px;
+                    height: root.rail-h;
                     HorizontalLayout {
                         spacing: 14px;
                         for card in rail.items: MediaCard {
+                            card-width: root.card-w;
                             item: card;
                             clicked(m) => { root.open-detail(m); }
                         }

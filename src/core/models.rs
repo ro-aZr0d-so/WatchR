@@ -1,5 +1,13 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,9 +58,9 @@ pub struct CatalogMeta {
     pub runtime: Option<String>,
     #[serde(default)]
     pub imdb_rating: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub genres: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub trailer_streams: Vec<TrailerStream>,
 }
 
@@ -137,17 +145,17 @@ pub struct MetaDetail {
     pub runtime: Option<String>,
     #[serde(default)]
     pub imdb_rating: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub genres: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub director: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cast: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub videos: Vec<EpisodeVideo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub trailers: Vec<MetaTrailer>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub trailer_streams: Vec<TrailerStream>,
 }
 
@@ -167,7 +175,7 @@ impl MetaDetail {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamProxyHeaders {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub request: HashMap<String, String>,
 }
 
@@ -217,7 +225,9 @@ pub struct StremioStream {
     pub info_hash: Option<String>,
     #[serde(default)]
     pub file_idx: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub sources: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub subtitles: Vec<SubtitleItem>,
     #[serde(default)]
     pub behavior_hints: Option<StreamBehaviorHints>,
@@ -274,6 +284,10 @@ pub struct ParsedStreamMetadata {
     pub container: Option<String>,
     pub is_torbox: bool,
     pub is_debrid_cached: Option<bool>,
+    pub debrid_label: Option<String>,
+    #[allow(dead_code)]
+    pub filename: Option<String>,
+    pub not_web_ready: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -286,6 +300,13 @@ pub struct ResolvedStream {
     pub parsed: ParsedStreamMetadata,
     pub recommendation_score: i32,
     pub is_recommended: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StreamFetchReport {
+    pub streams: Vec<ResolvedStream>,
+    pub addon_errors: Vec<String>,
+    pub addons_queried: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

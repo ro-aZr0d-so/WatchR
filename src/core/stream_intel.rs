@@ -109,14 +109,12 @@ pub fn score_stream_recommendation(item: &ResolvedStream, settings: &UserSetting
         score += 65;
     }
 
-    // 3. Transport & TorBox instant cache
+    // 3. Transport & Debrid instant cache
     score += 35;
-    if item.parsed.is_torbox {
-        score += if item.parsed.is_debrid_cached == Some(true) {
-            25
-        } else {
-            6
-        };
+    if item.parsed.is_debrid_cached == Some(true) {
+        score += 25;
+    } else if item.parsed.is_torbox {
+        score += 6;
     }
 
     // 4. Native libmpv handles all containers/codecs effortlessly
@@ -191,7 +189,7 @@ pub fn stream_priority_tier(item: &ResolvedStream) -> u8 {
     }
     match item.kind {
         StreamTransportKind::Http | StreamTransportKind::Hls => {
-            if item.parsed.is_torbox && item.parsed.is_debrid_cached == Some(true) {
+            if item.parsed.is_debrid_cached == Some(true) {
                 0
             } else {
                 1
@@ -200,6 +198,33 @@ pub fn stream_priority_tier(item: &ResolvedStream) -> u8 {
         StreamTransportKind::P2p => 2,
         _ => 3,
     }
+}
+
+/// Builds a `magnet:?xt=urn:btih:...` URI for raw P2P Stremio streams (`infoHash` + `sources`).
+#[allow(dead_code)]
+pub fn build_magnet_uri(stream: &StremioStream, display_name: &str) -> Option<String> {
+    let hash = stream
+        .info_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())?;
+    let mut uri = format!("magnet:?xt=urn:btih:{hash}");
+    let clean_dn = display_name.trim();
+    if !clean_dn.is_empty() {
+        let encoded_dn: String = url::form_urlencoded::byte_serialize(clean_dn.as_bytes()).collect();
+        uri.push_str(&format!("&dn={encoded_dn}"));
+    }
+    for src in &stream.sources {
+        let trimmed = src.trim();
+        if let Some(tracker) = trimmed.strip_prefix("tracker:") {
+            let t = tracker.trim();
+            if !t.is_empty() {
+                let encoded_tr: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
+                uri.push_str(&format!("&tr={encoded_tr}"));
+            }
+        }
+    }
+    Some(uri)
 }
 
 pub fn build_and_rank_streams(
@@ -283,5 +308,63 @@ mod tests {
         assert_eq!(ranked.len(), 2);
         assert!(ranked[0].is_recommended);
         assert!(ranked[0].parsed.languages.contains(&"FR".to_string()));
+    }
+
+    #[test]
+    fn deserializes_stremio_stream_with_sources_nulls_and_proxy_headers() {
+        let json_str = r#"{
+            "name": "[RD+] AIOStreams",
+            "title": "Dune 2024",
+            "description": "2160p WEB-DL MULTI x265\n💾 12.5 GB",
+            "url": "https://aiostreams.example/resolve/abc",
+            "sources": ["tracker:udp://tracker.opentrackr.org:1337/announce", "dht:abc"],
+            "subtitles": null,
+            "behaviorHints": {
+                "notWebReady": true,
+                "filename": "Dune.2024.2160p.mkv",
+                "proxyHeaders": {
+                    "request": {
+                        "User-Agent": "CustomUA/1.0",
+                        "Referer": "https://example.com/"
+                    }
+                }
+            }
+        }"#;
+        let stream: StremioStream = serde_json::from_str(json_str).unwrap();
+        assert_eq!(stream.sources.len(), 2);
+        assert!(stream.subtitles.is_empty());
+        let hints = stream.behavior_hints.as_ref().unwrap();
+        assert_eq!(hints.not_web_ready, Some(true));
+        assert_eq!(hints.filename.as_deref(), Some("Dune.2024.2160p.mkv"));
+        assert_eq!(
+            hints.proxy_headers.as_ref().unwrap().request.get("Referer").map(String::as_str),
+            Some("https://example.com/")
+        );
+
+        let parsed = parse_stream_metadata(&stream, Some("AIOStreams"));
+        assert_eq!(parsed.is_debrid_cached, Some(true));
+        assert_eq!(parsed.debrid_label.as_deref(), Some("⚡ RD+"));
+        assert!(parsed.not_web_ready);
+        assert_eq!(parsed.filename.as_deref(), Some("Dune.2024.2160p.mkv"));
+        assert_eq!(parsed.resolution, Some(ResolutionTier::Uhd4k));
+        assert!(parsed.languages.contains(&"MULTI".to_string()));
+    }
+
+    #[test]
+    fn builds_magnet_uri_from_info_hash_and_trackers() {
+        let stream = StremioStream {
+            info_hash: Some("deadbeef1234567890".into()),
+            file_idx: Some(1),
+            sources: vec![
+                "tracker:udp://tracker.opentrackr.org:1337/announce".into(),
+                "dht:deadbeef1234567890".into(),
+            ],
+            ..Default::default()
+        };
+        let magnet = build_magnet_uri(&stream, "Dune Part Two").unwrap();
+        assert!(magnet.starts_with("magnet:?xt=urn:btih:deadbeef1234567890"));
+        assert!(magnet.contains("&dn=Dune+Part+Two"));
+        assert!(magnet.contains("&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"));
+        assert!(!magnet.contains("dht%3A"));
     }
 }

@@ -25,26 +25,34 @@ export component ExploreView inherits Rectangle {
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
 
+    property <bool> split-preview: root.width >= 980px;
+    property <bool> compact: root.width < 760px;
+    property <bool> phone: root.width < 580px;
+    property <length> pad: root.phone ? 12px : (root.compact ? 16px : (root.width < 1100px ? 24px : (root.width >= 1800px ? 60px : 44px)));
+
     background: transparent;
 
     HorizontalLayout {
-        padding-left: Theme.page-padding;
-        padding-right: 32px;
-        padding-top: 28px;
-        spacing: 28px;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.phone ? 14px : (root.compact ? 18px : 26px);
+        padding-bottom: root.compact ? 12px : 20px;
+        spacing: root.compact ? 14px : 24px;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 22px;
+            spacing: root.phone ? 12px : (root.compact ? 14px : 20px);
 
-            HorizontalLayout {
-                spacing: 16px;
+            if !root.phone: HorizontalLayout {
+                spacing: 12px;
                 PageTitle {
                     title: "Découvrir";
+                    compact: root.compact;
                     icon: @image-url("../../assets/icons/compass.svg");
                 }
                 Rectangle { horizontal-stretch: 1; }
                 PillTabs {
+                    compact: root.compact;
                     labels: ["Films", "Séries"];
                     current: root.selected-type == "series" ? 1 : 0;
                     changed(i) => {
@@ -55,11 +63,33 @@ export component ExploreView inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            if root.phone: VerticalLayout {
+                spacing: 10px;
+                PageTitle {
+                    title: "Découvrir";
+                    compact: true;
+                    icon: @image-url("../../assets/icons/compass.svg");
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    PillTabs {
+                        compact: true;
+                        labels: ["Films", "Séries"];
+                        current: root.selected-type == "series" ? 1 : 0;
+                        changed(i) => {
+                            root.selected-type = i == 1 ? "series" : "movie";
+                            root.has-preview = false;
+                            root.filter-changed(root.selected-type, root.selected-genre);
+                        }
+                    }
+                }
+            }
+
+            if !root.compact: HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
                 PillSelect {
-                    width: 220px;
+                    width: 210px;
                     prefix: "Genre : ";
                     options: root.genres;
                     current <=> root.genre-index;
@@ -70,7 +100,49 @@ export component ExploreView inherits Rectangle {
                     }
                 }
                 WatchrInput {
-                    width: 300px;
+                    horizontal-stretch: 1;
+                    min-width: 160px;
+                    max-width: 340px;
+                    text <=> root.search-query;
+                    placeholder: "Filtrer par titre...";
+                    accepted(q) => { root.search-changed(q); }
+                }
+            }
+
+            if root.compact && !root.phone: HorizontalLayout {
+                spacing: 10px;
+                PillSelect {
+                    horizontal-stretch: 1;
+                    prefix: "Genre : ";
+                    options: root.genres;
+                    current <=> root.genre-index;
+                    changed(i) => {
+                        root.selected-genre = root.genres[i];
+                        root.has-preview = false;
+                        root.filter-changed(root.selected-type, root.selected-genre);
+                    }
+                }
+                WatchrInput {
+                    horizontal-stretch: 1;
+                    text <=> root.search-query;
+                    placeholder: "Filtrer par titre...";
+                    accepted(q) => { root.search-changed(q); }
+                }
+            }
+
+            if root.phone: VerticalLayout {
+                spacing: 8px;
+                PillSelect {
+                    prefix: "Genre : ";
+                    options: root.genres;
+                    current <=> root.genre-index;
+                    changed(i) => {
+                        root.selected-genre = root.genres[i];
+                        root.has-preview = false;
+                        root.filter-changed(root.selected-type, root.selected-genre);
+                    }
+                }
+                WatchrInput {
                     text <=> root.search-query;
                     placeholder: "Filtrer par titre...";
                     accepted(q) => { root.search-changed(q); }
@@ -78,17 +150,19 @@ export component ExploreView inherits Rectangle {
             }
 
             if root.loading && root.items.length == 0: HorizontalLayout {
-                spacing: 16px;
+                spacing: 14px;
                 alignment: start;
-                for i in 5: Skeleton { width: 164px; height: 242px; }
+                for i in 4: Skeleton { width: 148px; height: 220px; }
             }
 
             if !root.loading && root.items.length == 0: Rectangle {
                 vertical-stretch: 1;
                 Text {
+                    width: parent.width - 24px;
                     text: root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »." : "Aucun titre dans ce catalogue.";
                     color: Theme.text-muted;
                     font-size: 15px;
+                    wrap: word-wrap;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -100,13 +174,18 @@ export component ExploreView inherits Rectangle {
 
                 grid := Rectangle {
                     width: parent.width;
-                    property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
+                    property <length> gap: root.phone ? 10px : 14px;
+                    property <length> target-cell: root.phone ? 128px : (root.width >= 1800px ? 196px : 168px);
+                    property <int> cols: Math.max(2, Math.floor((self.width + self.gap) / self.target-cell));
+                    property <length> card-w: Math.max(106px, Math.floor(((self.width - (self.cols - 1) * self.gap) / self.cols) / 1px) * 1px);
+                    property <length> row-h: Math.round(self.card-w * 1.48 / 1px) * 1px + 62px;
                     property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
-                    height: self.rows * 310px + 16px;
+                    height: self.rows * self.row-h + 16px;
 
                     for item[idx] in root.items: MediaCard {
-                        x: Math.mod(idx, grid.cols) * 180px + 4px;
-                        y: Math.floor(idx / grid.cols) * 310px + 4px;
+                        card-width: grid.card-w;
+                        x: Math.mod(idx, grid.cols) * (grid.card-w + grid.gap);
+                        y: Math.floor(idx / grid.cols) * grid.row-h;
                         item: item;
                         selected: root.has-preview && root.preview.id == item.id;
                         clicked(m) => {
@@ -121,11 +200,86 @@ export component ExploreView inherits Rectangle {
                     }
                 }
             }
+
+            // Compact bottom preview bar on narrow / mobile windows
+            if !root.split-preview && root.has-preview: Rectangle {
+                height: root.phone ? 78px : 92px;
+                border-radius: 14px;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+
+                HorizontalLayout {
+                    padding: root.phone ? 10px : 12px;
+                    spacing: root.phone ? 8px : 12px;
+
+                    if root.width >= 440px: Rectangle {
+                        width: 46px;
+                        height: 68px;
+                        border-radius: 8px;
+                        background: Theme.bg-elevated;
+                        clip: true;
+                        if root.preview.has-poster: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.preview.poster;
+                            image-fit: cover;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: root.preview.title;
+                            color: Theme.text-primary;
+                            font-size: root.phone ? 14px : 15px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: (root.preview.year != "" ? root.preview.year + " · " : "") + (root.preview.media-type == "series" ? "Série" : "Film") + (root.preview.rating != "" ? (" · ★ " + root.preview.rating) : "");
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: root.phone ? 6px : 8px;
+                        alignment: end;
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            size: root.phone ? 34px : 40px;
+                            icon: @image-url("../../assets/icons/play.svg");
+                            label: "Regarder";
+                            active: true;
+                            clicked => { root.quick-play(root.preview); }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            size: root.phone ? 34px : 40px;
+                            icon: root.preview-in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
+                            label: root.preview-in-library ? "Retirer de ma liste" : "Ajouter à ma liste";
+                            active: root.preview-in-library;
+                            clicked => { root.toggle-library-card(root.preview); }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            size: root.phone ? 34px : 40px;
+                            icon: @image-url("../../assets/icons/info.svg");
+                            label: "Détails";
+                            clicked => { root.open-detail(root.preview); }
+                        }
+                    }
+                }
+            }
         }
 
-        // Preview panel
-        Rectangle {
-            width: 360px;
+        // Sticky scrollable preview panel on wide windows
+        if root.split-preview: Rectangle {
+            width: Math.clamp(root.width * 0.28, 290px, 360px);
             border-radius: 20px;
             background: Theme.bg-surface;
             border-width: 1px;
@@ -133,7 +287,7 @@ export component ExploreView inherits Rectangle {
             clip: true;
 
             if !root.has-preview: Text {
-                width: parent.width - 60px;
+                width: parent.width - 48px;
                 text: "Sélectionne un titre pour voir son aperçu.\nClique une seconde fois pour ouvrir sa fiche.";
                 color: Theme.text-muted;
                 font-size: 14px;
@@ -142,92 +296,95 @@ export component ExploreView inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if root.has-preview: VerticalLayout {
-                padding: 24px;
-                spacing: 14px;
-                alignment: start;
-
-                Rectangle {
-                    height: 300px;
-                    border-radius: 14px;
-                    background: Theme.bg-elevated;
-                    clip: true;
-                    if root.preview.has-poster: Image {
-                        width: parent.width;
-                        height: parent.height;
-                        source: root.preview.poster;
-                        image-fit: contain;
-                    }
-                }
-                Text {
-                    text: root.preview.title;
-                    color: Theme.text-primary;
-                    font-size: 24px;
-                    font-weight: 800;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
+            if root.has-preview: Flickable {
+                VerticalLayout {
+                    width: parent.width;
+                    padding: 20px;
                     spacing: 14px;
                     alignment: start;
-                    if root.preview.year != "": Text { text: root.preview.year; color: Theme.text-secondary; font-size: 15px; }
-                    if root.preview.rating != "": Text { text: "★ " + root.preview.rating; color: Theme.star; font-size: 15px; font-weight: 700; }
-                    Text { text: root.preview.media-type == "series" ? "Série" : "Film"; color: Theme.text-secondary; font-size: 15px; }
-                }
-                Text {
-                    text: root.preview.description != "" ? root.preview.description : "Pas de résumé disponible.";
-                    color: Theme.text-secondary;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                    max-height: 160px;
-                    overflow: elide;
-                }
-                HorizontalLayout {
-                    spacing: 12px;
+
                     Rectangle {
-                        height: 48px;
-                        horizontal-stretch: 1;
-                        border-radius: 24px;
-                        background: play-t.has-hover ? Theme.accent-hover : Theme.accent;
-                        HorizontalLayout {
-                            alignment: center;
-                            spacing: 8px;
-                            Image {
-                                y: (parent.height - self.height) / 2;
-                                source: @image-url("../../assets/icons/play.svg");
-                                width: 18px;
-                                height: 18px;
-                                colorize: #ffffff;
+                        height: 260px;
+                        border-radius: 14px;
+                        background: Theme.bg-elevated;
+                        clip: true;
+                        if root.preview.has-poster: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.preview.poster;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: root.preview.title;
+                        color: Theme.text-primary;
+                        font-size: 22px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        if root.preview.year != "": Text { text: root.preview.year; color: Theme.text-secondary; font-size: 14px; }
+                        if root.preview.rating != "": Text { text: "★ " + root.preview.rating; color: Theme.star; font-size: 14px; font-weight: 700; }
+                        Text { text: root.preview.media-type == "series" ? "Série" : "Film"; color: Theme.text-secondary; font-size: 14px; }
+                    }
+                    Text {
+                        text: root.preview.description != "" ? root.preview.description : "Pas de résumé disponible.";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        max-height: 150px;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            height: 44px;
+                            horizontal-stretch: 1;
+                            border-radius: 22px;
+                            background: play-t.has-hover ? Theme.accent-hover : Theme.accent;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Image {
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("../../assets/icons/play.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    colorize: #ffffff;
+                                }
+                                Text { text: "Regarder"; color: #ffffff; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                             }
-                            Text { text: "Regarder"; color: #ffffff; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                            play-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.quick-play(root.preview); }
+                            }
+                            accessible-role: button;
+                            accessible-label: "Regarder";
                         }
-                        play-t := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.quick-play(root.preview); }
+                        IconButton {
+                            size: 44px;
+                            icon: root.preview-in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
+                            label: root.preview-in-library ? "Retirer de ma liste" : "Ajouter à ma liste";
+                            active: root.preview-in-library;
+                            clicked => { root.toggle-library-card(root.preview); }
                         }
-                        accessible-role: button;
-                        accessible-label: "Regarder";
-                    }
-                    IconButton {
-                        size: 48px;
-                        icon: root.preview-in-library ? @image-url("../../assets/icons/check.svg") : @image-url("../../assets/icons/plus.svg");
-                        label: root.preview-in-library ? "Retirer de ma liste" : "Ajouter à ma liste";
-                        active: root.preview-in-library;
-                        clicked => { root.toggle-library-card(root.preview); }
-                    }
-                    Rectangle {
-                        height: 48px;
-                        horizontal-stretch: 1;
-                        border-radius: 24px;
-                        background: info-t.has-hover ? Theme.bg-hover : Theme.bg-elevated;
-                        border-width: 1px;
-                        border-color: Theme.border-strong;
-                        Text { text: "Détails"; color: Theme.text-primary; font-size: 16px; font-weight: 600; }
-                        info-t := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-detail(root.preview); }
+                        Rectangle {
+                            height: 44px;
+                            horizontal-stretch: 1;
+                            border-radius: 22px;
+                            background: info-t.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            Text { text: "Détails"; color: Theme.text-primary; font-size: 15px; font-weight: 600; }
+                            info-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-detail(root.preview); }
+                            }
+                            accessible-role: button;
+                            accessible-label: "Détails";
                         }
-                        accessible-role: button;
-                        accessible-label: "Détails";
                     }
                 }
             }

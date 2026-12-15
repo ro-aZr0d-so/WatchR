@@ -95,99 +95,56 @@ component ShortcutRow inherits HorizontalLayout {
     }
 }
 
-export component SettingsView inherits Rectangle {
+component SettingsContentPane inherits Flickable {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
-    in-out property <string> section: "interface";
+    in property <string> section: "interface";
+    in property <bool> compact: false;
 
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
 
-    background: transparent;
+    content := VerticalLayout {
+        width: parent.width;
+        spacing: 20px;
+        padding-bottom: 36px;
+        alignment: start;
 
-    HorizontalLayout {
-        padding-left: Theme.page-padding;
-        padding-right: Theme.page-padding;
-        padding-top: 36px;
-        spacing: 48px;
-
-        // Left column: profile card + grouped menu
         VerticalLayout {
-            width: 300px;
-            spacing: 6px;
-            alignment: start;
-
-            HorizontalLayout {
-                spacing: 14px;
-                padding-bottom: 18px;
-                Rectangle {
-                    width: 50px;
-                    height: 50px;
-                    border-radius: 25px;
-                    background: Theme.accent;
-                    drop-shadow-blur: 14px;
-                    drop-shadow-color: Theme.accent-glow;
-                    Text { text: "W"; color: #ffffff; font-size: 20px; font-weight: 800; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text { text: "WatchR Desktop"; color: Theme.text-primary; font-size: 17px; font-weight: 700; }
-                    Text { text: "Mode autonome local"; color: Theme.text-muted; font-size: 13px; }
-                }
+            spacing: 4px;
+            Text {
+                text: root.section == "interface" ? "Interface"
+                    : root.section == "player" ? "Lecteur"
+                    : root.section == "device" ? "Lecture et application"
+                    : root.section == "trakt" ? "Trakt"
+                    : root.section == "shortcuts" ? "Raccourcis" : "Aide et à propos";
+                color: Theme.text-primary;
+                font-size: root.compact ? 24px : 30px;
+                font-weight: 800;
             }
-
-            MenuHeader { text: "PRÉFÉRENCES"; }
-            MenuItem { label: "Interface"; icon: @image-url("../../assets/icons/home.svg"); active: root.section == "interface"; clicked => { root.section = "interface"; } }
-            MenuItem { label: "Lecteur"; icon: @image-url("../../assets/icons/video.svg"); active: root.section == "player"; clicked => { root.section = "player"; } }
-            Rectangle { height: 12px; }
-            MenuHeader { text: "CET APPAREIL"; }
-            MenuItem { label: "Lecture et application"; icon: @image-url("../../assets/icons/play.svg"); active: root.section == "device"; clicked => { root.section = "device"; } }
-            Rectangle { height: 12px; }
-            MenuHeader { text: "COMPTE"; }
-            MenuItem { label: "Trakt"; icon: @image-url("../../assets/icons/check.svg"); active: root.section == "trakt"; clicked => { root.section = "trakt"; } }
-            Rectangle { height: 12px; }
-            MenuHeader { text: "AIDE"; }
-            MenuItem { label: "Raccourcis"; icon: @image-url("../../assets/icons/clock.svg"); active: root.section == "shortcuts"; clicked => { root.section = "shortcuts"; } }
-            MenuItem { label: "Aide et à propos"; icon: @image-url("../../assets/icons/info.svg"); active: root.section == "about"; clicked => { root.section = "about"; } }
+            Text { text: "Enregistré sur cet appareil"; color: Theme.text-muted; font-size: 14px; }
         }
 
-        // Right column: section content
-        Flickable {
-            horizontal-stretch: 1;
-
-            content := VerticalLayout {
-                width: parent.width;
-                spacing: 24px;
-                padding-bottom: 40px;
-                alignment: start;
-
-                VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: root.section == "interface" ? "Interface"
-                            : root.section == "player" ? "Lecteur"
-                            : root.section == "device" ? "Lecture et application"
-                            : root.section == "trakt" ? "Trakt"
-                            : root.section == "shortcuts" ? "Raccourcis" : "Aide et à propos";
-                        color: Theme.text-primary;
-                        font-size: 30px;
-                        font-weight: 800;
-                    }
-                    Text { text: "Enregistré sur cet appareil"; color: Theme.text-muted; font-size: 14px; }
+        if root.section == "interface": VerticalLayout {
+            spacing: 20px;
+            SettingCard {
+                title: "Langue et affichage";
+                SettingRow {
+                    label: "Langue de l'interface";
+                    Text { text: "Français"; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
                 }
-
-                if root.section == "interface": VerticalLayout {
-                    spacing: 24px;
-                    SettingCard {
-                        title: "Langue et affichage";
-                        SettingRow {
-                            label: "Langue de l'interface";
-                            Text { text: "Français"; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
-                        }
-                        SettingRow {
-                            label: "Zoom de l'interface";
-                            hint: "Appliqué au prochain démarrage";
+                VerticalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "Zoom de l'interface"; color: Theme.text-primary; font-size: 16px; }
+                        Text { text: "Appliqué au prochain démarrage"; color: Theme.text-muted; font-size: 12px; }
+                    }
+                    Flickable {
+                        height: 48px;
+                        HorizontalLayout {
+                            alignment: start;
                             PillTabs {
                                 labels: ["75%", "100%", "125%", "150%", "175%"];
                                 current: (root.settings.interface-zoom - 75) / 25;
@@ -198,28 +155,34 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                     }
-                    SettingCard {
-                        title: "Accueil";
-                        SettingRow {
-                            label: "Afficher le Spotlight";
-                            hint: "Carrousel des titres à la une en haut de l'accueil";
-                            Toggle {
-                                y: (parent.height - self.height) / 2;
-                                checked: root.settings.show-spotlight;
-                                toggled(v) => {
-                                    root.settings.show-spotlight = v;
-                                    root.save-settings(root.settings);
-                                }
-                            }
+                }
+            }
+            SettingCard {
+                title: "Accueil";
+                SettingRow {
+                    label: "Afficher le Spotlight";
+                    hint: "Carrousel des titres à la une en haut de l'accueil";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.show-spotlight;
+                        toggled(v) => {
+                            root.settings.show-spotlight = v;
+                            root.save-settings(root.settings);
                         }
                     }
                 }
+            }
+        }
 
-                if root.section == "player": SettingCard {
-                    title: "Qualité, audio et sous-titres";
-                    SettingRow {
-                        label: "Qualité cible";
-                        hint: "Utilisée pour trier les sources";
+        if root.section == "player": SettingCard {
+            title: "Qualité, audio et sous-titres";
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Qualité cible (tri des sources)"; color: Theme.text-primary; font-size: 15px; }
+                Flickable {
+                    height: 48px;
+                    HorizontalLayout {
+                        alignment: start;
                         PillTabs {
                             labels: ["4K", "1080p", "720p", "Auto"];
                             current: root.settings.preferred-quality == "4K" ? 0
@@ -231,8 +194,15 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                     }
-                    SettingRow {
-                        label: "Langue audio";
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Langue audio préférée"; color: Theme.text-primary; font-size: 15px; }
+                Flickable {
+                    height: 48px;
+                    HorizontalLayout {
+                        alignment: start;
                         PillTabs {
                             labels: ["Français", "Anglais", "Auto"];
                             current: root.settings.default-audio-language == "fr" ? 0
@@ -243,8 +213,15 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                     }
-                    SettingRow {
-                        label: "Sous-titres";
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Sous-titres préférés"; color: Theme.text-primary; font-size: 15px; }
+                Flickable {
+                    height: 48px;
+                    HorizontalLayout {
+                        alignment: start;
                         PillTabs {
                             labels: ["Français", "Anglais", "Désactivés"];
                             current: root.settings.default-subtitle-language == "fr" ? 0
@@ -256,13 +233,20 @@ export component SettingsView inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
 
-                if root.section == "device": VerticalLayout {
-                    spacing: 24px;
-                    SettingCard {
-                        title: "Lecture";
-                        SettingRow {
-                            label: "Décodage matériel";
+        if root.section == "device": VerticalLayout {
+            spacing: 20px;
+            SettingCard {
+                title: "Lecture";
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { text: "Décodage matériel"; color: Theme.text-primary; font-size: 15px; }
+                    Flickable {
+                        height: 48px;
+                        HorizontalLayout {
+                            alignment: start;
                             PillTabs {
                                 labels: ["Auto", "VA-API", "Désactivé"];
                                 current: root.settings.hardware-decoding == "vaapi" ? 1
@@ -273,106 +257,224 @@ export component SettingsView inherits Rectangle {
                                 }
                             }
                         }
-                        SettingRow {
-                            label: "Tone-mapping HDR";
-                            hint: "Convertit le HDR pour les écrans SDR";
-                            Toggle {
-                                y: (parent.height - self.height) / 2;
-                                checked: root.settings.hdr-tone-mapping;
-                                toggled(v) => {
-                                    root.settings.hdr-tone-mapping = v;
-                                    root.save-settings(root.settings);
-                                }
-                            }
-                        }
-                        SettingRow {
-                            label: "Épisode suivant automatique";
-                            Toggle {
-                                y: (parent.height - self.height) / 2;
-                                checked: root.settings.auto-play-next-episode;
-                                toggled(v) => {
-                                    root.settings.auto-play-next-episode = v;
-                                    root.save-settings(root.settings);
-                                }
-                            }
-                        }
-                    }
-                    SettingCard {
-                        title: "Diagnostic et stockage";
-                        Text {
-                            text: root.settings.libmpv-available
-                                ? ("libmpv détecté : " + root.settings.libmpv-path)
-                                : ("libmpv manquant — " + root.settings.libmpv-hint);
-                            color: root.settings.libmpv-available ? Theme.success : Theme.danger;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        Text { text: "Base SQLite : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
-                        Text { text: "Dossier config : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
                     }
                 }
-
-                if root.section == "trakt": SettingCard {
-                    title: root.trakt.connected ? "Connecté en tant que @" + root.trakt.username : "Scrobbling Trakt";
-
-                    if !root.trakt.connected: VerticalLayout {
-                        spacing: 12px;
-                        WatchrInput { text <=> root.trakt.client-id; placeholder: "Trakt Client ID"; }
-                        WatchrInput { text <=> root.trakt.client-secret; placeholder: "Trakt Client Secret"; password: true; }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: start;
-                            WatchrButton {
-                                label: "Connecter Trakt";
-                                primary: true;
-                                clicked => { root.start-trakt-auth(root.trakt.client-id, root.trakt.client-secret); }
-                            }
-                            if root.trakt.user-code != "": Text {
-                                text: "Code : " + root.trakt.user-code + " sur " + root.trakt.verification-url;
-                                color: Theme.accent-hover;
-                                font-size: 14px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
+                SettingRow {
+                    label: "Tone-mapping HDR";
+                    hint: "Convertit le HDR pour les écrans SDR";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.hdr-tone-mapping;
+                        toggled(v) => {
+                            root.settings.hdr-tone-mapping = v;
+                            root.save-settings(root.settings);
                         }
                     }
-                    if root.trakt.connected: HorizontalLayout {
-                        alignment: start;
-                        WatchrButton { label: "Déconnecter Trakt"; danger: true; clicked => { root.disconnect-trakt(); } }
-                    }
-                    if root.trakt.status-message != "": Text {
-                        text: root.trakt.status-message;
-                        color: Theme.text-secondary;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
                 }
-
-                if root.section == "shortcuts": SettingCard {
-                    title: "Lecteur";
-                    ShortcutRow { keys: "Espace"; action: "Lecture / pause"; }
-                    ShortcutRow { keys: "←  /  →"; action: "Reculer / avancer de 10 s"; }
-                    ShortcutRow { keys: "↑  /  ↓"; action: "Volume +5 % / -5 %"; }
-                    ShortcutRow { keys: "M"; action: "Couper / rétablir le son"; }
-                    ShortcutRow { keys: "F"; action: "Plein écran"; }
-                    ShortcutRow { keys: "A"; action: "Changer de piste audio"; }
-                    ShortcutRow { keys: "S"; action: "Changer de sous-titres"; }
-                    ShortcutRow { keys: "Z  /  X"; action: "Décalage sous-titres (-0.1 s / +0.1 s)"; }
-                    ShortcutRow { keys: "N"; action: "Épisode suivant"; }
-                    ShortcutRow { keys: "Échap"; action: "Fermer le panneau ou le lecteur"; }
-                }
-
-                if root.section == "about": SettingCard {
-                    title: "WatchR Desktop";
-                    Text { text: "Application Rust (Slint + libmpv)"; color: Theme.text-secondary; font-size: 15px; }
-                    Text {
-                        text: "Les catalogues et les sources viennent des addons Stremio installés dans la page Addons. La lecture passe par la libmpv du système.";
-                        color: Theme.text-muted;
-                        font-size: 13px;
-                        wrap: word-wrap;
+                SettingRow {
+                    label: "Épisode suivant automatique";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.auto-play-next-episode;
+                        toggled(v) => {
+                            root.settings.auto-play-next-episode = v;
+                            root.save-settings(root.settings);
+                        }
                     }
                 }
             }
+            SettingCard {
+                title: "Diagnostic et stockage";
+                Text {
+                    text: root.settings.libmpv-available
+                        ? ("libmpv détecté : " + root.settings.libmpv-path)
+                        : ("libmpv manquant — " + root.settings.libmpv-hint);
+                    color: root.settings.libmpv-available ? Theme.success : Theme.danger;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Text { text: "Base SQLite : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+                Text { text: "Dossier config : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+            }
+        }
+
+        if root.section == "trakt": SettingCard {
+            title: root.trakt.connected ? "Connecté en tant que @" + root.trakt.username : "Scrobbling Trakt";
+
+            if !root.trakt.connected: VerticalLayout {
+                spacing: 12px;
+                WatchrInput { text <=> root.trakt.client-id; placeholder: "Trakt Client ID"; }
+                WatchrInput { text <=> root.trakt.client-secret; placeholder: "Trakt Client Secret"; password: true; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    WatchrButton {
+                        label: "Connecter Trakt";
+                        primary: true;
+                        clicked => { root.start-trakt-auth(root.trakt.client-id, root.trakt.client-secret); }
+                    }
+                    if root.trakt.user-code != "": Text {
+                        text: "Code : " + root.trakt.user-code + " sur " + root.trakt.verification-url;
+                        color: Theme.accent-hover;
+                        font-size: 14px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.trakt.connected: HorizontalLayout {
+                alignment: start;
+                WatchrButton { label: "Déconnecter Trakt"; danger: true; clicked => { root.disconnect-trakt(); } }
+            }
+            if root.trakt.status-message != "": Text {
+                text: root.trakt.status-message;
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.section == "shortcuts": SettingCard {
+            title: "Lecteur";
+            ShortcutRow { keys: "Espace"; action: "Lecture / pause"; }
+            ShortcutRow { keys: "←  /  →"; action: "Reculer / avancer de 10 s"; }
+            ShortcutRow { keys: "↑  /  ↓"; action: "Volume +5 % / -5 %"; }
+            ShortcutRow { keys: "M"; action: "Couper / rétablir le son"; }
+            ShortcutRow { keys: "F"; action: "Plein écran"; }
+            ShortcutRow { keys: "A"; action: "Changer de piste audio"; }
+            ShortcutRow { keys: "S"; action: "Changer de sous-titres"; }
+            ShortcutRow { keys: "Z  /  X"; action: "Décalage sous-titres (-0.1 s / +0.1 s)"; }
+            ShortcutRow { keys: "N"; action: "Épisode suivant"; }
+            ShortcutRow { keys: "Échap"; action: "Fermer le panneau ou le lecteur"; }
+        }
+
+        if root.section == "about": SettingCard {
+            title: "WatchR Desktop";
+            Text { text: "Application Rust (Slint + libmpv)"; color: Theme.text-secondary; font-size: 15px; }
+            Text {
+                text: "Les catalogues et les sources viennent des addons Stremio installés dans la page Addons. La lecture passe par la libmpv du système.";
+                color: Theme.text-muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    in-out property <SettingsData> settings;
+    in-out property <TraktStateData> trakt;
+    in-out property <string> section: "interface";
+
+    callback save-settings(SettingsData);
+    callback start-trakt-auth(string, string);
+    callback disconnect-trakt();
+
+    property <bool> stacked: root.width < 880px;
+    property <bool> phone: root.width < 580px;
+    property <length> pad: root.phone ? 12px : (root.width < 820px ? 18px : (root.width < 1200px ? 28px : Math.max(44px, (root.width - 1200px) / 2)));
+
+    background: transparent;
+
+    if !root.stacked: HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: 28px;
+        spacing: root.width < 1100px ? 28px : 44px;
+
+        // Left column: profile card + grouped menu
+        VerticalLayout {
+            width: root.width < 1080px ? 240px : 280px;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 12px;
+                padding-bottom: 16px;
+                Rectangle {
+                    width: 46px;
+                    height: 46px;
+                    border-radius: 23px;
+                    background: Theme.accent;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-color: Theme.accent-glow;
+                    Text { text: "W"; color: #ffffff; font-size: 19px; font-weight: 800; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "WatchR Desktop"; color: Theme.text-primary; font-size: 16px; font-weight: 700; overflow: elide; }
+                    Text { text: "Mode autonome local"; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                }
+            }
+
+            MenuHeader { text: "PRÉFÉRENCES"; }
+            MenuItem { label: "Interface"; icon: @image-url("../../assets/icons/home.svg"); active: root.section == "interface"; clicked => { root.section = "interface"; } }
+            MenuItem { label: "Lecteur"; icon: @image-url("../../assets/icons/video.svg"); active: root.section == "player"; clicked => { root.section = "player"; } }
+            Rectangle { height: 10px; }
+            MenuHeader { text: "CET APPAREIL"; }
+            MenuItem { label: "Lecture et application"; icon: @image-url("../../assets/icons/play.svg"); active: root.section == "device"; clicked => { root.section = "device"; } }
+            Rectangle { height: 10px; }
+            MenuHeader { text: "COMPTE"; }
+            MenuItem { label: "Trakt"; icon: @image-url("../../assets/icons/check.svg"); active: root.section == "trakt"; clicked => { root.section = "trakt"; } }
+            Rectangle { height: 10px; }
+            MenuHeader { text: "AIDE"; }
+            MenuItem { label: "Raccourcis"; icon: @image-url("../../assets/icons/clock.svg"); active: root.section == "shortcuts"; clicked => { root.section = "shortcuts"; } }
+            MenuItem { label: "Aide et à propos"; icon: @image-url("../../assets/icons/info.svg"); active: root.section == "about"; clicked => { root.section = "about"; } }
+        }
+
+        SettingsContentPane {
+            horizontal-stretch: 1;
+            settings <=> root.settings;
+            trakt <=> root.trakt;
+            section: root.section;
+            compact: false;
+            save-settings(s) => { root.save-settings(s); }
+            start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
+            disconnect-trakt => { root.disconnect-trakt(); }
+        }
+    }
+
+    if root.stacked: VerticalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.phone ? 12px : 16px;
+        spacing: 12px;
+
+        Flickable {
+            height: root.phone ? 40px : 48px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                PillTabs {
+                    compact: root.phone;
+                    labels: ["Interface", "Lecteur", "Appareil", "Trakt", "Raccourcis", "À propos"];
+                    current: root.section == "player" ? 1
+                        : root.section == "device" ? 2
+                        : root.section == "trakt" ? 3
+                        : root.section == "shortcuts" ? 4
+                        : root.section == "about" ? 5 : 0;
+                    changed(i) => {
+                        root.section = i == 1 ? "player"
+                            : i == 2 ? "device"
+                            : i == 3 ? "trakt"
+                            : i == 4 ? "shortcuts"
+                            : i == 5 ? "about" : "interface";
+                    }
+                }
+            }
+        }
+
+        SettingsContentPane {
+            vertical-stretch: 1;
+            settings <=> root.settings;
+            trakt <=> root.trakt;
+            section: root.section;
+            compact: true;
+            save-settings(s) => { root.save-settings(s); }
+            start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
+            disconnect-trakt => { root.disconnect-trakt(); }
         }
     }
 }

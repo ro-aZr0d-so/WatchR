@@ -10,7 +10,7 @@ import {
     StreamItemData,
     TraktStateData,
 } from "types.slint";
-import { Sidebar } from "components/sidebar.slint";
+import { Sidebar, BottomNavBar } from "components/sidebar.slint";
 import { TopBar } from "components/top_bar.slint";
 import { PillTabs, PillSelect, Toggle, IconButton, Skeleton, PageTitle } from "components/kit.slint";
 import { DiscoverView } from "views/discover_view.slint";
@@ -27,8 +27,8 @@ export component MainWindow inherits Window {
     icon: @image-url("../assets/icon.png");
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 960px;
-    min-height: 600px;
+    min-width: 360px;
+    min-height: 480px;
     background: Theme.bg-primary;
 
     Rectangle { background: Theme.page-ambient; }
@@ -87,6 +87,8 @@ export component MainWindow inherits Window {
     in-out property <bool> detail-can-resume: false;
     in-out property <bool> detail-loading-meta: false;
     in-out property <bool> detail-loading-streams: false;
+    in-out property <bool> detail-resolving-stream: false;
+    in-out property <string> detail-stream-error: "";
     in-out property <[int]> detail-seasons;
     in-out property <int> detail-selected-season: 1;
     in-out property <[EpisodeItemData]> detail-episodes;
@@ -120,6 +122,7 @@ export component MainWindow inherits Window {
     // Player
     in-out property <image> video-frame;
     in-out property <PlayerStateData> player-state;
+    in-out property <int> player-active-stream-index: -1;
 
     // Callbacks
     callback navigate(string);
@@ -141,6 +144,7 @@ export component MainWindow inherits Window {
     callback detail-play-best();
     callback detail-play-stream(int);
     callback detail-refresh-streams();
+    callback detail-dismiss-stream-error();
     callback detail-filter-streams(string, string, string);
     callback install-addon(string);
     callback toggle-addon(string, bool);
@@ -163,173 +167,206 @@ export component MainWindow inherits Window {
     callback player-toggle-fullscreen();
     callback player-next-episode();
     callback player-open-external();
+    callback player-switch-stream(int);
     callback player-adjust(string, float);
 
-    if !root.player-open: HorizontalLayout {
+    if !root.player-open: FocusScope {
         width: parent.width;
         height: parent.height;
 
-        Sidebar {
-            current-page: root.current-page;
-            libmpv-ready: root.settings.libmpv-available;
-            navigate(p) => { root.navigate(p); }
+        property <bool> phone: root.width < 640px;
+        property <bool> compact: root.width < 960px;
+
+        key-pressed(event) => {
+            if event.text == Key.F11 {
+                root.player-toggle-fullscreen();
+                return accept;
+            }
+            reject
         }
 
         VerticalLayout {
-        horizontal-stretch: 1;
+            width: parent.width;
+            height: parent.height;
 
-        TopBar {
-            libmpv-ready: root.settings.libmpv-available;
-            can-go-back: root.current-page == "detail";
-            go-back => { root.detail-back(); }
-            toggle-fullscreen => { root.player-toggle-fullscreen(); }
-            search(q) => {
-                root.explore-query = q;
-                root.navigate("explore");
-                root.explore-search-changed(q);
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                if !phone: Sidebar {
+                    current-page: root.current-page;
+                    libmpv-ready: root.settings.libmpv-available;
+                    compact: compact;
+                    navigate(p) => { root.navigate(p); }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+
+                    TopBar {
+                        libmpv-ready: root.settings.libmpv-available;
+                        can-go-back: root.current-page == "detail";
+                        compact: compact;
+                        phone: phone;
+                        is-fullscreen: root.is-fullscreen;
+                        go-back => { root.detail-back(); }
+                        toggle-fullscreen => { root.player-toggle-fullscreen(); }
+                        search(q) => {
+                            root.explore-query = q;
+                            root.navigate("explore");
+                            root.explore-search-changed(q);
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: transparent;
+
+                        if root.current-page == "discover": DiscoverView {
+                            width: parent.width;
+                            height: parent.height;
+                            hero-item: root.hero-item;
+                            hero-backdrop: root.hero-backdrop;
+                            has-hero-backdrop: root.has-hero-backdrop;
+                            hero-count: root.hero-count;
+                            show-spotlight: root.settings.show-spotlight;
+                            hero-index: root.hero-index;
+                            hero-details: root.hero-details;
+                            hero-in-library: root.hero-in-library;
+                            hero-goto(i) => { root.hero-goto(i); }
+                            hero-toggle-library => { root.hero-toggle-library(); }
+                            hero-trailer(i) => { root.hero-trailer(i); }
+                            see-all => { root.navigate("library"); }
+                            continue-items: root.continue-items;
+                            rails: root.discover-rails;
+                            loading: root.discover-loading;
+                            open-detail(m) => { root.open-detail(m); }
+                            quick-play(m) => { root.quick-play(m); }
+                            resume-play(m) => { root.resume-play(m); }
+                        }
+
+                        if root.current-page == "explore": ExploreView {
+                            width: parent.width;
+                            height: parent.height;
+                            search-query <=> root.explore-query;
+                            selected-type <=> root.explore-type;
+                            selected-genre <=> root.explore-genre;
+                            genre-index <=> root.explore-genre-index;
+                            items: root.explore-items;
+                            loading: root.explore-loading;
+                            preview-in-library: root.explore-preview-in-library;
+                            search-changed(q) => { root.explore-search-changed(q); }
+                            filter-changed(t, g) => { root.explore-filter-changed(t, g); }
+                            preview-selected(m) => { root.explore-preview-selected(m); }
+                            toggle-library-card(m) => { root.toggle-library-card(m); }
+                            open-detail(m) => { root.open-detail(m); }
+                            quick-play(m) => { root.quick-play(m); }
+                        }
+
+                        if root.current-page == "library": LibraryView {
+                            width: parent.width;
+                            height: parent.height;
+                            watchlist-items: root.watchlist-items;
+                            history-items: root.history-items;
+                            items: root.library-view-items;
+                            active-tab <=> root.library-tab;
+                            media-type <=> root.library-type;
+                            sort-mode <=> root.library-sort;
+                            query <=> root.library-query;
+                            filter-changed => { root.library-filter(); }
+                            go-discover => { root.navigate("explore"); }
+                            open-detail(m) => { root.open-detail(m); }
+                            resume-play(m) => { root.resume-play(m); }
+                            clear-history => { root.clear-history(); }
+                        }
+
+                        if root.current-page == "calendar": CalendarView {
+                            width: parent.width;
+                            height: parent.height;
+                            filter-mode <=> root.calendar-filter;
+                            items: root.calendar-visible-items;
+                            loading: root.calendar-loading;
+                            filter-changed => { root.calendar-filter-changed(); }
+                            refresh-calendar => { root.refresh-calendar(); }
+                            open-episode(ep) => { root.open-calendar-episode(ep); }
+                            go-discover => { root.navigate("explore"); }
+                        }
+
+                        if root.current-page == "detail": DetailView {
+                            width: parent.width;
+                            height: parent.height;
+                            media: root.detail-media;
+                            poster: root.detail-poster;
+                            has-poster: root.has-detail-poster;
+                            backdrop: root.detail-backdrop;
+                            has-backdrop: root.has-detail-backdrop;
+                            genres-text: root.detail-genres;
+                            director-text: root.detail-director;
+                            cast-text: root.detail-cast;
+                            runtime-text: root.detail-runtime;
+                            in-library: root.detail-in-library;
+                            has-trailer: root.detail-has-trailer;
+                            can-resume: root.detail-can-resume;
+                            loading-meta: root.detail-loading-meta;
+                            loading-streams: root.detail-loading-streams;
+                            resolving-stream: root.detail-resolving-stream;
+                            stream-error: root.detail-stream-error;
+                            seasons: root.detail-seasons;
+                            selected-season <=> root.detail-selected-season;
+                            episodes: root.detail-episodes;
+                            selected-episode-id <=> root.detail-selected-episode-id;
+                            streams: root.detail-streams;
+                            quality-filter <=> root.detail-quality-filter;
+                            lang-filter <=> root.detail-lang-filter;
+                            sort-mode <=> root.detail-sort-mode;
+                            go-back => { root.detail-back(); }
+                            toggle-library => { root.detail-toggle-library(); }
+                            open-trailer => { root.detail-trailer(); }
+                            select-season(s) => { root.detail-select-season(s); }
+                            select-episode(ep) => { root.detail-select-episode(ep); }
+                            mark-season-watched(s) => { root.detail-mark-season-watched(s); }
+                            play-best-stream => { root.detail-play-best(); }
+                            play-stream(idx) => { root.detail-play-stream(idx); }
+                            refresh-streams => { root.detail-refresh-streams(); }
+                            dismiss-stream-error => { root.detail-dismiss-stream-error(); }
+                            filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
+                        }
+
+                        if root.current-page == "addons": AddonsView {
+                            width: parent.width;
+                            height: parent.height;
+                            addons: root.addons;
+                            visible-addons: root.addons-visible;
+                            query <=> root.addons-query;
+                            installing: root.addon-installing;
+                            has-cinemeta: root.has-cinemeta;
+                            has-opensubtitles: root.has-opensubtitles;
+                            has-watchhub: root.has-watchhub;
+                            filter-addons => { root.filter-addons(); }
+                            install-addon(u) => { root.install-addon(u); }
+                            toggle-addon(id, en) => { root.toggle-addon(id, en); }
+                            refresh-addon(id) => { root.refresh-addon(id); }
+                            move-addon(id, dir) => { root.move-addon(id, dir); }
+                            remove-addon(id) => { root.remove-addon(id); }
+                            restore-cinemeta => { root.restore-cinemeta(); }
+                        }
+
+                        if root.current-page == "settings": SettingsView {
+                            width: parent.width;
+                            height: parent.height;
+                            settings <=> root.settings;
+                            trakt <=> root.trakt;
+                            save-settings(s) => { root.save-settings(s); }
+                            start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
+                            disconnect-trakt => { root.disconnect-trakt(); }
+                        }
+                    }
+                }
             }
-        }
 
-        Rectangle {
-            vertical-stretch: 1;
-            background: transparent;
-
-            if root.current-page == "discover": DiscoverView {
-                width: parent.width;
-                height: parent.height;
-                hero-item: root.hero-item;
-                hero-backdrop: root.hero-backdrop;
-                has-hero-backdrop: root.has-hero-backdrop;
-                hero-count: root.hero-count;
-                show-spotlight: root.settings.show-spotlight;
-                hero-index: root.hero-index;
-                hero-details: root.hero-details;
-                hero-in-library: root.hero-in-library;
-                hero-goto(i) => { root.hero-goto(i); }
-                hero-toggle-library => { root.hero-toggle-library(); }
-                hero-trailer(i) => { root.hero-trailer(i); }
-                see-all => { root.navigate("library"); }
-                continue-items: root.continue-items;
-                rails: root.discover-rails;
-                loading: root.discover-loading;
-                open-detail(m) => { root.open-detail(m); }
-                quick-play(m) => { root.quick-play(m); }
-                resume-play(m) => { root.resume-play(m); }
+            if phone: BottomNavBar {
+                current-page: root.current-page;
+                navigate(p) => { root.navigate(p); }
             }
-
-            if root.current-page == "explore": ExploreView {
-                width: parent.width;
-                height: parent.height;
-                search-query <=> root.explore-query;
-                selected-type <=> root.explore-type;
-                selected-genre <=> root.explore-genre;
-                genre-index <=> root.explore-genre-index;
-                items: root.explore-items;
-                loading: root.explore-loading;
-                preview-in-library: root.explore-preview-in-library;
-                search-changed(q) => { root.explore-search-changed(q); }
-                filter-changed(t, g) => { root.explore-filter-changed(t, g); }
-                preview-selected(m) => { root.explore-preview-selected(m); }
-                toggle-library-card(m) => { root.toggle-library-card(m); }
-                open-detail(m) => { root.open-detail(m); }
-                quick-play(m) => { root.quick-play(m); }
-            }
-
-            if root.current-page == "library": LibraryView {
-                width: parent.width;
-                height: parent.height;
-                watchlist-items: root.watchlist-items;
-                history-items: root.history-items;
-                items: root.library-view-items;
-                active-tab <=> root.library-tab;
-                media-type <=> root.library-type;
-                sort-mode <=> root.library-sort;
-                query <=> root.library-query;
-                filter-changed => { root.library-filter(); }
-                go-discover => { root.navigate("explore"); }
-                open-detail(m) => { root.open-detail(m); }
-                resume-play(m) => { root.resume-play(m); }
-                clear-history => { root.clear-history(); }
-            }
-
-            if root.current-page == "calendar": CalendarView {
-                width: parent.width;
-                height: parent.height;
-                filter-mode <=> root.calendar-filter;
-                items: root.calendar-visible-items;
-                loading: root.calendar-loading;
-                filter-changed => { root.calendar-filter-changed(); }
-                refresh-calendar => { root.refresh-calendar(); }
-                open-episode(ep) => { root.open-calendar-episode(ep); }
-                go-discover => { root.navigate("explore"); }
-            }
-
-            if root.current-page == "detail": DetailView {
-                width: parent.width;
-                height: parent.height;
-                media: root.detail-media;
-                poster: root.detail-poster;
-                has-poster: root.has-detail-poster;
-                backdrop: root.detail-backdrop;
-                has-backdrop: root.has-detail-backdrop;
-                genres-text: root.detail-genres;
-                director-text: root.detail-director;
-                cast-text: root.detail-cast;
-                runtime-text: root.detail-runtime;
-                in-library: root.detail-in-library;
-                has-trailer: root.detail-has-trailer;
-                can-resume: root.detail-can-resume;
-                loading-meta: root.detail-loading-meta;
-                loading-streams: root.detail-loading-streams;
-                seasons: root.detail-seasons;
-                selected-season <=> root.detail-selected-season;
-                episodes: root.detail-episodes;
-                selected-episode-id <=> root.detail-selected-episode-id;
-                streams: root.detail-streams;
-                quality-filter <=> root.detail-quality-filter;
-                lang-filter <=> root.detail-lang-filter;
-                sort-mode <=> root.detail-sort-mode;
-                go-back => { root.detail-back(); }
-                toggle-library => { root.detail-toggle-library(); }
-                open-trailer => { root.detail-trailer(); }
-                select-season(s) => { root.detail-select-season(s); }
-                select-episode(ep) => { root.detail-select-episode(ep); }
-                mark-season-watched(s) => { root.detail-mark-season-watched(s); }
-                play-best-stream => { root.detail-play-best(); }
-                play-stream(idx) => { root.detail-play-stream(idx); }
-                refresh-streams => { root.detail-refresh-streams(); }
-                filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
-            }
-
-            if root.current-page == "addons": AddonsView {
-                width: parent.width;
-                height: parent.height;
-                addons: root.addons;
-                visible-addons: root.addons-visible;
-                query <=> root.addons-query;
-                installing: root.addon-installing;
-                has-cinemeta: root.has-cinemeta;
-                has-opensubtitles: root.has-opensubtitles;
-                has-watchhub: root.has-watchhub;
-                filter-addons => { root.filter-addons(); }
-                install-addon(u) => { root.install-addon(u); }
-                toggle-addon(id, en) => { root.toggle-addon(id, en); }
-                refresh-addon(id) => { root.refresh-addon(id); }
-                move-addon(id, dir) => { root.move-addon(id, dir); }
-                remove-addon(id) => { root.remove-addon(id); }
-                restore-cinemeta => { root.restore-cinemeta(); }
-            }
-
-            if root.current-page == "settings": SettingsView {
-                width: parent.width;
-                height: parent.height;
-                settings <=> root.settings;
-                trakt <=> root.trakt;
-                save-settings(s) => { root.save-settings(s); }
-                start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
-                disconnect-trakt => { root.disconnect-trakt(); }
-            }
-        }
         }
     }
 
@@ -338,6 +375,9 @@ export component MainWindow inherits Window {
         height: parent.height;
         video-frame: root.video-frame;
         state: root.player-state;
+        streams: root.detail-streams;
+        active-stream-index: root.player-active-stream-index;
+        resolving-stream: root.detail-resolving-stream;
         is-fullscreen: root.is-fullscreen;
         close-player => { root.player-close(); }
         toggle-pause => { root.player-toggle-pause(); }
@@ -351,24 +391,28 @@ export component MainWindow inherits Window {
         toggle-fullscreen => { root.player-toggle-fullscreen(); }
         play-next-episode => { root.player-next-episode(); }
         open-external-mpv => { root.player-open-external(); }
+        switch-stream(idx) => { root.player-switch-stream(idx); }
         adjust(action, value) => { root.player-adjust(action, value); }
     }
 
     if root.toast-message != "": Rectangle {
         x: (parent.width - self.width) / 2;
-        y: parent.height - 56px;
-        width: Math.min(parent.width - 48px, toast-txt.preferred-width + 32px);
+        y: parent.height - (root.width < 640px && !root.player-open ? 104px : 56px);
+        width: Math.min(parent.width - 32px, toast-txt.preferred-width + 32px);
         height: 36px;
         border-radius: 18px;
         background: #1c2538ee;
         border-width: 1px;
         border-color: Theme.accent;
+        clip: true;
 
         toast-txt := Text {
+            width: parent.width - 20px;
             text: root.toast-message;
             color: Theme.text-primary;
             font-size: 12px;
             font-weight: 600;
+            overflow: elide;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

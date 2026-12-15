@@ -4,11 +4,12 @@ import { Theme } from "../theme.slint";
 export component PillTabs inherits Rectangle {
     in property <[string]> labels;
     in-out property <int> current: 0;
+    in property <bool> compact: false;
     callback changed(int);
 
-    height: 46px;
+    height: root.compact ? 38px : 46px;
     width: tabs.preferred-width + 8px;
-    border-radius: 23px;
+    border-radius: self.height / 2;
     background: Theme.bg-surface;
     border-width: 1px;
     border-color: Theme.border-subtle;
@@ -19,13 +20,13 @@ export component PillTabs inherits Rectangle {
         padding-bottom: 4px;
         spacing: 4px;
         for label[i] in root.labels: Rectangle {
-            width: txt.preferred-width + 34px;
-            border-radius: 19px;
+            width: txt.preferred-width + (root.compact ? 22px : 34px);
+            border-radius: (root.compact ? 30px : 38px) / 2;
             background: i == root.current ? Theme.accent : (t.has-hover ? Theme.bg-hover : transparent);
             txt := Text {
                 text: label;
                 color: i == root.current ? #ffffff : Theme.text-secondary;
-                font-size: 15px;
+                font-size: root.compact ? 13px : 15px;
                 font-weight: i == root.current ? 700 : 500;
             }
             t := TouchArea {
@@ -185,20 +186,22 @@ export component Skeleton inherits Rectangle {
 export component PageTitle inherits HorizontalLayout {
     in property <string> title;
     in property <image> icon;
-    spacing: 12px;
+    in property <bool> compact: false;
+    spacing: root.compact ? 8px : 12px;
     alignment: start;
     Image {
         source: root.icon;
-        width: 26px;
-        height: 26px;
+        width: root.compact ? 20px : 26px;
+        height: root.compact ? 20px : 26px;
         y: (parent.height - self.height) / 2;
         colorize: Theme.accent;
     }
     Text {
         text: root.title;
         color: Theme.text-primary;
-        font-size: 30px;
+        font-size: root.compact ? 22px : 30px;
         font-weight: 800;
+        overflow: elide;
         vertical-alignment: center;
     }
 }

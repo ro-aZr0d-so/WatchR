@@ -4,18 +4,21 @@ import { MediaCardData } from "../types.slint";
 export component MediaCard inherits Rectangle {
     in property <MediaCardData> item;
     in property <bool> selected: false;
+    in property <length> card-width: 164px;
     callback clicked(MediaCardData);
 
-    width: 164px;
-    height: 292px;
+    property <length> poster-height: Math.round(root.card-width * 1.48 / 1px) * 1px;
+
+    width: root.card-width;
+    height: root.poster-height + 50px;
     background: transparent;
 
     VerticalLayout {
         spacing: 8px;
 
         Rectangle {
-            width: 164px;
-            height: 242px;
+            width: root.card-width;
+            height: root.poster-height;
             border-radius: Theme.radius-lg;
             background: Theme.bg-elevated;
             border-width: root.selected ? 3px : 1.5px;

@@ -23,29 +23,33 @@ component BadgePill inherits Rectangle {
 
 export component StreamRow inherits Rectangle {
     in property <StreamItemData> stream;
+    in property <bool> active: false;
     callback clicked(int);
 
-    height: 76px;
+    min-height: 76px;
     border-radius: Theme.radius-md;
-    background: touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+    background: root.active ? Theme.accent-soft
+        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
     border-width: 1px;
-    border-color: root.stream.is-recommended ? #f2542688 :
+    border-color: root.active || root.stream.is-recommended ? #f2542688 :
                   (touch.has-hover ? Theme.border-strong : Theme.border-subtle);
+    clip: true;
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: 12px;
+        padding-right: 12px;
         padding-top: 10px;
         padding-bottom: 10px;
-        spacing: 14px;
+        spacing: 10px;
 
-        // Left quality / TorBox column
+        // Left quality / Debrid column
         VerticalLayout {
             alignment: center;
             spacing: 4px;
-            width: 96px;
+            width: 82px;
 
             BadgePill {
+                width: Math.min(82px, self.preferred-width);
                 text: root.stream.resolution != "" ? root.stream.resolution : root.stream.transport-label;
                 bg: root.stream.resolution == "4K" ? Theme.purple-soft :
                     root.stream.resolution == "1080p" ? Theme.info-soft :
@@ -55,25 +59,28 @@ export component StreamRow inherits Rectangle {
                     Theme.text-secondary;
             }
 
-            if root.stream.is-torbox: BadgePill {
-                text: root.stream.is-cached ? "⚡ TorBox" : "⏳ TorBox";
-                bg: root.stream.is-cached ? Theme.success-soft : Theme.warning-soft;
-                fg: root.stream.is-cached ? #86efac : #fcd34d;
+            if root.stream.debrid-label != "": BadgePill {
+                width: Math.min(82px, self.preferred-width);
+                text: root.stream.debrid-label;
+                bg: root.stream.is-cached ? Theme.success-soft
+                    : (root.stream.playable ? Theme.warning-soft : Theme.info-soft);
+                fg: root.stream.is-cached ? #86efac
+                    : (root.stream.playable ? #fcd34d : #7dd3fc);
             }
         }
 
-        // Middle details
+        // Middle details (ellipsized cleanly so long torrent filenames never overflow)
         VerticalLayout {
             alignment: center;
-            spacing: 6px;
+            spacing: 5px;
             horizontal-stretch: 1;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 alignment: start;
 
                 if root.stream.is-recommended: BadgePill {
-                    text: "★ RECOMMANDÉ";
+                    text: "★";
                     bg: Theme.accent-soft;
                     fg: Theme.accent-hover;
                 }
@@ -84,18 +91,20 @@ export component StreamRow inherits Rectangle {
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
+                    horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
             }
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 alignment: start;
 
                 if root.stream.addon-name != "": Text {
                     text: root.stream.addon-name;
                     color: Theme.text-muted;
                     font-size: 11px;
+                    overflow: elide;
                     vertical-alignment: center;
                 }
                 if root.stream.languages != "": BadgePill {
@@ -107,12 +116,6 @@ export component StreamRow inherits Rectangle {
                     text: root.stream.hdr;
                     bg: Theme.warning-soft;
                     fg: #fcd34d;
-                }
-                if root.stream.audio != "": Text {
-                    text: root.stream.audio;
-                    color: Theme.text-secondary;
-                    font-size: 11px;
-                    vertical-alignment: center;
                 }
                 if root.stream.size-label != "": Text {
                     text: "💾 " + root.stream.size-label;
@@ -127,18 +130,29 @@ export component StreamRow inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+
+            if root.stream.audio != "" || root.stream.not-web-ready: Text {
+                text: root.stream.not-web-ready && root.stream.audio != ""
+                    ? (root.stream.audio + " · natif mpv")
+                    : (root.stream.audio != "" ? root.stream.audio : "Lecture native mpv");
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
         }
 
         // Play indicator
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 36px;
-                height: 36px;
-                border-radius: 18px;
-                background: root.stream.playable ? (touch.has-hover ? Theme.accent : Theme.bg-elevated) : Theme.bg-elevated;
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: root.stream.playable
+                    ? (root.active || touch.has-hover ? Theme.accent : Theme.bg-elevated)
+                    : Theme.bg-elevated;
                 Text {
-                    text: root.stream.playable ? "▶" : "↗";
+                    text: root.stream.playable ? "▶" : (root.stream.transport-label == "P2P" ? "🧲" : "↗");
                     color: root.stream.playable ? #ffffff : Theme.text-muted;
                     font-size: 13px;
                     horizontal-alignment: center;

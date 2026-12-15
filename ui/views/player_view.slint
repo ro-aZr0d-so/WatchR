@@ -1,6 +1,7 @@
 import { Theme } from "../theme.slint";
-import { PlayerStateData } from "../types.slint";
+import { PlayerStateData, StreamItemData } from "../types.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
+import { StreamRow } from "../components/stream_row.slint";
 
 // Round translucent HUD button: icon, or short text when no icon fits.
 component HudButton inherits Rectangle {
@@ -81,9 +82,13 @@ component TrackOption inherits Rectangle {
 export component PlayerView inherits Rectangle {
     in property <image> video-frame;
     in property <PlayerStateData> state;
+    in property <[StreamItemData]> streams;
+    in property <int> active-stream-index: -1;
+    in property <bool> resolving-stream: false;
     in property <bool> is-fullscreen: false;
     in-out property <bool> hud-visible: true;
     in-out property <bool> tracks-panel-open: false;
+    in-out property <bool> streams-panel-open: false;
 
     callback close-player();
     callback toggle-pause();
@@ -97,19 +102,25 @@ export component PlayerView inherits Rectangle {
     callback toggle-fullscreen();
     callback play-next-episode();
     callback open-external-mpv();
+    callback switch-stream(int);
     // action: "audio-cycle" | "sub-cycle" | "sub-delay" | "sub-scale"; value = step
     callback adjust(string, float);
 
+    property <bool> compact: root.width < 780px;
+    property <bool> phone: root.width < 580px;
     property <duration> last-activity: 0ms;
-    // The HUD stays up while paused, loading or with the tracks panel open.
-    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || !root.state.video-ready || root.state.error != "";
+    // The HUD stays up while paused, loading, resolving or with a popover open.
+    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || root.streams-panel-open || root.resolving-stream || !root.state.video-ready || root.state.error != "";
 
     function wake() {
         root.last-activity = animation-tick();
         root.hud-visible = true;
     }
 
-    init => { root.wake(); }
+    init => {
+        root.wake();
+        focus.focus();
+    }
 
     background: #000000;
 
@@ -183,13 +194,14 @@ export component PlayerView inherits Rectangle {
                 root.toggle-mute();
                 return accept;
             }
-            if event.text == "f" || event.text == "F" {
+            if event.text == "f" || event.text == "F" || event.text == Key.F11 {
                 root.toggle-fullscreen();
                 return accept;
             }
             if event.text == Key.Escape {
-                if root.tracks-panel-open {
+                if root.tracks-panel-open || root.streams-panel-open {
                     root.tracks-panel-open = false;
+                    root.streams-panel-open = false;
                 } else {
                     root.close-player();
                 }
@@ -203,8 +215,9 @@ export component PlayerView inherits Rectangle {
             moved => { root.wake(); }
             clicked => {
                 focus.focus();
-                if root.tracks-panel-open {
+                if root.tracks-panel-open || root.streams-panel-open {
                     root.tracks-panel-open = false;
+                    root.streams-panel-open = false;
                 } else {
                     root.toggle-pause();
                 }
@@ -215,8 +228,8 @@ export component PlayerView inherits Rectangle {
     }
 
     // Loading notice
-    if root.state.error == "" && (!root.state.video-ready || root.state.buffering): Rectangle {
-        width: 260px;
+    if root.state.error == "" && (root.resolving-stream || !root.state.video-ready || root.state.buffering): Rectangle {
+        width: Math.min(280px, parent.width - 32px);
         height: 120px;
         VerticalLayout {
             spacing: 16px;
@@ -238,7 +251,9 @@ export component PlayerView inherits Rectangle {
                 }
             }
             Text {
-                text: root.state.cache-percent > 0 ? ("Mise en cache " + root.state.cache-percent + " %") : "Chargement du flux…";
+                text: root.resolving-stream
+                    ? "Résolution de la source…"
+                    : (root.state.cache-percent > 0 ? ("Mise en cache " + root.state.cache-percent + " %") : "Chargement du flux…");
                 color: Theme.text-primary;
                 font-size: 14px;
                 font-weight: 600;
@@ -249,7 +264,7 @@ export component PlayerView inherits Rectangle {
 
     // Error card
     if root.state.error != "": Rectangle {
-        width: Math.min(560px, parent.width - 48px);
+        width: Math.min(540px, parent.width - 32px);
         height: err-layout.preferred-height;
         border-radius: Theme.radius-lg;
         background: #0e131df2;
@@ -259,7 +274,7 @@ export component PlayerView inherits Rectangle {
         drop-shadow-color: #00000099;
 
         err-layout := VerticalLayout {
-            padding: 26px;
+            padding: root.compact ? 18px : 24px;
             spacing: 12px;
             Text { text: "Erreur de lecture"; color: #fca5a5; font-size: 18px; font-weight: 700; }
             Text { text: root.state.error; color: Theme.text-primary; font-size: 14px; wrap: word-wrap; }
@@ -274,7 +289,16 @@ export component PlayerView inherits Rectangle {
                 padding-top: 6px;
                 alignment: start;
                 WatchrButton { label: "Fermer"; clicked => { root.close-player(); } }
-                WatchrButton { label: "Lecteur externe mpv"; primary: true; clicked => { root.open-external-mpv(); } }
+                if root.streams.length > 0: WatchrButton {
+                    label: "Changer de source";
+                    primary: true;
+                    clicked => {
+                        root.tracks-panel-open = false;
+                        root.streams-panel-open = true;
+                        root.wake();
+                    }
+                }
+                WatchrButton { label: "mpv externe"; primary: root.streams.length == 0; clicked => { root.open-external-mpv(); } }
             }
         }
     }
@@ -284,17 +308,18 @@ export component PlayerView inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: 110px;
+        height: root.compact ? 88px : 106px;
         background: @linear-gradient(180deg, #000000d9 0%, #00000000 100%);
 
         HorizontalLayout {
-            padding-left: 28px;
-            padding-right: 28px;
-            padding-top: 22px;
-            padding-bottom: 40px;
-            spacing: 18px;
+            padding-left: root.compact ? 16px : 28px;
+            padding-right: root.compact ? 16px : 28px;
+            padding-top: root.compact ? 14px : 20px;
+            padding-bottom: root.compact ? 26px : 36px;
+            spacing: root.compact ? 12px : 18px;
 
             HudButton {
+                size: root.compact ? 38px : 44px;
                 icon: @image-url("../../assets/icons/chevron-left.svg");
                 label: "Quitter le lecteur";
                 clicked => { root.close-player(); }
@@ -307,7 +332,7 @@ export component PlayerView inherits Rectangle {
                 Text {
                     text: root.state.title;
                     color: Theme.text-primary;
-                    font-size: 20px;
+                    font-size: root.compact ? 16px : 20px;
                     font-weight: 700;
                     overflow: elide;
                 }
@@ -320,6 +345,7 @@ export component PlayerView inherits Rectangle {
             }
 
             HudButton {
+                size: root.compact ? 38px : 44px;
                 text: "mpv";
                 label: "Ouvrir dans mpv externe";
                 clicked => { root.open-external-mpv(); }
@@ -327,22 +353,24 @@ export component PlayerView inherits Rectangle {
         }
     }
 
-    // Track selector panel
+    // Track selector panel (always clamped inside window bounds)
     if root.hud-visible && root.tracks-panel-open: Rectangle {
-        x: parent.width - self.width - 28px;
-        y: parent.height - self.height - 130px;
-        width: 340px;
-        height: Math.min(460px, parent.height - 260px);
+        width: root.phone ? parent.width - 24px : Math.min(350px, parent.width - 32px);
+        height: Math.min(440px, Math.max(140px, parent.height - (root.phone ? 185px : 210px)));
+        x: root.phone ? 12px : Math.max(16px, parent.width - self.width - (root.compact ? 16px : 24px));
+        y: Math.max(72px, parent.height - self.height - (root.phone ? 114px : (root.compact ? 124px : 134px)));
         border-radius: Theme.radius-lg;
         background: #0e131df2;
         border-width: 1px;
         border-color: Theme.border-strong;
         drop-shadow-blur: 30px;
         drop-shadow-color: #00000099;
+        clip: true;
 
         TouchArea {}  // swallow clicks so they don't toggle pause underneath
         Flickable {
             VerticalLayout {
+                width: parent.width;
                 padding: 16px;
                 spacing: 4px;
                 alignment: start;
@@ -376,6 +404,7 @@ export component PlayerView inherits Rectangle {
                         text: "Décalage : " + (Math.round(root.state.sub-delay * 10) / 10) + " s (Z / X)";
                         color: Theme.text-secondary;
                         font-size: 12px;
+                        overflow: elide;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
@@ -388,6 +417,7 @@ export component PlayerView inherits Rectangle {
                         text: "Taille : " + Math.round(root.state.sub-scale * 100) + " %";
                         color: Theme.text-secondary;
                         font-size: 12px;
+                        overflow: elide;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
@@ -398,14 +428,82 @@ export component PlayerView inherits Rectangle {
         }
     }
 
-    // Floating next-episode banner (auto-shown near end of episode or when HUD is visible)
-    if root.state.has-next-episode && !root.tracks-panel-open
+    // Stream switcher popover (always clamped inside window bounds)
+    if root.hud-visible && root.streams-panel-open: Rectangle {
+        width: root.phone ? parent.width - 24px : Math.min(440px, parent.width - 32px);
+        height: Math.min(460px, Math.max(160px, parent.height - (root.phone ? 185px : 210px)));
+        x: root.phone ? 12px : Math.max(16px, parent.width - self.width - (root.compact ? 16px : 24px));
+        y: Math.max(72px, parent.height - self.height - (root.phone ? 114px : (root.compact ? 124px : 134px)));
+        border-radius: Theme.radius-lg;
+        background: #0e131df5;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000099;
+        clip: true;
+
+        TouchArea {}  // swallow clicks underneath
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "CHANGER DE SOURCE (" + root.streams.length + ")";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                HudButton {
+                    size: 28px;
+                    text: "×";
+                    label: "Fermer le sélecteur";
+                    clicked => { root.streams-panel-open = false; }
+                }
+            }
+
+            if root.streams.length == 0: Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: "Aucune autre source chargée.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.streams.length > 0: Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 8px;
+                    alignment: start;
+                    for st in root.streams: StreamRow {
+                        stream: st;
+                        active: st.index == root.active-stream-index;
+                        clicked(idx) => {
+                            root.streams-panel-open = false;
+                            root.switch-stream(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating next-episode banner (clamped cleanly inside window bounds)
+    if root.state.has-next-episode && !root.tracks-panel-open && !root.streams-panel-open
         && (root.hud-visible || (root.state.duration > 0 && root.state.progress-ratio >= 0.90)): Rectangle {
-        x: parent.width - self.width - 28px;
-        y: parent.height - self.height - 166px;
-        width: next-row.preferred-width + 32px;
-        height: 46px;
-        border-radius: 23px;
+        width: Math.min(parent.width - 32px, next-row.preferred-width + 32px);
+        height: 44px;
+        x: Math.max(16px, parent.width - self.width - (root.compact ? 16px : 24px));
+        y: parent.height - self.height - (root.compact ? 136px : 158px);
+        border-radius: 22px;
         background: next-t.has-hover ? Theme.accent-hover : #0e131de8;
         border-width: 1px;
         border-color: Theme.accent;
@@ -430,6 +528,7 @@ export component PlayerView inherits Rectangle {
                 color: #ffffff;
                 font-size: 13px;
                 font-weight: 700;
+                overflow: elide;
                 vertical-alignment: center;
             }
         }
@@ -450,26 +549,26 @@ export component PlayerView inherits Rectangle {
         x: 0;
         y: parent.height - self.height;
         width: parent.width;
-        height: 150px;
+        height: root.phone ? 112px : (root.compact ? 124px : 146px);
         background: @linear-gradient(0deg, #000000e6 0%, #00000000 100%);
 
         VerticalLayout {
-            padding-left: 28px;
-            padding-right: 28px;
-            padding-top: 40px;
-            padding-bottom: 22px;
-            spacing: 14px;
+            padding-left: root.phone ? 10px : (root.compact ? 14px : 28px);
+            padding-right: root.phone ? 10px : (root.compact ? 14px : 28px);
+            padding-top: root.phone ? 18px : (root.compact ? 24px : 36px);
+            padding-bottom: root.phone ? 12px : (root.compact ? 14px : 22px);
+            spacing: root.phone ? 8px : (root.compact ? 10px : 14px);
 
             // Seek bar with elapsed / total labels
             HorizontalLayout {
-                spacing: 16px;
+                spacing: root.phone ? 8px : (root.compact ? 10px : 16px);
                 Text {
                     text: root.state.time-label;
                     color: Theme.text-primary;
-                    font-size: 13px;
+                    font-size: root.compact ? 12px : 13px;
                     font-weight: 600;
                     vertical-alignment: center;
-                    min-width: 56px;
+                    min-width: root.phone ? 38px : (root.compact ? 46px : 56px);
                 }
                 Rectangle {
                     height: 20px;
@@ -547,49 +646,52 @@ export component PlayerView inherits Rectangle {
                 Text {
                     text: root.state.duration-label;
                     color: Theme.text-secondary;
-                    font-size: 13px;
+                    font-size: root.compact ? 12px : 13px;
                     font-weight: 600;
                     vertical-alignment: center;
                     horizontal-alignment: right;
-                    min-width: 56px;
+                    min-width: root.phone ? 38px : (root.compact ? 46px : 56px);
                 }
             }
 
             // Transport controls
             HorizontalLayout {
-                spacing: 12px;
+                spacing: root.phone ? 4px : (root.compact ? 6px : 12px);
                 alignment: space-between;
 
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: root.phone ? 4px : (root.compact ? 6px : 10px);
                     HudButton {
-                        size: 52px;
+                        size: root.phone ? 40px : (root.compact ? 44px : 52px);
                         primary: true;
                         icon: root.state.paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg");
                         label: root.state.paused ? "Lecture" : "Pause";
                         clicked => { root.toggle-pause(); }
                     }
                     HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: @image-url("../../assets/icons/rotate-ccw.svg");
                         label: "Reculer de 10 secondes";
                         clicked => { root.seek-relative(-10.0); }
                     }
                     HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: @image-url("../../assets/icons/rotate-cw.svg");
                         label: "Avancer de 10 secondes";
                         clicked => { root.seek-relative(10.0); }
                     }
                     HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: root.state.muted || root.state.volume == 0 ? @image-url("../../assets/icons/volume-x.svg") : @image-url("../../assets/icons/volume.svg");
                         label: root.state.muted ? "Réactiver le son" : "Couper le son";
                         clicked => { root.toggle-mute(); }
                     }
-                    // Volume slider, 0–130 % like mpv
-                    Rectangle {
-                        width: 120px;
+                    // Volume slider, 0–130 % like mpv (hidden on phone widths)
+                    if !root.phone: Rectangle {
+                        width: root.compact ? 68px : 110px;
                         property <float> vol: root.state.muted ? 0 : Math.clamp(root.state.volume / 130, 0, 1);
                         Rectangle {
                             y: (parent.height - self.height) / 2;
@@ -613,7 +715,7 @@ export component PlayerView inherits Rectangle {
                         accessible-label: "Volume";
                         accessible-value: root.state.volume + " %";
                     }
-                    Text {
+                    if !root.compact: Text {
                         text: root.state.muted ? "Muet" : root.state.volume + " %";
                         color: Theme.text-secondary;
                         font-size: 13px;
@@ -622,28 +724,46 @@ export component PlayerView inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: root.phone ? 4px : (root.compact ? 6px : 10px);
                     if root.state.has-next-episode: HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: @image-url("../../assets/icons/skip-forward.svg");
                         label: "Épisode suivant";
                         clicked => { root.play-next-episode(); }
                     }
-                    HudButton {
-                        y: 4px;
+                    if !root.phone: HudButton {
+                        y: 3px;
+                        size: root.compact ? 36px : 44px;
                         text: root.state.speed + "x";
                         label: "Vitesse de lecture";
                         clicked => { root.cycle-speed(); }
                     }
+                    if root.streams.length > 0: HudButton {
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
+                        text: root.compact ? "Src" : "Sources";
+                        label: "Changer de source";
+                        active: root.streams-panel-open;
+                        clicked => {
+                            root.tracks-panel-open = false;
+                            root.streams-panel-open = !root.streams-panel-open;
+                        }
+                    }
                     HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: @image-url("../../assets/icons/captions.svg");
                         label: "Pistes audio et sous-titres";
                         active: root.tracks-panel-open;
-                        clicked => { root.tracks-panel-open = !root.tracks-panel-open; }
+                        clicked => {
+                            root.streams-panel-open = false;
+                            root.tracks-panel-open = !root.tracks-panel-open;
+                        }
                     }
                     HudButton {
-                        y: 4px;
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
                         icon: root.is-fullscreen ? @image-url("../../assets/icons/minimize.svg") : @image-url("../../assets/icons/maximize.svg");
                         label: root.is-fullscreen ? "Quitter le plein écran" : "Plein écran";
                         clicked => { root.toggle-fullscreen(); }
