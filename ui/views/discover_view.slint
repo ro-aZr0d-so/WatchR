@@ -2,11 +2,20 @@ import { Theme } from "../theme.slint";
 import { CatalogRailData, MediaCardData } from "../types.slint";
 import { HeroBanner } from "../components/hero_banner.slint";
 import { MediaCard } from "../components/media_card.slint";
+import { Skeleton } from "../components/kit.slint";
 
 export component DiscoverView inherits Rectangle {
     in property <MediaCardData> hero-item;
     in property <image> hero-backdrop;
     in property <bool> has-hero-backdrop: false;
+    in property <int> hero-count: 0;
+    in property <int> hero-index: 0;
+    in property <string> hero-details;
+    in property <bool> hero-in-library: false;
+    callback hero-goto(int);
+    callback hero-toggle-library();
+    callback hero-trailer(int);
+    callback see-all();
     in property <[MediaCardData]> continue-items;
     in property <[CatalogRailData]> rails;
     in property <bool> loading: false;
@@ -30,25 +39,51 @@ export component DiscoverView inherits Rectangle {
                 item: root.hero-item;
                 backdrop: root.hero-backdrop;
                 has-backdrop: root.has-hero-backdrop;
+                count: root.hero-count;
+                index: root.hero-index;
+                details: root.hero-details;
+                in-library: root.hero-in-library;
+                goto(i) => { root.hero-goto(i); }
+                toggle-library => { root.hero-toggle-library(); }
+                trailer => { root.hero-trailer(root.hero-index); }
                 open-detail(m) => { root.open-detail(m); }
                 quick-play(m) => { root.quick-play(m); }
             }
 
-            if root.loading && root.rails.length == 0: Text {
-                text: "Chargement des catalogues Cinemeta...";
-                color: Theme.text-secondary;
-                font-size: 13px;
+            if root.loading && root.rails.length == 0: VerticalLayout {
+                padding-left: Theme.page-padding;
+                padding-right: Theme.page-padding;
+                spacing: 14px;
+                Skeleton { width: 260px; height: 28px; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    for i in 6: Skeleton { width: 180px; height: 270px; }
+                }
             }
 
             if root.continue-items.length > 0: VerticalLayout {
                 padding-left: 60px;
                 padding-right: 60px;
                 spacing: 14px;
-                Text {
-                    text: "Continuer la lecture";
-                    color: Theme.text-primary;
-                    font-size: 24px;
-                    font-weight: 700;
+                HorizontalLayout {
+                    Text {
+                        text: "Continuer la lecture";
+                        color: Theme.text-primary;
+                        font-size: 24px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "Tout voir ›";
+                        color: see-all-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+                        font-size: 16px;
+                        vertical-alignment: center;
+                        see-all-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.see-all(); }
+                        }
+                    }
                 }
                 Flickable {
                     height: 298px;

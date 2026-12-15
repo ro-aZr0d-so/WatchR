@@ -40,6 +40,10 @@ export component MainWindow inherits Window {
     in-out property <MediaCardData> hero-item;
     in-out property <image> hero-backdrop;
     in-out property <bool> has-hero-backdrop: false;
+    in-out property <int> hero-count: 0;
+    in-out property <int> hero-index: 0;
+    in-out property <string> hero-details;
+    in-out property <bool> hero-in-library: false;
     in-out property <[MediaCardData]> continue-items;
     in-out property <[CatalogRailData]> discover-rails;
     in-out property <bool> discover-loading: false;
@@ -89,6 +93,9 @@ export component MainWindow inherits Window {
     callback navigate(string);
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
+    callback hero-goto(int);
+    callback hero-toggle-library();
+    callback hero-trailer(int);
     callback resume-play(MediaCardData);
     callback explore-search-changed(string);
     callback explore-filter-changed(string, string);
@@ -157,6 +164,14 @@ export component MainWindow inherits Window {
                 hero-item: root.hero-item;
                 hero-backdrop: root.hero-backdrop;
                 has-hero-backdrop: root.has-hero-backdrop;
+                hero-count: root.hero-count;
+                hero-index: root.hero-index;
+                hero-details: root.hero-details;
+                hero-in-library: root.hero-in-library;
+                hero-goto(i) => { root.hero-goto(i); }
+                hero-toggle-library => { root.hero-toggle-library(); }
+                hero-trailer(i) => { root.hero-trailer(i); }
+                see-all => { root.navigate("library"); }
                 continue-items: root.continue-items;
                 rails: root.discover-rails;
                 loading: root.discover-loading;

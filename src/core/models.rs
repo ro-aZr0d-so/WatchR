@@ -52,6 +52,15 @@ pub struct CatalogMeta {
     pub imdb_rating: Option<String>,
     #[serde(default)]
     pub genres: Vec<String>,
+    #[serde(default)]
+    pub trailer_streams: Vec<TrailerStream>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailerStream {
+    #[serde(default)]
+    pub yt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

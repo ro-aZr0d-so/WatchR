@@ -119,6 +119,8 @@ pub struct AppController {
     explore_gen: AtomicU64,
     detail_gen: AtomicU64,
     toast_gen: AtomicU64,
+    hero_items: Mutex<Vec<CatalogMeta>>,
+    hero_gen: AtomicU64,
 }
 
 impl AppController {
@@ -142,6 +144,8 @@ impl AppController {
             explore_gen: AtomicU64::new(0),
             detail_gen: AtomicU64::new(0),
             toast_gen: AtomicU64::new(0),
+            hero_items: Mutex::new(Vec::new()),
+            hero_gen: AtomicU64::new(0),
         });
 
         controller.bind_player_events();
@@ -189,6 +193,81 @@ impl AppController {
             .lock()
             .map(|s| s.list_public_addons())
             .unwrap_or_default()
+    }
+
+    /// Displays hero slide `idx` (wrapping) and loads its backdrop; stale loads are dropped.
+    fn show_hero(self: &Arc<Self>, idx: i32) {
+        let Some((meta, idx)) = self.hero_items.lock().ok().and_then(|h| {
+            let len = h.len() as i32;
+            (len > 0).then(|| {
+                let i = idx.rem_euclid(len);
+                (h[i as usize].clone(), i)
+            })
+        }) else {
+            return;
+        };
+        let gen = self.hero_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let in_lib = self
+            .store
+            .lock()
+            .map(|s| s.is_in_library(&meta.media_type, &meta.id))
+            .unwrap_or(false);
+        let card_meta = meta.clone();
+        let genres = meta.genres.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let details = [meta.runtime.clone().unwrap_or_default(), genres]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("   ");
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_hero_item(catalog_meta_to_card(&card_meta));
+                ui.set_hero_index(idx);
+                ui.set_hero_details(details.into());
+                ui.set_hero_in_library(in_lib);
+            }
+        });
+        let Some(bg_url) = meta.background.clone().or_else(|| meta.poster.clone()) else {
+            return;
+        };
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let Some(decoded) = ctrl.images.fetch_or_load(&bg_url, 1280, 720).await else {
+                return;
+            };
+            if ctrl.hero_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let weak = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_hero_backdrop(decoded_to_slint_image(&decoded));
+                    ui.set_has_hero_backdrop(true);
+                }
+            });
+        });
+    }
+
+    /// Adds or removes `media` from the library; returns the new membership.
+    fn toggle_library(&self, media: &MediaCardData) -> Option<bool> {
+        let mtype = media.media_type.to_string();
+        let mid = media.id.to_string();
+        let mut store = self.store.lock().ok()?;
+        if store.is_in_library(&mtype, &mid) {
+            store.remove_library(&mtype, &mid);
+            return Some(false);
+        }
+        let _ = store.upsert_library(json!({
+            "id": mid,
+            "type": mtype,
+            "name": media.title.to_string(),
+            "poster": media.poster_url.to_string(),
+            "background": media.backdrop_url.to_string(),
+            "releaseInfo": media.year.to_string(),
+            "imdbRating": media.rating.to_string(),
+        }));
+        Some(true)
     }
 
     fn refresh_local_views(self: &Arc<Self>) {
@@ -308,7 +387,7 @@ impl AppController {
             }
 
             let mut rails_data: Vec<(String, String, Vec<CatalogMeta>)> = Vec::new();
-            let mut hero_candidate: Option<CatalogMeta> = None;
+            let mut hero_candidates: Vec<CatalogMeta> = Vec::new();
 
             for (addon, ctype, cid, combined_label) in catalog_specs {
                 let (title, sub) = combined_label
@@ -318,21 +397,26 @@ impl AppController {
                     if items.is_empty() {
                         continue;
                     }
-                    if hero_candidate.is_none() {
-                        hero_candidate = items
+                    if hero_candidates.is_empty() {
+                        hero_candidates = items
                             .iter()
-                            .find(|m| m.background.is_some() && m.description.is_some())
+                            .filter(|m| m.background.is_some() && m.description.is_some())
+                            .take(HERO_SLIDES)
                             .cloned()
-                            .or_else(|| items.first().cloned());
+                            .collect();
+                        if hero_candidates.is_empty() {
+                            hero_candidates.extend(items.first().cloned());
+                        }
                     }
                     let batch: Vec<CatalogMeta> = items.into_iter().take(24).collect();
                     rails_data.push((title.to_string(), sub.to_string(), batch));
                 }
             }
 
-            let hero_backdrop_url = hero_candidate
-                .as_ref()
-                .and_then(|h| h.background.clone().or_else(|| h.poster.clone()));
+            let hero_count = hero_candidates.len();
+            if let Ok(mut h) = ctrl.hero_items.lock() {
+                *h = hero_candidates;
+            }
 
             let rail_poster_jobs: Vec<(usize, usize, String)> = rails_data
                 .iter()
@@ -353,9 +437,7 @@ impl AppController {
                     return;
                 };
                 ui.set_discover_loading(false);
-                if let Some(ref hero) = hero_candidate {
-                    ui.set_hero_item(catalog_meta_to_card(hero));
-                }
+                ui.set_hero_count(hero_count as i32);
                 let ui_rails: Vec<CatalogRailData> = rails_data
                     .into_iter()
                     .map(|(title, subtitle, items)| {
@@ -371,16 +453,8 @@ impl AppController {
                 ui.set_discover_rails(ModelRc::from(Rc::new(VecModel::from(ui_rails))));
             });
 
-            if let Some(bg_url) = hero_backdrop_url {
-                if let Some(decoded) = ctrl.images.fetch_or_load(&bg_url, 1280, 720).await {
-                    let weak_bg = ctrl.ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak_bg.upgrade() {
-                            ui.set_hero_backdrop(decoded_to_slint_image(&decoded));
-                            ui.set_has_hero_backdrop(true);
-                        }
-                    });
-                }
+            if hero_count > 0 {
+                ctrl.show_hero(0);
             }
 
             for (rail_idx, card_idx, url) in rail_poster_jobs {
@@ -1380,28 +1454,8 @@ impl AppController {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
-                let media = ui.get_detail_media();
-                let mtype = media.media_type.to_string();
-                let mid = media.id.to_string();
-                let now_in = {
-                    let Ok(mut store) = ctrl.store.lock() else {
-                        return;
-                    };
-                    if store.is_in_library(&mtype, &mid) {
-                        store.remove_library(&mtype, &mid);
-                        false
-                    } else {
-                        let _ = store.upsert_library(json!({
-                            "id": mid,
-                            "type": mtype,
-                            "name": media.title.to_string(),
-                            "poster": media.poster_url.to_string(),
-                            "background": media.backdrop_url.to_string(),
-                            "releaseInfo": media.year.to_string(),
-                            "imdbRating": media.rating.to_string(),
-                        }));
-                        true
-                    }
+                let Some(now_in) = ctrl.toggle_library(&ui.get_detail_media()) else {
+                    return;
                 };
                 ui.set_detail_in_library(now_in);
                 ctrl.refresh_local_views();
@@ -1413,6 +1467,38 @@ impl AppController {
             });
         }
 
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_hero_goto(move |idx| ctrl.show_hero(idx));
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_hero_toggle_library(move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let Some(now_in) = ctrl.toggle_library(&ui.get_hero_item()) else {
+                    return;
+                };
+                ui.set_hero_in_library(now_in);
+                ctrl.refresh_local_views();
+                ctrl.show_toast(if now_in { "Ajouté à ma liste." } else { "Retiré de ma liste." });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_hero_trailer(move |idx| {
+                let yt = ctrl.hero_items.lock().ok().and_then(|h| {
+                    h.get(idx.max(0) as usize)
+                        .and_then(|m| m.trailer_streams.iter().find_map(|t| t.yt_id.clone()))
+                });
+                match yt {
+                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    None => ctrl.show_toast("Aucune bande-annonce disponible."),
+                }
+            });
+        }
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
@@ -1891,4 +1977,19 @@ enum CardTarget {
     Watchlist,
     History,
     Explore(u64),
+}
+
+const HERO_SLIDES: usize = 6;
+
+/// Opens `url` in the system browser without blocking the UI.
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(err) = result {
+        tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
+    }
 }

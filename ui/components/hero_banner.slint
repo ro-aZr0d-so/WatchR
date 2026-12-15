@@ -1,37 +1,27 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
-
-component RoundIconButton inherits Rectangle {
-    in property <image> icon;
-    in property <string> label;
-    callback clicked();
-
-    width: 60px;
-    height: 60px;
-    border-radius: 30px;
-    background: touch.has-hover ? #ffffff1f : #ffffff0f;
-    border-width: 1px;
-    border-color: #ffffff33;
-    Image {
-        source: root.icon;
-        width: 22px;
-        height: 22px;
-        colorize: Theme.text-primary;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    accessible-role: button;
-    accessible-label: root.label;
-}
+import { IconButton } from "kit.slint";
 
 export component HeroBanner inherits Rectangle {
     in property <MediaCardData> item;
     in property <image> backdrop;
     in property <bool> has-backdrop: false;
+    in property <int> count: 0;
+    in property <int> index: 0;
+    in property <string> details;
+    in property <bool> in-library: false;
+    in-out property <bool> paused: false;
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
+    callback goto(int);
+    callback toggle-library();
+    callback trailer();
+
+    Timer {
+        interval: 8s;
+        running: !root.paused && root.count > 1;
+        triggered => { root.goto(root.index + 1); }
+    }
 
     height: 560px;
     clip: true;
@@ -87,9 +77,9 @@ export component HeroBanner inherits Rectangle {
                 font-size: 18px;
                 font-weight: 700;
             }
-            Text {
-                text: root.item.media-type == "series" ? "Série" : "Film";
-                color: Theme.text-secondary;
+            if root.details != "": Text {
+                text: root.details;
+                color: Theme.text-primary;
                 font-size: 18px;
             }
         }
@@ -141,11 +131,66 @@ export component HeroBanner inherits Rectangle {
                 accessible-label: "Regarder";
             }
 
-            RoundIconButton {
+            IconButton {
+                size: 60px;
+                icon: @image-url("../../assets/icons/check.svg");
+                label: root.in-library ? "Retirer de ma liste" : "Ajouter à ma liste";
+                active: root.in-library;
+                clicked => { root.toggle-library(); }
+            }
+            IconButton {
+                size: 60px;
+                icon: @image-url("../../assets/icons/video.svg");
+                label: "Bande-annonce";
+                clicked => { root.trailer(); }
+            }
+            IconButton {
+                size: 60px;
                 icon: @image-url("../../assets/icons/info.svg");
                 label: "Plus d'infos";
                 clicked => { root.open-detail(root.item); }
             }
+        }
+    }
+
+    if root.count > 1: HorizontalLayout {
+        x: parent.width - self.preferred-width - Theme.page-padding;
+        y: parent.height - 56px - 44px;
+        height: 44px;
+        spacing: 12px;
+        IconButton {
+            size: 44px;
+            icon: @image-url("../../assets/icons/chevron-left.svg");
+            label: "Précédent";
+            clicked => { root.goto(root.index - 1); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+            for i in root.count: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: i == root.index ? 34px : 14px;
+                height: 5px;
+                border-radius: 3px;
+                background: i == root.index ? #ffffff : #ffffff55;
+                animate width { duration: 200ms; }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.goto(i); }
+                }
+            }
+        }
+        IconButton {
+            size: 44px;
+            icon: @image-url("../../assets/icons/chevron-right.svg");
+            label: "Suivant";
+            clicked => { root.goto(root.index + 1); }
+        }
+        IconButton {
+            size: 44px;
+            icon: root.paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg");
+            label: root.paused ? "Reprendre le défilement" : "Mettre en pause le défilement";
+            clicked => { root.paused = !root.paused; }
         }
     }
 }
