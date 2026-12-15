@@ -33,6 +33,11 @@ fn main() {
     let player = EmbeddedMpvPlayer::new();
 
     let ui = MainWindow::new().expect("Impossible de créer la fenêtre WatchR");
+    // Wayland/KDE picks the taskbar icon from the app id matching watchr.desktop;
+    // needs the platform MainWindow::new() initialised, and must precede show().
+    if let Err(err) = slint::set_xdg_app_id("watchr") {
+        tracing::warn!("App id Wayland non défini : {err}");
+    }
     if let Err(err) = gl_renderer::attach_mpv_renderer(ui.window(), ui.as_weak(), Arc::clone(&player))
     {
         tracing::error!("Renderer OpenGL Slint non disponible : {err}");

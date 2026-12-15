@@ -154,7 +154,9 @@ export component HeroBanner inherits Rectangle {
     }
 
     if root.count > 1: HorizontalLayout {
-        x: parent.width - self.preferred-width - Theme.page-padding;
+        // 3 buttons of 44px, dashes (active 34px, others 14px, 6px gaps), 3 gaps of 12px.
+        width: 3 * 44px + 3 * 12px + 34px + (root.count - 1) * 20px;
+        x: parent.width - self.width - Theme.page-padding;
         y: parent.height - 56px - 44px;
         height: 44px;
         spacing: 12px;
