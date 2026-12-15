@@ -1,124 +1,223 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
 import { MediaCard } from "../components/media_card.slint";
-import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+import { WatchrInput } from "../components/watchr_input.slint";
+import { PillTabs, PillSelect, PageTitle, Skeleton } from "../components/kit.slint";
 
+// Stremio-style Discover: type tabs + genre select, poster grid, sticky preview panel.
+// First click selects (preview), second click on the same poster opens the detail page.
 export component ExploreView inherits Rectangle {
     in-out property <string> search-query: "";
     in-out property <string> selected-type: "movie";
     in-out property <string> selected-genre: "Tous";
+    in-out property <int> genre-index: 0;
     in property <[string]> genres: ["Tous", "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller"];
     in property <[MediaCardData]> items;
     in property <bool> loading: false;
+    property <MediaCardData> preview;
+    property <bool> has-preview: false;
 
     callback search-changed(string);
     callback filter-changed(string, string);
     callback open-detail(MediaCardData);
+    callback quick-play(MediaCardData);
 
     background: transparent;
 
-    VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+    HorizontalLayout {
+        padding-left: Theme.page-padding;
+        padding-right: 32px;
+        padding-top: 28px;
+        spacing: 28px;
 
-        // Top header & search
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "Explorer";
-                color: Theme.text-primary;
-                font-size: 24px;
-                font-weight: 800;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            WatchrInput {
-                width: 320px;
-                text <=> root.search-query;
-                placeholder: "Rechercher un film, une série...";
-                edited(q) => { root.search-changed(q); }
-                accepted(q) => { root.search-changed(q); }
-            }
-        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 22px;
 
-        // Type filter + Genres
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-
-            WatchrButton {
-                label: "Films";
-                active: root.selected-type == "movie";
-                clicked => {
-                    root.selected-type = "movie";
-                    root.filter-changed(root.selected-type, root.selected-genre);
-                }
-            }
-            WatchrButton {
-                label: "Séries";
-                active: root.selected-type == "series";
-                clicked => {
-                    root.selected-type = "series";
-                    root.filter-changed(root.selected-type, root.selected-genre);
-                }
-            }
-            if root.search-query != "": WatchrButton {
-                label: "Effacer recherche";
-                clicked => {
-                    root.search-query = "";
-                    root.search-changed("");
-                }
-            }
-        }
-
-        if root.search-query == "": Flickable {
-            height: 40px;
             HorizontalLayout {
-                spacing: 8px;
-                for g in root.genres: WatchrButton {
-                    label: g;
-                    active: root.selected-genre == g;
-                    clicked => {
-                        root.selected-genre = g;
+                spacing: 16px;
+                PageTitle {
+                    title: "Découvrir";
+                    icon: @image-url("../../assets/icons/compass.svg");
+                }
+                Rectangle { horizontal-stretch: 1; }
+                PillTabs {
+                    labels: ["Films", "Séries"];
+                    current: root.selected-type == "series" ? 1 : 0;
+                    changed(i) => {
+                        root.selected-type = i == 1 ? "series" : "movie";
+                        root.has-preview = false;
                         root.filter-changed(root.selected-type, root.selected-genre);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                PillSelect {
+                    width: 220px;
+                    prefix: "Genre : ";
+                    options: root.genres;
+                    current <=> root.genre-index;
+                    changed(i) => {
+                        root.selected-genre = root.genres[i];
+                        root.has-preview = false;
+                        root.filter-changed(root.selected-type, root.selected-genre);
+                    }
+                }
+                WatchrInput {
+                    width: 300px;
+                    text <=> root.search-query;
+                    placeholder: "Filtrer par titre...";
+                    accepted(q) => { root.search-changed(q); }
+                }
+            }
+
+            if root.loading && root.items.length == 0: HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                for i in 5: Skeleton { width: 164px; height: 242px; }
+            }
+
+            if !root.loading && root.items.length == 0: Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »." : "Aucun titre dans ce catalogue.";
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.items.length > 0: Flickable {
+                vertical-stretch: 1;
+                content-height: grid.height;
+
+                grid := Rectangle {
+                    width: parent.width;
+                    property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
+                    property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
+                    height: self.rows * 310px + 16px;
+
+                    for item[idx] in root.items: MediaCard {
+                        x: Math.mod(idx, grid.cols) * 180px + 4px;
+                        y: Math.floor(idx / grid.cols) * 310px + 4px;
+                        item: item;
+                        selected: root.has-preview && root.preview.id == item.id;
+                        clicked(m) => {
+                            if (root.has-preview && root.preview.id == m.id) {
+                                root.open-detail(m);
+                            } else {
+                                root.preview = m;
+                                root.has-preview = true;
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if root.loading: Text {
-            text: "Recherche en cours...";
-            color: Theme.text-secondary;
-            font-size: 13px;
-        }
+        // Preview panel
+        Rectangle {
+            width: 360px;
+            border-radius: 20px;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            clip: true;
 
-        if !root.loading && root.items.length == 0: Rectangle {
-            vertical-stretch: 1;
-            Text {
-                text: "Aucun titre trouvé.";
+            if !root.has-preview: Text {
+                width: parent.width - 60px;
+                text: "Sélectionne un titre pour voir son aperçu.\nClique une seconde fois pour ouvrir sa fiche.";
                 color: Theme.text-muted;
                 font-size: 14px;
+                wrap: word-wrap;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-        }
 
-        // Responsive Grid
-        if root.items.length > 0: Flickable {
-            vertical-stretch: 1;
-            content-height: grid.height;
+            if root.has-preview: VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
 
-            grid := Rectangle {
-                width: parent.width;
-                property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
-                property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
-                height: self.rows * 310px + 16px;
-
-                for item[idx] in root.items: MediaCard {
-                    x: Math.mod(idx, grid.cols) * 180px;
-                    y: Math.floor(idx / grid.cols) * 310px;
-                    item: item;
-                    clicked(m) => { root.open-detail(m); }
+                Rectangle {
+                    height: 300px;
+                    border-radius: 14px;
+                    background: Theme.bg-elevated;
+                    clip: true;
+                    if root.preview.has-poster: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.preview.poster;
+                        image-fit: contain;
+                    }
+                }
+                Text {
+                    text: root.preview.title;
+                    color: Theme.text-primary;
+                    font-size: 24px;
+                    font-weight: 800;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    if root.preview.year != "": Text { text: root.preview.year; color: Theme.text-secondary; font-size: 15px; }
+                    if root.preview.rating != "": Text { text: "★ " + root.preview.rating; color: Theme.star; font-size: 15px; font-weight: 700; }
+                    Text { text: root.preview.media-type == "series" ? "Série" : "Film"; color: Theme.text-secondary; font-size: 15px; }
+                }
+                Text {
+                    text: root.preview.description != "" ? root.preview.description : "Pas de résumé disponible.";
+                    color: Theme.text-secondary;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    max-height: 160px;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        height: 48px;
+                        horizontal-stretch: 1;
+                        border-radius: 24px;
+                        background: play-t.has-hover ? Theme.accent-hover : Theme.accent;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            Image {
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("../../assets/icons/play.svg");
+                                width: 18px;
+                                height: 18px;
+                                colorize: #ffffff;
+                            }
+                            Text { text: "Regarder"; color: #ffffff; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        play-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.quick-play(root.preview); }
+                        }
+                        accessible-role: button;
+                        accessible-label: "Regarder";
+                    }
+                    Rectangle {
+                        height: 48px;
+                        horizontal-stretch: 1;
+                        border-radius: 24px;
+                        background: info-t.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        Text { text: "Détails"; color: Theme.text-primary; font-size: 16px; font-weight: 600; }
+                        info-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-detail(root.preview); }
+                        }
+                        accessible-role: button;
+                        accessible-label: "Détails";
+                    }
                 }
             }
         }

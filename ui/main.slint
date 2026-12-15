@@ -53,6 +53,7 @@ export component MainWindow inherits Window {
     in-out property <string> explore-query: "";
     in-out property <string> explore-type: "movie";
     in-out property <string> explore-genre: "Tous";
+    in-out property <int> explore-genre-index: 0;
     in-out property <[MediaCardData]> explore-items;
     in-out property <bool> explore-loading: false;
 
@@ -187,11 +188,13 @@ export component MainWindow inherits Window {
                 search-query <=> root.explore-query;
                 selected-type <=> root.explore-type;
                 selected-genre <=> root.explore-genre;
+                genre-index <=> root.explore-genre-index;
                 items: root.explore-items;
                 loading: root.explore-loading;
                 search-changed(q) => { root.explore-search-changed(q); }
                 filter-changed(t, g) => { root.explore-filter-changed(t, g); }
                 open-detail(m) => { root.open-detail(m); }
+                quick-play(m) => { root.quick-play(m); }
             }
 
             if root.current-page == "library": LibraryView {
