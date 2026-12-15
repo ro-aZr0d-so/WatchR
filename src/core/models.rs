@@ -63,6 +63,13 @@ pub struct TrailerStream {
     pub yt_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaTrailer {
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EpisodeVideo {
@@ -138,6 +145,23 @@ pub struct MetaDetail {
     pub cast: Vec<String>,
     #[serde(default)]
     pub videos: Vec<EpisodeVideo>,
+    #[serde(default)]
+    pub trailers: Vec<MetaTrailer>,
+    #[serde(default)]
+    pub trailer_streams: Vec<TrailerStream>,
+}
+
+impl MetaDetail {
+    /// Returns the first non-empty YouTube trailer ID from `trailer_streams` or `trailers`.
+    pub fn youtube_trailer_id(&self) -> Option<String> {
+        self.trailer_streams
+            .iter()
+            .filter_map(|t| t.yt_id.as_deref())
+            .chain(self.trailers.iter().filter_map(|t| t.source.as_deref()))
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

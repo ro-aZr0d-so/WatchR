@@ -74,9 +74,12 @@ export component MainWindow inherits Window {
     in-out property <image> detail-backdrop;
     in-out property <bool> has-detail-backdrop: false;
     in-out property <string> detail-genres: "";
+    in-out property <string> detail-director: "";
     in-out property <string> detail-cast: "";
     in-out property <string> detail-runtime: "";
     in-out property <bool> detail-in-library: false;
+    in-out property <bool> detail-has-trailer: false;
+    in-out property <bool> detail-can-resume: false;
     in-out property <bool> detail-loading-meta: false;
     in-out property <bool> detail-loading-streams: false;
     in-out property <[int]> detail-seasons;
@@ -86,6 +89,7 @@ export component MainWindow inherits Window {
     in-out property <[StreamItemData]> detail-streams;
     in-out property <string> detail-quality-filter: "all";
     in-out property <string> detail-lang-filter: "all";
+    in-out property <string> detail-sort-mode: "default";
 
     // Addons & Settings
     in-out property <[AddonItemData]> addons;
@@ -110,10 +114,13 @@ export component MainWindow inherits Window {
     callback clear-history();
     callback detail-back();
     callback detail-toggle-library();
+    callback detail-trailer();
     callback detail-select-season(int);
     callback detail-select-episode(EpisodeItemData);
+    callback detail-mark-season-watched(int);
     callback detail-play-best();
     callback detail-play-stream(int);
+    callback detail-refresh-streams();
     callback detail-filter-streams(string, string, string);
     callback install-addon(string);
     callback toggle-addon(string, bool);
@@ -231,9 +238,12 @@ export component MainWindow inherits Window {
                 backdrop: root.detail-backdrop;
                 has-backdrop: root.has-detail-backdrop;
                 genres-text: root.detail-genres;
+                director-text: root.detail-director;
                 cast-text: root.detail-cast;
                 runtime-text: root.detail-runtime;
                 in-library: root.detail-in-library;
+                has-trailer: root.detail-has-trailer;
+                can-resume: root.detail-can-resume;
                 loading-meta: root.detail-loading-meta;
                 loading-streams: root.detail-loading-streams;
                 seasons: root.detail-seasons;
@@ -243,12 +253,16 @@ export component MainWindow inherits Window {
                 streams: root.detail-streams;
                 quality-filter <=> root.detail-quality-filter;
                 lang-filter <=> root.detail-lang-filter;
+                sort-mode <=> root.detail-sort-mode;
                 go-back => { root.detail-back(); }
                 toggle-library => { root.detail-toggle-library(); }
+                open-trailer => { root.detail-trailer(); }
                 select-season(s) => { root.detail-select-season(s); }
                 select-episode(ep) => { root.detail-select-episode(ep); }
+                mark-season-watched(s) => { root.detail-mark-season-watched(s); }
                 play-best-stream => { root.detail-play-best(); }
                 play-stream(idx) => { root.detail-play-stream(idx); }
+                refresh-streams => { root.detail-refresh-streams(); }
                 filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
             }
 

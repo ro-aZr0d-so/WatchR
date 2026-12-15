@@ -117,7 +117,10 @@ pub fn progress_entry_to_card(entry: &ProgressEntry) -> MediaCardData {
     }
 }
 
-pub fn episode_to_item(ep: &EpisodeVideo, watched: &std::collections::HashSet<(i64, i64)>) -> EpisodeItemData {
+pub fn episode_to_item(
+    ep: &EpisodeVideo,
+    progress_map: &std::collections::HashMap<(i64, i64), (f32, bool)>,
+) -> EpisodeItemData {
     let s = ep.season.unwrap_or(1);
     let e = ep.episode.unwrap_or(1);
     let released = ep
@@ -125,6 +128,7 @@ pub fn episode_to_item(ep: &EpisodeVideo, watched: &std::collections::HashSet<(i
         .as_deref()
         .map(|r| r.chars().take(10).collect::<String>())
         .unwrap_or_default();
+    let (progress_ratio, watched) = progress_map.get(&(s, e)).copied().unwrap_or((0.0, false));
     EpisodeItemData {
         id: ep.id.as_str().into(),
         season: s as i32,
@@ -133,7 +137,8 @@ pub fn episode_to_item(ep: &EpisodeVideo, watched: &std::collections::HashSet<(i
         summary: ep.summary().into(),
         released: released.into(),
         code: format!("S{s:02}E{e:02}").into(),
-        watched: watched.contains(&(s, e)),
+        watched,
+        progress_ratio,
     }
 }
 

@@ -17,7 +17,7 @@ use crate::ui_bridge::formatters::{
 use crate::{CatalogRailData, MainWindow, MediaCardData, SettingsData};
 use serde_json::json;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -270,18 +270,51 @@ impl AppController {
         Some(true)
     }
 
-    /// (season, episode) pairs of `media_id` marked watched in local progress.
-    fn watched_episodes(&self, media_id: &str) -> HashSet<(i64, i64)> {
+    /// Per-episode `(progress_ratio, watched)` map for `media_id`.
+    fn episode_progress(&self, media_id: &str) -> HashMap<(i64, i64), (f32, bool)> {
         let Ok(store) = self.store.lock() else {
-            return HashSet::new();
+            return HashMap::new();
         };
         store
             .list_progress()
             .into_iter()
             .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
-            .filter(|p| p.watched && p.media_id == media_id)
-            .filter_map(|p| Some((p.season?, p.episode?)))
+            .filter(|p| p.media_id == media_id)
+            .filter_map(|p| {
+                let s = p.season?;
+                let e = p.episode?;
+                let ratio = if p.duration > 1.0 {
+                    (p.current_time / p.duration).clamp(0.0, 1.0) as f32
+                } else if p.watched {
+                    1.0
+                } else {
+                    0.0
+                };
+                Some(((s, e), (ratio, p.watched)))
+            })
             .collect()
+    }
+
+    fn resume_seconds_for(&self, media_id: &str, season: Option<i32>, episode: Option<i32>) -> Option<f64> {
+        let Ok(store) = self.store.lock() else {
+            return None;
+        };
+        store
+            .list_progress()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
+            .find(|p| {
+                p.media_id == media_id
+                    && !p.watched
+                    && p.current_time > 15.0
+                    && match (season, episode) {
+                        (Some(s), Some(e)) => {
+                            p.season == Some(i64::from(s)) && p.episode == Some(i64::from(e))
+                        }
+                        _ => true,
+                    }
+            })
+            .map(|p| p.current_time)
     }
 
     fn refresh_local_views(self: &Arc<Self>) {
@@ -707,8 +740,11 @@ impl AppController {
             ui.set_has_detail_backdrop(false);
             ui.set_detail_in_library(in_lib);
             ui.set_detail_genres("".into());
+            ui.set_detail_director("".into());
             ui.set_detail_cast("".into());
             ui.set_detail_runtime("".into());
+            ui.set_detail_has_trailer(false);
+            ui.set_detail_can_resume(false);
             ui.set_detail_loading_meta(true);
             ui.set_detail_loading_streams(true);
             ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::<i32>::default())));
@@ -716,6 +752,7 @@ impl AppController {
             ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
             ui.set_detail_quality_filter("all".into());
             ui.set_detail_lang_filter("all".into());
+            ui.set_detail_sort_mode("default".into());
         });
 
         let addons = self.enabled_addons();
@@ -748,9 +785,12 @@ impl AppController {
                         season_set.insert(s as i32);
                     }
                 }
-                let seasons_list: Vec<i32> = season_set.into_iter().collect();
+                let mut seasons_list: Vec<i32> = season_set.into_iter().collect();
+                // Specials (season 0) go last like in WatchR V1.
+                seasons_list.sort_by_key(|&s| if s == 0 { i32::MAX } else { s });
                 let mut active_season: i32 = 1;
                 let mut season_eps: Vec<EpisodeVideo> = Vec::new();
+                let mut active_ep_num: Option<i32> = None;
 
                 if !seasons_list.is_empty() {
                     active_season =
@@ -769,12 +809,12 @@ impl AppController {
                         .collect();
                     season_eps.sort_by_key(|v| v.episode.unwrap_or(0));
 
-                    if !requested_ep_id.is_empty()
-                        && meta.videos.iter().any(|v| v.id == requested_ep_id)
-                    {
+                    if let Some(matched) = meta.videos.iter().find(|v| v.id == requested_ep_id) {
                         target_video_id = requested_ep_id.clone();
+                        active_ep_num = matched.episode.map(|e| e as i32);
                     } else if let Some(first_ep) = season_eps.first() {
                         target_video_id = first_ep.id.clone();
+                        active_ep_num = first_ep.episode.map(|e| e as i32);
                     }
                 }
 
@@ -786,14 +826,16 @@ impl AppController {
                     .unwrap_or_default();
 
                 let genres_txt = meta.genres.join(" · ");
+                let director_txt = meta.director.join(", ");
                 let cast_txt = meta
                     .cast
                     .iter()
-                    .take(6)
+                    .take(8)
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
                 let runtime_txt = meta.runtime.clone().unwrap_or_default();
+                let has_trailer = meta.youtube_trailer_id().is_some();
                 let selected_ep = target_video_id.clone();
 
                 let meta_title = meta.name.clone();
@@ -811,7 +853,13 @@ impl AppController {
                     }
                 }
 
-                let watched = ctrl.watched_episodes(&media_id);
+                let ep_progress = ctrl.episode_progress(&media_id);
+                let can_resume = if seasons_list.is_empty() {
+                    ctrl.resume_seconds_for(&media_id, None, None).is_some()
+                } else {
+                    ctrl.resume_seconds_for(&media_id, Some(active_season), active_ep_num)
+                        .is_some()
+                };
                 let weak_ui = ctrl.ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak_ui.upgrade() else {
@@ -825,12 +873,18 @@ impl AppController {
                     updated.poster_url = poster_url_ui.into();
                     updated.backdrop_url = backdrop_url_ui.into();
 
-                    let ui_eps: Vec<_> = season_eps.iter().map(|ep| episode_to_item(ep, &watched)).collect();
+                    let ui_eps: Vec<_> = season_eps
+                        .iter()
+                        .map(|ep| episode_to_item(ep, &ep_progress))
+                        .collect();
                     ui.set_detail_loading_meta(false);
                     ui.set_detail_media(updated);
                     ui.set_detail_genres(genres_txt.into());
+                    ui.set_detail_director(director_txt.into());
                     ui.set_detail_cast(cast_txt.into());
                     ui.set_detail_runtime(runtime_txt.into());
+                    ui.set_detail_has_trailer(has_trailer);
+                    ui.set_detail_can_resume(can_resume);
                     ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::from(seasons_list))));
                     ui.set_detail_selected_season(active_season);
                     ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
@@ -933,6 +987,9 @@ impl AppController {
             if let Some(ui) = weak.upgrade() {
                 ui.set_detail_loading_streams(true);
                 ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
+                ui.set_detail_quality_filter("all".into());
+                ui.set_detail_lang_filter("all".into());
+                ui.set_detail_sort_mode("default".into());
             }
         });
 
@@ -971,26 +1028,7 @@ impl AppController {
             ctx.all_streams
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| {
-                    if quality_filter != "all" {
-                        let res = s.parsed.resolution.map(|r| r.label()).unwrap_or("");
-                        if !res.eq_ignore_ascii_case(quality_filter) {
-                            return false;
-                        }
-                    }
-                    if lang_filter == "fr" {
-                        let has_fr = s.parsed.languages.iter().any(|l| {
-                            matches!(
-                                l.as_str(),
-                                "FR" | "TRUEFRENCH" | "VFF" | "VFQ" | "MULTI" | "VOSTFR"
-                            )
-                        });
-                        if !has_fr {
-                            return false;
-                        }
-                    }
-                    true
-                })
+                .filter(|(_, s)| stream_matches_filters(s, quality_filter, lang_filter))
                 .map(|(idx, s)| (idx, s.clone()))
                 .collect()
         };
@@ -1545,12 +1583,20 @@ impl AppController {
                     (list, ctx.media_id.clone())
                 };
                 let (eps, media_id) = eps;
-                let watched = ctrl.watched_episodes(&media_id);
+                let ep_progress = ctrl.episode_progress(&media_id);
                 let first_id = eps.first().map(|e| e.id.clone()).unwrap_or_default();
-                let ui_eps: Vec<_> = eps.iter().map(|ep| episode_to_item(ep, &watched)).collect();
+                let first_ep_num = eps.first().and_then(|e| e.episode).map(|e| e as i32);
+                let can_resume = ctrl
+                    .resume_seconds_for(&media_id, Some(season), first_ep_num)
+                    .is_some();
+                let ui_eps: Vec<_> = eps
+                    .iter()
+                    .map(|ep| episode_to_item(ep, &ep_progress))
+                    .collect();
                 if let Some(ui) = weak.upgrade() {
                     ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
                     ui.set_detail_selected_episode_id(first_id.clone().into());
+                    ui.set_detail_can_resume(can_resume);
                 }
                 if !first_id.is_empty() {
                     ctrl.reload_streams_for_video(first_id);
@@ -1559,30 +1605,139 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_detail_select_episode(move |ep| {
+                let media_id = ctrl
+                    .detail
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|c| c.media_id.clone()))
+                    .unwrap_or_default();
+                let can_resume = ctrl
+                    .resume_seconds_for(&media_id, Some(ep.season), Some(ep.episode))
+                    .is_some();
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_can_resume(can_resume);
+                }
                 ctrl.reload_streams_for_video(ep.id.to_string());
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_trailer(move || {
+                let yt = ctrl
+                    .detail
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|c| c.meta.as_ref()?.youtube_trailer_id()));
+                match yt {
+                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    None => ctrl.show_toast("Aucune bande-annonce disponible."),
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_refresh_streams(move || {
+                let video_id = ctrl
+                    .detail
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|c| c.selected_episode_id.clone()))
+                    .unwrap_or_default();
+                if !video_id.is_empty() {
+                    ctrl.reload_streams_for_video(video_id);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_mark_season_watched(move |season| {
+                let snapshot = ctrl.detail.lock().ok().and_then(|g| {
+                    let ctx = g.as_ref()?;
+                    let meta = ctx.meta.as_ref()?;
+                    let mut eps: Vec<EpisodeVideo> = ctx
+                        .all_episodes
+                        .iter()
+                        .filter(|e| e.season.unwrap_or(1) as i32 == season)
+                        .cloned()
+                        .collect();
+                    eps.sort_by_key(|e| e.episode.unwrap_or(0));
+                    Some((
+                        ctx.media_type.clone(),
+                        ctx.media_id.clone(),
+                        meta.name.clone(),
+                        meta.poster.clone(),
+                        meta.background.clone(),
+                        eps,
+                    ))
+                });
+                let Some((mtype, media_id, name, poster, background, eps)) = snapshot else {
+                    return;
+                };
+                if eps.is_empty() {
+                    return;
+                }
+                if let Ok(mut store) = ctrl.store.lock() {
+                    for ep in &eps {
+                        let _ = store.upsert_progress(json!({
+                            "mediaId": media_id,
+                            "type": mtype,
+                            "name": name,
+                            "poster": poster,
+                            "background": background,
+                            "season": ep.season.unwrap_or(i64::from(season)),
+                            "episode": ep.episode.unwrap_or(1),
+                            "episodeTitle": ep.display_title(),
+                            "currentTime": 100.0,
+                            "duration": 100.0,
+                        }));
+                    }
+                }
+                let ep_progress = ctrl.episode_progress(&media_id);
+                let ui_eps: Vec<_> = eps
+                    .iter()
+                    .map(|ep| episode_to_item(ep, &ep_progress))
+                    .collect();
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
+                    ui.set_detail_can_resume(false);
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast(format!("Saison {season} marquée comme vue."));
             });
         }
 
         {
             let ctrl = Arc::clone(self);
             ui.on_detail_play_best(move || {
-                let best_idx = {
+                let (best_idx, resume_at) = {
                     let Ok(guard) = ctrl.detail.lock() else {
                         return;
                     };
                     let Some(ctx) = guard.as_ref() else {
                         return;
                     };
-                    ctx.all_streams.iter().position(|s| {
+                    let best = ctx.all_streams.iter().position(|s| {
                         matches!(
                             s.kind,
                             StreamTransportKind::Http | StreamTransportKind::Hls
                         )
-                    })
+                    });
+                    let cur_ep = ctx
+                        .all_episodes
+                        .iter()
+                        .find(|e| e.id == ctx.selected_episode_id);
+                    let resume = ctrl.resume_seconds_for(
+                        &ctx.media_id,
+                        cur_ep.and_then(|e| e.season).map(|s| s as i32),
+                        cur_ep.and_then(|e| e.episode).map(|e| e as i32),
+                    );
+                    (best, resume)
                 };
                 if let Some(idx) = best_idx {
-                    ctrl.launch_stream_index(idx, None);
+                    ctrl.launch_stream_index(idx, resume_at);
                 } else {
                     ctrl.show_toast("Aucun flux direct jouable.");
                 }
@@ -2079,6 +2234,30 @@ fn apply_library_view(ui: &MainWindow) {
     ui.set_library_view_items(view);
 }
 
+/// Filters a resolved stream by quality (`all`, `4K`, `1080p`, `torbox_cached`) and language (`all`, `fr`, `vostfr`).
+fn stream_matches_filters(s: &ResolvedStream, quality_filter: &str, lang_filter: &str) -> bool {
+    let quality_ok = match quality_filter {
+        "all" => true,
+        "torbox_cached" => s.parsed.is_torbox && s.parsed.is_debrid_cached == Some(true),
+        q => s
+            .parsed
+            .resolution
+            .map(|r| r.label())
+            .unwrap_or("")
+            .eq_ignore_ascii_case(q),
+    };
+    let lang_ok = match lang_filter {
+        "fr" => s
+            .parsed
+            .languages
+            .iter()
+            .any(|l| matches!(l.as_str(), "FR" | "TRUEFRENCH" | "VFF" | "VFQ" | "MULTI")),
+        "vostfr" => s.parsed.languages.iter().any(|l| l == "VOSTFR"),
+        _ => true,
+    };
+    quality_ok && lang_ok
+}
+
 /// Stable sort of streams for display; "default" keeps the addon/recommendation order.
 fn sort_streams(streams: &mut [(usize, ResolvedStream)], mode: &str) {
     let cached = |s: &ResolvedStream| s.parsed.is_debrid_cached == Some(true);
@@ -2144,6 +2323,38 @@ mod stream_sort_tests {
         assert_eq!(order("quality"), vec![1, 2, 0]);
         assert_eq!(order("size"), vec![1, 0, 2]);
         assert_eq!(order("seeders"), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn filters_torbox_cached_and_vostfr() {
+        use crate::core::models::{MetaTrailer, ResolutionTier, TrailerStream};
+        let mut s = stream(2160, 10, 5, true);
+        s.parsed.is_torbox = true;
+        s.parsed.resolution = Some(ResolutionTier::Uhd4k);
+        s.parsed.languages = vec!["VOSTFR".into()];
+        assert!(stream_matches_filters(&s, "torbox_cached", "vostfr"));
+        assert!(!stream_matches_filters(&s, "torbox_cached", "fr"));
+        assert!(!stream_matches_filters(&s, "1080p", "all"));
+
+        let meta = MetaDetail {
+            id: "tt1".into(),
+            media_type: "movie".into(),
+            name: "Test".into(),
+            poster: None,
+            background: None,
+            logo: None,
+            description: None,
+            release_info: None,
+            runtime: None,
+            imdb_rating: None,
+            genres: Vec::new(),
+            director: Vec::new(),
+            cast: Vec::new(),
+            videos: Vec::new(),
+            trailers: vec![MetaTrailer { source: Some("abc123".into()) }],
+            trailer_streams: vec![TrailerStream { yt_id: Some("   ".into()) }],
+        };
+        assert_eq!(meta.youtube_trailer_id().as_deref(), Some("abc123"));
     }
 }
 
