@@ -11,6 +11,7 @@ import {
 } from "types.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { TopBar } from "components/top_bar.slint";
+import { PillTabs, PillSelect, Toggle, IconButton, Skeleton, PageTitle } from "components/kit.slint";
 import { DiscoverView } from "views/discover_view.slint";
 import { ExploreView } from "views/explore_view.slint";
 import { LibraryView } from "views/library_view.slint";
@@ -26,6 +27,8 @@ export component MainWindow inherits Window {
     min-width: 960px;
     min-height: 600px;
     background: Theme.bg-primary;
+
+    Rectangle { background: Theme.page-ambient; }
 
     // Navigation & global state
     in-out property <string> current-page: "discover";
@@ -136,6 +139,7 @@ export component MainWindow inherits Window {
             libmpv-ready: root.settings.libmpv-available;
             can-go-back: root.current-page == "detail";
             go-back => { root.detail-back(); }
+            toggle-fullscreen => { root.player-toggle-fullscreen(); }
             search(q) => {
                 root.explore-query = q;
                 root.navigate("explore");
@@ -145,7 +149,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             vertical-stretch: 1;
-            background: Theme.bg-primary;
+            background: transparent;
 
             if root.current-page == "discover": DiscoverView {
                 width: parent.width;

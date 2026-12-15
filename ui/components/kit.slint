@@ -1,0 +1,204 @@
+import { Theme } from "../theme.slint";
+
+// Pill-shaped segmented tabs (Tout / Films / Séries ...).
+export component PillTabs inherits Rectangle {
+    in property <[string]> labels;
+    in-out property <int> current: 0;
+    callback changed(int);
+
+    height: 46px;
+    width: tabs.preferred-width + 8px;
+    border-radius: 23px;
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    tabs := HorizontalLayout {
+        x: 4px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        for label[i] in root.labels: Rectangle {
+            width: txt.preferred-width + 34px;
+            border-radius: 19px;
+            background: i == root.current ? Theme.accent : (t.has-hover ? Theme.bg-hover : transparent);
+            txt := Text {
+                text: label;
+                color: i == root.current ? #ffffff : Theme.text-secondary;
+                font-size: 15px;
+                font-weight: i == root.current ? 700 : 500;
+            }
+            t := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                    root.changed(i);
+                }
+            }
+            accessible-role: tab;
+            accessible-label: label;
+        }
+    }
+}
+
+// Dark pill dropdown backed by a PopupWindow.
+export component PillSelect inherits Rectangle {
+    in property <[string]> options;
+    in property <string> prefix;
+    in-out property <int> current: 0;
+    callback changed(int);
+
+    height: 46px;
+    min-width: 150px;
+    border-radius: 23px;
+    background: t.has-hover ? Theme.bg-elevated : Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 16px;
+        spacing: 10px;
+        Text {
+            text: root.prefix + (root.options.length > 0 ? root.options[root.current] : "");
+            color: Theme.text-primary;
+            font-size: 15px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text { text: "⌄"; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
+    }
+
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 6px;
+        width: root.width;
+        Rectangle {
+            border-radius: 14px;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            VerticalLayout {
+                padding: 6px;
+                for opt[i] in root.options: Rectangle {
+                    height: 38px;
+                    border-radius: 10px;
+                    background: o.has-hover ? Theme.bg-hover : (i == root.current ? Theme.accent-soft : transparent);
+                    Text {
+                        x: 12px;
+                        text: opt;
+                        color: i == root.current ? Theme.accent-hover : Theme.text-primary;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    o := TouchArea {
+                        clicked => {
+                            root.current = i;
+                            root.changed(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    accessible-role: combobox;
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    width: 56px;
+    height: 30px;
+    border-radius: 15px;
+    background: root.checked ? Theme.toggle-on : Theme.bg-hover;
+    animate background { duration: 150ms; }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: #ffffff;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+}
+
+// Round outlined icon button (hero / detail actions).
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <length> size: 52px;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.active ? #10b98126 : (t.has-hover ? #ffffff1f : #ffffff0f);
+    border-width: 1px;
+    border-color: root.active ? #10b98199 : #ffffff33;
+    Image {
+        source: root.icon;
+        width: root.size * 0.38;
+        height: root.size * 0.38;
+        colorize: root.active ? #34d399 : Theme.text-primary;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
+// Pulsing placeholder block for loading states.
+export component Skeleton inherits Rectangle {
+    border-radius: 14px;
+    background: Theme.bg-surface;
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: #ffffff;
+        opacity: 0.025 + 0.025 * (1 + sin(animation-tick() / 1000ms * 180deg));
+    }
+}
+
+// Section heading with optional orange icon (Discover / Library page titles).
+export component PageTitle inherits HorizontalLayout {
+    in property <string> title;
+    in property <image> icon;
+    spacing: 12px;
+    alignment: start;
+    Image {
+        source: root.icon;
+        width: 26px;
+        height: 26px;
+        y: (parent.height - self.height) / 2;
+        colorize: Theme.accent;
+    }
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: 30px;
+        font-weight: 800;
+        vertical-alignment: center;
+    }
+}

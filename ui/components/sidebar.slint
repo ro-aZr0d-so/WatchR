@@ -4,9 +4,10 @@ component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <bool> active: false;
+    in property <bool> expanded: false;
     callback clicked();
 
-    width: 62px;
+    width: root.expanded ? 196px : 62px;
     height: 62px;
     border-radius: 16px;
     background: root.active ? #f2542626 : (touch.has-hover ? Theme.bg-elevated : transparent);
@@ -14,10 +15,19 @@ component NavItem inherits Rectangle {
     border-color: root.active ? #f2542680 : transparent;
 
     Image {
+        x: root.expanded ? 19px : (parent.width - self.width) / 2;
         source: root.icon;
         width: 24px;
         height: 24px;
         colorize: root.active ? Theme.accent-hover : (touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+    }
+    if root.expanded: Text {
+        x: 58px;
+        text: root.label;
+        color: root.active ? Theme.text-primary : Theme.text-secondary;
+        font-size: 15px;
+        font-weight: root.active ? 700 : 500;
+        vertical-alignment: center;
     }
 
     // Active indicator on the rail edge
@@ -42,9 +52,11 @@ component NavItem inherits Rectangle {
 export component Sidebar inherits Rectangle {
     in property <string> current-page: "discover";
     in property <bool> libmpv-ready: true;
+    in-out property <bool> expanded: false;
     callback navigate(string);
 
-    width: 96px;
+    width: root.expanded ? 230px : 96px;
+    animate width { duration: 160ms; easing: ease-out; }
     background: #0b1019;
     border-width: 0px;
 
@@ -89,6 +101,7 @@ export component Sidebar inherits Rectangle {
         ]: HorizontalLayout {
             alignment: center;
             NavItem {
+                expanded: root.expanded;
                 icon: page.icon;
                 label: page.label;
                 active: root.current-page == page.id;
@@ -104,10 +117,32 @@ export component Sidebar inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             NavItem {
+                expanded: root.expanded;
                 icon: @image-url("../../assets/icons/settings.svg");
                 label: "Paramètres";
                 active: root.current-page == "settings";
                 clicked => { root.navigate("settings"); }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: chev.has-hover ? Theme.bg-elevated : transparent;
+                Image {
+                    source: root.expanded ? @image-url("../../assets/icons/chevron-left.svg") : @image-url("../../assets/icons/chevron-right.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: Theme.text-muted;
+                }
+                chev := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.expanded = !root.expanded; }
+                }
+                accessible-role: button;
+                accessible-label: root.expanded ? "Replier le menu" : "Déplier le menu";
             }
         }
     }
