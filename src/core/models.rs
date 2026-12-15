@@ -317,6 +317,8 @@ pub struct TraktSettings {
     pub client_secret: String,
     pub access_token: String,
     pub refresh_token: String,
+    #[serde(default)]
+    pub token_expires_at: i64,
     pub username: String,
 }
 

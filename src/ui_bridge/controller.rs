@@ -1,14 +1,15 @@
 use crate::core::image_cache::ImageCache;
 use crate::core::models::{
     CatalogMeta, ContentType, EpisodeVideo, LibraryEntry, MetaDetail, ProgressEntry, ResolvedStream,
-    StreamTransportKind, SubtitleItem, UserSettings,
+    StreamTransportKind, SubtitleItem, TraktSettings, UserSettings,
 };
 use crate::core::store::{LocalInstalledAddon, LocalStandaloneStore};
 use crate::core::stream_parser::is_addon_error_stream;
 use crate::core::stremio::{catalog_supports_extra, StremioClient};
-use crate::core::trakt::{self, ScrobbleAction, TraktPollResult};
+use crate::core::trakt::{self, ScrobbleAction, ScrobbleResult, TraktPollResult};
 use crate::player::engine::{
-    EmbeddedMpvPlayer, MpvExternalSubtitle, MpvOpenRequest, MpvPlaybackState, MpvTrackInfo, PlayerEvent,
+    clamp_sub_scale, EmbeddedMpvPlayer, MpvExternalSubtitle, MpvOpenRequest, MpvPlaybackState,
+    MpvTrackInfo, PlayerEvent,
 };
 use crate::ui_bridge::formatters::{
     addon_to_item, catalog_meta_to_card, decoded_to_slint_image, episode_to_item,
@@ -250,6 +251,7 @@ pub struct AppController {
     streams_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     poster_semaphore: Arc<tokio::sync::Semaphore>,
+    trakt_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     toast_gen: AtomicU64,
     hero_items: Mutex<Vec<CatalogMeta>>,
     hero_gen: AtomicU64,
@@ -284,6 +286,7 @@ impl AppController {
             streams_task: Mutex::new(None),
             stream_open_task: Mutex::new(None),
             poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
+            trakt_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
@@ -330,6 +333,123 @@ impl AppController {
         });
         rx.await
             .map_err(|_| "Tâche d'écriture SQLite interrompue.".to_string())?
+    }
+
+    async fn refresh_trakt_token_if_needed(
+        self: &Arc<Self>,
+        failed_access_token: Option<&str>,
+    ) -> Option<TraktSettings> {
+        let _guard = self.trakt_refresh_lock.lock().await;
+        let current = self.current_settings().trakt;
+        if !current.enabled
+            || current.client_id.trim().is_empty()
+            || current.client_secret.trim().is_empty()
+            || current.refresh_token.trim().is_empty()
+        {
+            return None;
+        }
+        if let Some(failed) = failed_access_token {
+            if current.access_token != failed && !current.access_token.trim().is_empty() {
+                return Some(current);
+            }
+        } else if !trakt::token_needs_refresh(&current, Utc::now().timestamp()) {
+            return Some(current);
+        }
+
+        match trakt::refresh_access_token(
+            &current.client_id,
+            &current.client_secret,
+            &current.refresh_token,
+        )
+        .await
+        {
+            Ok(tok) => {
+                let expires_at = tok.expires_at_unix(Utc::now().timestamp());
+                let mut updated = current;
+                updated.access_token = tok.access_token;
+                updated.refresh_token = tok.refresh_token;
+                updated.token_expires_at = expires_at;
+
+                let cid = updated.client_id.clone();
+                let csec = updated.client_secret.clone();
+                let atok = updated.access_token.clone();
+                let rtok = updated.refresh_token.clone();
+                let uname = updated.username.clone();
+                let _ = self
+                    .run_store_write(move |store| {
+                        store.update_settings(json!({
+                            "trakt": {
+                                "enabled": true,
+                                "clientId": cid,
+                                "clientSecret": csec,
+                                "accessToken": atok,
+                                "refreshToken": rtok,
+                                "tokenExpiresAt": expires_at,
+                                "username": uname,
+                            }
+                        }));
+                    })
+                    .await;
+                Some(updated)
+            }
+            Err(err) => {
+                tracing::warn!(target: "watchr::trakt", error = %err, "Échec du refresh OAuth Trakt");
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_trakt_scrobble(
+        self: &Arc<Self>,
+        action: ScrobbleAction,
+        media_type: ContentType,
+        media_id: String,
+        season: Option<i64>,
+        episode: Option<i64>,
+        pos: f64,
+        dur: f64,
+    ) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let mut trakt_cfg = ctrl.current_settings().trakt;
+            if !trakt_cfg.enabled || !media_id.starts_with("tt") || dur <= 0.0 {
+                return;
+            }
+            if trakt::token_needs_refresh(&trakt_cfg, Utc::now().timestamp()) {
+                if let Some(refreshed) = ctrl.refresh_trakt_token_if_needed(None).await {
+                    trakt_cfg = refreshed;
+                }
+            }
+            if trakt::scrobble(
+                &trakt_cfg,
+                action,
+                media_type.clone(),
+                &media_id,
+                season,
+                episode,
+                pos,
+                dur,
+            )
+            .await
+                == ScrobbleResult::Unauthorized
+            {
+                let failed = trakt_cfg.access_token.clone();
+                if let Some(refreshed) = ctrl.refresh_trakt_token_if_needed(Some(&failed)).await {
+                    let _ = trakt::scrobble(
+                        &refreshed,
+                        action,
+                        media_type,
+                        &media_id,
+                        season,
+                        episode,
+                        pos,
+                        dur,
+                    )
+                    .await;
+                }
+            }
+        });
     }
 
     fn show_toast(self: &Arc<Self>, msg: impl Into<String>) {
@@ -485,10 +605,31 @@ impl AppController {
                         (Some(s), Some(e)) => {
                             p.season == Some(i64::from(s)) && p.episode == Some(i64::from(e))
                         }
+                        (Some(s), None) => p.season == Some(i64::from(s)),
+                        (None, None) => p.season.is_none() && p.episode.is_none(),
                         _ => true,
                     }
             })
             .map(|p| p.current_time)
+    }
+
+    fn current_detail_resume_seconds(&self) -> Option<f64> {
+        let (media_id, season, episode) = {
+            let Ok(guard) = self.detail.lock() else {
+                return None;
+            };
+            let ctx = guard.as_ref()?;
+            let cur_ep = ctx
+                .all_episodes
+                .iter()
+                .find(|e| e.id == ctx.selected_episode_id);
+            (
+                ctx.media_id.clone(),
+                cur_ep.and_then(|e| e.season).map(|s| s as i32),
+                cur_ep.and_then(|e| e.episode).map(|e| e as i32),
+            )
+        };
+        self.resume_seconds_for(&media_id, season, episode)
     }
 
     fn refresh_local_views(self: &Arc<Self>) {
@@ -1481,6 +1622,7 @@ impl AppController {
                 "en" => "eng,en,fre,fra,fr",
                 _ => "fre,fra,fr,eng,en",
             };
+            let sub_scale = clamp_sub_scale(settings.subtitle_scale as f64 / 100.0);
 
             match chosen.kind {
                 StreamTransportKind::Http | StreamTransportKind::Hls => {
@@ -1502,6 +1644,7 @@ impl AppController {
                         external_window: Some(false),
                         alang: Some(alang.into()),
                         slang: Some(slang.into()),
+                        sub_scale: Some(sub_scale),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
                     };
@@ -1542,6 +1685,7 @@ impl AppController {
                         external_window: Some(false),
                         alang: Some(alang.into()),
                         slang: Some(slang.into()),
+                        sub_scale: Some(sub_scale),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
                     };
@@ -1819,6 +1963,28 @@ impl AppController {
         });
     }
 
+    fn finish_active_session(self: &Arc<Self>, state: &MpvPlaybackState, refresh_views: bool) {
+        self.persist_progress(state, refresh_views);
+        let closed_session = self
+            .active_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(session) = closed_session {
+            if state.duration > 0.0 {
+                self.spawn_trakt_scrobble(
+                    ScrobbleAction::Stop,
+                    ContentType::from_str_lossy(&session.media_type),
+                    session.media_id,
+                    session.season,
+                    session.episode,
+                    state.time_pos,
+                    state.duration,
+                );
+            }
+        }
+    }
+
     fn bind_player_events(self: &Arc<Self>) {
         let ctrl = Arc::clone(self);
         self.player.set_event_callback(Arc::new(move |ev| match ev {
@@ -1873,10 +2039,7 @@ impl AppController {
                 }
 
                 if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
-                    let settings = ctrl.current_settings();
-                    ctrl.rt.spawn(async move {
-                        trakt::scrobble(&settings.trakt, action, mtype, &mid, s, e, pos, dur).await;
-                    });
+                    ctrl.spawn_trakt_scrobble(action, mtype, mid, s, e, pos, dur);
                 }
 
                 let weak = ctrl.ui_weak.clone();
@@ -1888,46 +2051,18 @@ impl AppController {
                 });
             }
             PlayerEvent::Closed(state) => {
-                let (next_ep_opt, scrobble_stop) = {
-                    let guard = ctrl.active_session.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(session) = guard.as_ref() {
-                        (
-                            session.next_episode.clone(),
-                            Some((
-                                ContentType::from_str_lossy(&session.media_type),
-                                session.media_id.clone(),
-                                session.season,
-                                session.episode,
-                                state.time_pos,
-                                state.duration,
-                            )),
-                        )
-                    } else {
-                        (None, None)
-                    }
-                };
+                let next_ep_opt = ctrl
+                    .active_session
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|session| session.next_episode.clone());
 
                 let settings = ctrl.current_settings();
                 let should_autoplay =
                     state.eof_reached && settings.auto_play_next_episode && next_ep_opt.is_some();
 
-                ctrl.persist_progress(&state, !should_autoplay);
-
-                if let Some((mtype, mid, s, e, pos, dur)) = scrobble_stop {
-                    ctrl.rt.spawn(async move {
-                        trakt::scrobble(
-                            &settings.trakt,
-                            ScrobbleAction::Stop,
-                            mtype,
-                            &mid,
-                            s,
-                            e,
-                            pos,
-                            dur,
-                        )
-                        .await;
-                    });
-                }
+                ctrl.finish_active_session(&state, !should_autoplay);
 
                 if should_autoplay {
                     if let Some(next_ep) = next_ep_opt {
@@ -1948,7 +2083,9 @@ impl AppController {
     }
 
     fn play_episode_auto(self: &Arc<Self>, ep: EpisodeVideo) {
-        let (media_type, ep_id) = {
+        let gen = self.detail_gen.load(Ordering::Acquire);
+        let sgen = self.cancel_streams_task();
+        let (media_type, media_id, ep_id, target_season, season_eps) = {
             let Ok(mut guard) = self.detail.lock() else {
                 return;
             };
@@ -1956,26 +2093,96 @@ impl AppController {
                 return;
             };
             ctx.selected_episode_id = ep.id.clone();
-            (ctx.media_type.clone(), ep.id.clone())
+            ctx.all_streams.clear();
+            let target_season = ep.season.map(|s| s as i32);
+            let mut season_eps = Vec::new();
+            if let Some(s) = target_season {
+                season_eps = ctx
+                    .all_episodes
+                    .iter()
+                    .filter(|e| e.season.unwrap_or(1) as i32 == s)
+                    .cloned()
+                    .collect();
+                season_eps.sort_by_key(|e| e.episode.unwrap_or(0));
+            }
+            (
+                ctx.media_type.clone(),
+                ctx.media_id.clone(),
+                ep.id.clone(),
+                target_season,
+                season_eps,
+            )
         };
+
+        let ep_progress = self.episode_progress(&media_id);
+        let weak_sel = self.ui_weak.clone();
+        let ep_id_ui = ep_id.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_sel.upgrade() {
+                ui.set_detail_loading_streams(true);
+                ui.set_detail_stream_error("".into());
+                ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
+                ui.set_detail_quality_filter("all".into());
+                ui.set_detail_lang_filter("all".into());
+                ui.set_detail_sort_mode("default".into());
+                ui.set_detail_selected_episode_id(ep_id_ui.into());
+                if let Some(season) = target_season {
+                    if ui.get_detail_selected_season() != season {
+                        let ui_eps: Vec<_> = season_eps
+                            .iter()
+                            .map(|item| episode_to_item(item, &ep_progress))
+                            .collect();
+                        ui.set_detail_selected_season(season);
+                        ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
+                    }
+                }
+            }
+        });
+
         let addons = self.enabled_addons();
         let settings = self.current_settings();
         let ctrl = Arc::clone(self);
-        self.rt.spawn(async move {
-            let streams = ctrl
-                .stremio
-                .fetch_streams(&addons, &media_type, &ep_id, &settings)
-                .await;
-            let subs = ctrl
-                .stremio
-                .fetch_subtitles(&addons, &media_type, &ep_id)
-                .await;
+        let task_handle = self.rt.spawn(async move {
+            let (stream_report, subs) = tokio::join!(
+                ctrl.stremio.fetch_streams_detailed(
+                    &addons,
+                    &media_type,
+                    &ep_id,
+                    &settings,
+                    false
+                ),
+                ctrl.stremio
+                    .fetch_subtitles(&addons, &media_type, &ep_id)
+            );
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen
+                || ctrl.streams_gen.load(Ordering::Acquire) != sgen
+            {
+                return;
+            }
+            let streams = stream_report.streams;
+            let err_banner = if streams.is_empty() && !stream_report.addon_errors.is_empty() {
+                stream_report.addon_errors.join(" · ")
+            } else if streams.is_empty() && stream_report.addons_queried == 0 {
+                "Aucun addon de sources actif pour ce type de média.".into()
+            } else {
+                String::new()
+            };
+            let err_banner_ui = err_banner.clone();
             if let Ok(mut d) = ctrl.detail.lock() {
                 if let Some(ctx) = d.as_mut() {
                     ctx.all_streams = streams.clone();
+                    ctx.last_stream_error = err_banner;
                     ctx.subtitles = subs;
                 }
             }
+            let weak_err = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_err.upgrade() {
+                    ui.set_detail_stream_error(err_banner_ui.into());
+                }
+            });
+            ctrl.apply_stream_filters("all", "all", "default");
+
             if let Some(best_idx) = pick_best_stream_index(&streams) {
                 ctrl.launch_stream_index(best_idx, None, true);
             } else {
@@ -1983,11 +2190,15 @@ impl AppController {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_player_open(false);
+                        apply_fullscreen(&ui, false);
                     }
                 });
                 ctrl.show_toast("Aucun flux trouvé pour l'épisode suivant.");
             }
         });
+        if let Ok(mut guard) = self.streams_task.lock() {
+            *guard = Some(task_handle);
+        }
     }
 
     fn load_calendar(self: &Arc<Self>) {
@@ -2537,26 +2748,20 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_detail_play_best(move || {
-                let (best_idx, resume_at, err_msg) = {
+                let (best_idx, err_msg) = {
                     let Ok(guard) = ctrl.detail.lock() else {
                         return;
                     };
                     let Some(ctx) = guard.as_ref() else {
                         return;
                     };
-                    let best = pick_best_stream_index(&ctx.all_streams);
-                    let cur_ep = ctx
-                        .all_episodes
-                        .iter()
-                        .find(|e| e.id == ctx.selected_episode_id);
-                    let resume = ctrl.resume_seconds_for(
-                        &ctx.media_id,
-                        cur_ep.and_then(|e| e.season).map(|s| s as i32),
-                        cur_ep.and_then(|e| e.episode).map(|e| e as i32),
-                    );
-                    (best, resume, ctx.last_stream_error.clone())
+                    (
+                        pick_best_stream_index(&ctx.all_streams),
+                        ctx.last_stream_error.clone(),
+                    )
                 };
                 if let Some(idx) = best_idx {
+                    let resume_at = ctrl.current_detail_resume_seconds();
                     ctrl.launch_stream_index(idx, resume_at, false);
                 } else {
                     let msg = if !err_msg.is_empty() {
@@ -2576,7 +2781,8 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_detail_play_stream(move |idx| {
                 if idx >= 0 {
-                    ctrl.launch_stream_index(idx as usize, None, false);
+                    let resume_at = ctrl.current_detail_resume_seconds();
+                    ctrl.launch_stream_index(idx as usize, resume_at, false);
                 }
             });
         }
@@ -2802,6 +3008,8 @@ impl AppController {
                                             .unwrap_or_else(|| "trakt".into());
                                         let cid_save = cid.clone();
                                         let csec_save = csec.clone();
+                                        let expires_at =
+                                            tok.expires_at_unix(Utc::now().timestamp());
                                         let _ = c
                                             .run_store_write(move |store| {
                                                 store.update_settings(json!({
@@ -2811,6 +3019,7 @@ impl AppController {
                                                         "clientSecret": csec_save,
                                                         "accessToken": tok.access_token,
                                                         "refreshToken": tok.refresh_token,
+                                                        "tokenExpiresAt": expires_at,
                                                         "username": uname,
                                                     }
                                                 }));
@@ -2845,6 +3054,7 @@ impl AppController {
                                 "clientSecret": "",
                                 "accessToken": "",
                                 "refreshToken": "",
+                                "tokenExpiresAt": 0,
                                 "username": "",
                             }
                         }));
@@ -2861,7 +3071,7 @@ impl AppController {
             ui.on_player_close(move || {
                 let _ = ctrl.cancel_stream_open_task();
                 let state = ctrl.player.get_state();
-                ctrl.persist_progress(&state, true);
+                ctrl.finish_active_session(&state, true);
                 let player = Arc::clone(&ctrl.player);
                 ctrl.rt.spawn_blocking(move || {
                     let _ = player.stop();
@@ -3009,7 +3219,7 @@ impl AppController {
                         rt.spawn_blocking(move || p2.set_sub_delay(delay));
                     }
                     "sub-scale" => {
-                        let scale = (state.sub_scale + value).clamp(0.5, 3.0);
+                        let scale = clamp_sub_scale(state.sub_scale + value);
                         rt.spawn_blocking(move || p2.set_sub_scale(scale));
                     }
                     _ => {}
@@ -3025,6 +3235,8 @@ impl AppController {
                     .ok()
                     .and_then(|g| g.as_ref().and_then(|s| s.next_episode.clone()));
                 if let Some(ep) = next_ep {
+                    let state = ctrl.player.get_state();
+                    ctrl.finish_active_session(&state, false);
                     ctrl.play_episode_auto(ep);
                 }
             });
@@ -3042,6 +3254,7 @@ impl AppController {
                     return;
                 };
                 let state = ctrl.player.get_state();
+                ctrl.finish_active_session(&state, true);
                 if state.time_pos > 2.0 {
                     req.start_time = Some(state.time_pos);
                 }
@@ -3058,6 +3271,7 @@ impl AppController {
                 });
                 if let Some(ui) = weak.upgrade() {
                     ui.set_player_open(false);
+                    apply_fullscreen(&ui, false);
                 }
             });
         }

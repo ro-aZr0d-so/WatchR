@@ -1484,7 +1484,14 @@ impl LocalStandaloneStore {
         self.state.progress.clone()
     }
 
-    fn normalize_progress_item(mut item: Value, now: &str) -> Result<(String, Value), String> {
+    fn normalize_progress_item<F>(
+        mut item: Value,
+        now: &str,
+        was_watched: F,
+    ) -> Result<(String, Value), String>
+    where
+        F: FnOnce(&str) -> bool,
+    {
         let media_id = item
             .get("mediaId")
             .and_then(|v| v.as_str())
@@ -1503,6 +1510,7 @@ impl LocalStandaloneStore {
             (Some(s), Some(e)) => format!("{media_type}:{media_id}:{s}:{e}"),
             _ => format!("{media_type}:{media_id}"),
         };
+        let previously_watched = was_watched(&key);
         if let Some(obj) = item.as_object_mut() {
             obj.remove("lastStreamUrl");
             obj.insert("key".into(), Value::String(key.clone()));
@@ -1511,14 +1519,24 @@ impl LocalStandaloneStore {
             obj.insert("updatedAt".into(), Value::String(now.to_string()));
             let time = obj.get("currentTime").and_then(Value::as_f64).unwrap_or(0.0);
             let duration = obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-            obj.insert("watched".into(), Value::Bool(duration > 0.0 && time / duration >= WATCHED_RATIO));
+            let explicit_watched = obj.get("watched").and_then(Value::as_bool).unwrap_or(false);
+            let reached_threshold = duration > 0.0 && time / duration >= WATCHED_RATIO;
+            obj.insert(
+                "watched".into(),
+                Value::Bool(previously_watched || explicit_watched || reached_threshold),
+            );
         }
         Ok((key, item))
     }
 
     pub fn upsert_progress(&mut self, raw_item: Value) -> Result<Value, String> {
         let now = Utc::now().to_rfc3339();
-        let (key, item) = Self::normalize_progress_item(raw_item, &now)?;
+        let (key, item) = Self::normalize_progress_item(raw_item, &now, |k| {
+            self.state.progress.iter().any(|existing| {
+                progress_item_key(existing).as_deref() == Some(k)
+                    && existing.get("watched").and_then(Value::as_bool) == Some(true)
+            })
+        })?;
         self.state.progress.retain(|existing| {
             let ex_key = existing
                 .get("key")
@@ -1543,9 +1561,20 @@ impl LocalStandaloneStore {
 
     pub fn upsert_progress_batch(&mut self, items: Vec<Value>) -> Result<Vec<Value>, String> {
         let now = Utc::now().to_rfc3339();
+        let mut watched_keys: std::collections::HashSet<String> = self
+            .state
+            .progress
+            .iter()
+            .filter(|existing| existing.get("watched").and_then(Value::as_bool) == Some(true))
+            .filter_map(progress_item_key)
+            .collect();
         let mut normalized = Vec::with_capacity(items.len());
         for raw in items {
-            normalized.push(Self::normalize_progress_item(raw, &now)?);
+            let (key, item) = Self::normalize_progress_item(raw, &now, |k| watched_keys.contains(k))?;
+            if item.get("watched").and_then(Value::as_bool) == Some(true) {
+                watched_keys.insert(key.clone());
+            }
+            normalized.push((key, item));
         }
         for (key, item) in &normalized {
             self.state.progress.retain(|existing| {
@@ -1839,16 +1868,59 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("watchr-watched-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
         let _ = fs::create_dir_all(&tmp);
         let mut store = LocalStandaloneStore::open(&tmp);
-        let watched = |store: &mut LocalStandaloneStore, time: f64, duration: f64| {
+        let watched = |store: &mut LocalStandaloneStore, id: &str, time: f64, duration: f64| {
             store
-                .upsert_progress(json!({ "mediaId": "tt1", "type": "movie", "currentTime": time, "duration": duration }))
+                .upsert_progress(json!({ "mediaId": id, "type": "movie", "currentTime": time, "duration": duration }))
                 .unwrap()
                 .get("watched")
                 .and_then(Value::as_bool)
         };
-        assert_eq!(watched(&mut store, 6479.0, 7200.0), Some(false));
-        assert_eq!(watched(&mut store, 6480.0, 7200.0), Some(true));
-        assert_eq!(watched(&mut store, 10.0, 0.0), Some(false));
+        assert_eq!(watched(&mut store, "tt1", 6479.0, 7200.0), Some(false));
+        assert_eq!(watched(&mut store, "tt1", 6480.0, 7200.0), Some(true));
+        assert_eq!(watched(&mut store, "tt2", 10.0, 0.0), Some(false));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preserves_watched_true_on_rewatch() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-rewatch-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+
+        let finished = store
+            .upsert_progress(json!({
+                "mediaId": "tt999",
+                "type": "movie",
+                "currentTime": 7000.0,
+                "duration": 7200.0
+            }))
+            .unwrap();
+        assert_eq!(finished.get("watched").and_then(Value::as_bool), Some(true));
+
+        let rewatched = store
+            .upsert_progress(json!({
+                "mediaId": "tt999",
+                "type": "movie",
+                "currentTime": 300.0,
+                "duration": 7200.0
+            }))
+            .unwrap();
+        assert_eq!(rewatched.get("watched").and_then(Value::as_bool), Some(true));
+        assert_eq!(rewatched.get("currentTime").and_then(Value::as_f64), Some(300.0));
+
+        let batch = store
+            .upsert_progress_batch(vec![json!({
+                "mediaId": "tt999",
+                "type": "movie",
+                "currentTime": 450.0,
+                "duration": 7200.0
+            })])
+            .unwrap();
+        assert_eq!(batch[0].get("watched").and_then(Value::as_bool), Some(true));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 

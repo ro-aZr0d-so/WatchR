@@ -48,6 +48,9 @@ fn main() {
         tracing::error!("Erreur boucle UI Slint : {err}");
     }
 
+    // Drop the Slint window before shutting down libmpv so FemtoVG runs RenderingTeardown
+    // with an active GL context and frees mpv_render_context safely.
+    drop(ui);
     player.shutdown();
     controller.flush_store();
 }

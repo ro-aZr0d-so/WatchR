@@ -28,6 +28,24 @@ pub type RedrawCallback = Arc<dyn Fn() + Send + Sync>;
 const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+pub const SUB_SCALE_MIN: f64 = 0.5;
+pub const SUB_SCALE_MAX: f64 = 2.5;
+
+pub fn clamp_sub_scale(scale: f64) -> f64 {
+    if scale.is_finite() {
+        scale.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+pub fn is_subtitles_disabled(slang: Option<&str>) -> bool {
+    matches!(
+        slang.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("" | "no" | "off")
+    )
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvBinaryInfo {
@@ -73,6 +91,7 @@ pub struct MpvOpenRequest {
     pub external_window: Option<bool>,
     pub alang: Option<String>,
     pub slang: Option<String>,
+    pub sub_scale: Option<f64>,
     pub hwdec: Option<String>,
     pub tone_mapping: Option<bool>,
 }
@@ -322,6 +341,9 @@ impl EmbeddedMpvPlayer {
         lib.observe_property(raw, 11, "cache-buffering-state", MPV_FORMAT_INT64);
         lib.observe_property(raw, 12, "core-idle", MPV_FORMAT_FLAG);
         lib.observe_property(raw, 13, "video-params/w", MPV_FORMAT_INT64);
+        lib.observe_property(raw, 14, "speed", MPV_FORMAT_DOUBLE);
+        lib.observe_property(raw, 15, "sub-delay", MPV_FORMAT_DOUBLE);
+        lib.observe_property(raw, 16, "sub-scale", MPV_FORMAT_DOUBLE);
 
         *h_guard = Some(HandlePtr(raw));
         drop(h_guard);
@@ -386,6 +408,11 @@ impl EmbeddedMpvPlayer {
         }
     }
 
+    /// Frees the libmpv OpenGL render context.
+    ///
+    /// # Safety
+    /// MUST only be called while the OpenGL context that created `render_ctx` is current
+    /// (i.e. inside Slint's `RenderingTeardown` or when replacing a context during `RenderingSetup`).
     pub unsafe fn destroy_opengl_context(&self) {
         let Some(lib) = self.lib.as_ref() else {
             return;
@@ -756,6 +783,43 @@ impl EmbeddedMpvPlayer {
                                             }
                                         }
                                     }
+                                    "speed"
+                                        if prop.format == MPV_FORMAT_DOUBLE
+                                            && !prop.data.is_null() =>
+                                    {
+                                        let val = unsafe { *(prop.data as *const f64) };
+                                        if val.is_finite() && val > 0.0 {
+                                            if let Ok(mut s) = player.state.lock() {
+                                                s.speed = (val * 100.0).round() / 100.0;
+                                            }
+                                            should_emit = true;
+                                        }
+                                    }
+                                    "sub-delay"
+                                        if prop.format == MPV_FORMAT_DOUBLE
+                                            && !prop.data.is_null() =>
+                                    {
+                                        let val = unsafe { *(prop.data as *const f64) };
+                                        if val.is_finite() {
+                                            if let Ok(mut s) = player.state.lock() {
+                                                s.sub_delay = (val * 100.0).round() / 100.0;
+                                            }
+                                            should_emit = true;
+                                        }
+                                    }
+                                    "sub-scale"
+                                        if prop.format == MPV_FORMAT_DOUBLE
+                                            && !prop.data.is_null() =>
+                                    {
+                                        let val = unsafe { *(prop.data as *const f64) };
+                                        if val.is_finite() {
+                                            if let Ok(mut s) = player.state.lock() {
+                                                s.sub_scale =
+                                                    (clamp_sub_scale(val) * 100.0).round() / 100.0;
+                                            }
+                                            should_emit = true;
+                                        }
+                                    }
                                     _ => {}
                                 }
                         }
@@ -895,10 +959,19 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_property_string(handle, "user-agent", BROWSER_USER_AGENT);
         let _ = lib.set_property_string(handle, "referrer", "");
         let alang = req.alang.as_deref().unwrap_or("fre,fra,fr,eng,en");
-        let slang = req.slang.as_deref().unwrap_or("fre,fra,fr,eng,en");
+        let subs_disabled = is_subtitles_disabled(req.slang.as_deref());
+        let slang = if subs_disabled {
+            ""
+        } else {
+            req.slang.as_deref().unwrap_or("fre,fra,fr,eng,en")
+        };
         let hwdec = req.hwdec.as_deref().unwrap_or("auto-safe");
+        let sub_scale = clamp_sub_scale(req.sub_scale.unwrap_or(1.0));
+        let sub_scale_str = format!("{sub_scale:.2}");
         let _ = lib.set_property_string(handle, "alang", alang);
         let _ = lib.set_property_string(handle, "slang", slang);
+        let _ = lib.set_property_string(handle, "sid", if subs_disabled { "no" } else { "auto" });
+        let _ = lib.set_property_string(handle, "sub-scale", &sub_scale_str);
         let _ = lib.set_property_string(handle, "hwdec", hwdec);
         let _ = lib.set_property_string(
             handle,
@@ -991,6 +1064,7 @@ impl EmbeddedMpvPlayer {
                 buffering: true,
                 volume: s.volume,
                 muted: s.muted,
+                sub_scale,
                 ..Default::default()
             };
         }
@@ -1148,10 +1222,14 @@ impl EmbeddedMpvPlayer {
             1.0
         };
         let val = format!("{clamped:.2}");
-        if let Ok(mut s) = self.state.lock() {
-            s.speed = clamped;
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "speed", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.speed = clamped;
+            }
+            self.emit_state_now();
         }
-        self.with_handle(|lib, h| lib.set_property_string(h, "speed", &val))
+        res
     }
 
     #[allow(dead_code)]
@@ -1162,10 +1240,14 @@ impl EmbeddedMpvPlayer {
             0.0
         };
         let val = format!("{clamped:.2}");
-        if let Ok(mut s) = self.state.lock() {
-            s.sub_delay = clamped;
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "sub-delay", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.sub_delay = clamped;
+            }
+            self.emit_state_now();
         }
-        self.with_handle(|lib, h| lib.set_property_string(h, "sub-delay", &val))
+        res
     }
 
     #[allow(dead_code)]
@@ -1176,34 +1258,42 @@ impl EmbeddedMpvPlayer {
             0.0
         };
         let val = format!("{clamped:.2}");
-        if let Ok(mut s) = self.state.lock() {
-            s.audio_delay = clamped;
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "audio-delay", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.audio_delay = clamped;
+            }
+            self.emit_state_now();
         }
-        self.with_handle(|lib, h| lib.set_property_string(h, "audio-delay", &val))
+        res
     }
 
     #[allow(dead_code)]
     pub fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
-        let clamped = if scale.is_finite() {
-            scale.clamp(0.5, 2.0)
-        } else {
-            1.0
-        };
+        let clamped = clamp_sub_scale(scale);
         let val = format!("{clamped:.2}");
-        if let Ok(mut s) = self.state.lock() {
-            s.sub_scale = clamped;
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "sub-scale", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.sub_scale = clamped;
+            }
+            self.emit_state_now();
         }
-        self.with_handle(|lib, h| lib.set_property_string(h, "sub-scale", &val))
+        res
     }
 
     #[allow(dead_code)]
     pub fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
         let clamped = pos.clamp(0, 100);
         let val = clamped.to_string();
-        if let Ok(mut s) = self.state.lock() {
-            s.sub_pos = clamped;
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "sub-pos", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.sub_pos = clamped;
+            }
+            self.emit_state_now();
         }
-        self.with_handle(|lib, h| lib.set_property_string(h, "sub-pos", &val))
+        res
     }
 
     #[allow(dead_code)]
@@ -1378,9 +1468,22 @@ impl EmbeddedMpvPlayer {
             }
         }
 
-        // 3. Free any remaining render context (on Linux this was already freed inside gl_area.make_current())
-        unsafe {
-            self.destroy_opengl_context();
+        // 3. Verify the GL render context was already freed inside RenderingTeardown.
+        // Calling mpv_render_context_free outside an active GL context is UB; calling
+        // mpv_terminate_destroy while a render context is still alive would deadlock.
+        if let Some(lib) = self.lib.as_ref() {
+            if let Ok(guard) = self.render_ctx.lock() {
+                if let Some(ptr) = guard.as_ref() {
+                    unsafe {
+                        lib.set_render_update_callback(ptr.0, None, std::ptr::null_mut());
+                    }
+                    tracing::warn!(
+                        target: "watchr::player",
+                        "Contexte OpenGL libmpv encore actif hors RenderingTeardown ; libération différée pour éviter un UB"
+                    );
+                    return;
+                }
+            }
         }
 
         // 4. Finally destroy the mpv core handle
@@ -1624,6 +1727,13 @@ fn spawn_external_player(url: &str, req: &MpvOpenRequest, api_base: &str) -> Mpv
         }
     }
 
+    if is_subtitles_disabled(req.slang.as_deref()) {
+        cmd.arg("--sid=no");
+    }
+    if let Some(scale) = req.sub_scale {
+        cmd.arg(format!("--sub-scale={:.2}", clamp_sub_scale(scale)));
+    }
+
     cmd.arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1648,5 +1758,29 @@ fn spawn_external_player(url: &str, req: &MpvOpenRequest, api_base: &str) -> Mpv
             install_hint: Some(libmpv_install_hint()),
             state: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_sub_scale_handles_bounds_and_non_finite() {
+        assert_eq!(clamp_sub_scale(0.1), SUB_SCALE_MIN);
+        assert_eq!(clamp_sub_scale(1.35), 1.35);
+        assert_eq!(clamp_sub_scale(4.0), SUB_SCALE_MAX);
+        assert_eq!(clamp_sub_scale(f64::NAN), 1.0);
+        assert_eq!(clamp_sub_scale(f64::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn is_subtitles_disabled_recognizes_off_no_and_empty() {
+        assert!(is_subtitles_disabled(Some("off")));
+        assert!(is_subtitles_disabled(Some(" OFF ")));
+        assert!(is_subtitles_disabled(Some("no")));
+        assert!(is_subtitles_disabled(Some("")));
+        assert!(!is_subtitles_disabled(Some("fre,fra,fr,eng,en")));
+        assert!(!is_subtitles_disabled(None));
     }
 }

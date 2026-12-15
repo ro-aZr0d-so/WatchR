@@ -1,6 +1,8 @@
 use crate::player::engine::EmbeddedMpvPlayer;
 use crate::MainWindow;
 use glow::HasContext;
+use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use slint::winit_030::WinitWindowAccessor;
 use slint::{
     BorrowedOpenGLTextureBuilder, BorrowedOpenGLTextureOrigin, ComponentHandle, GraphicsAPI,
     RenderingState,
@@ -233,6 +235,24 @@ impl Drop for ResetGuard {
     }
 }
 
+fn extract_native_display_handles(window: &slint::Window) -> (*mut c_void, *mut c_void) {
+    window
+        .with_winit_window(|w| {
+            let Ok(handle) = w.display_handle() else {
+                return (ptr::null_mut(), ptr::null_mut());
+            };
+            match handle.as_raw() {
+                RawDisplayHandle::Wayland(wl) => (wl.display.as_ptr(), ptr::null_mut()),
+                RawDisplayHandle::Xlib(xlib) => (
+                    ptr::null_mut(),
+                    xlib.display.map_or(ptr::null_mut(), |d| d.as_ptr()),
+                ),
+                _ => (ptr::null_mut(), ptr::null_mut()),
+            }
+        })
+        .unwrap_or((ptr::null_mut(), ptr::null_mut()))
+}
+
 pub fn attach_mpv_renderer(
     window: &slint::Window,
     ui_weak: slint::Weak<MainWindow>,
@@ -277,11 +297,22 @@ pub fn attach_mpv_renderer(
                     GET_PROC_PTR.with(|cell| cell.set(stack_addr));
                     let _guard = ResetGuard;
 
+                    let (wl_display, x11_display) = ui_weak
+                        .upgrade()
+                        .map(|ui| extract_native_display_handles(ui.window()))
+                        .unwrap_or((ptr::null_mut(), ptr::null_mut()));
+                    tracing::debug!(
+                        target: "watchr::gl",
+                        has_wl_display = !wl_display.is_null(),
+                        has_x11_display = !x11_display.is_null(),
+                        "Initialisation du contexte OpenGL libmpv"
+                    );
+
                     match player.init_opengl_context(
                         mpv_get_proc_address,
                         mpv_render_update_cb,
-                        ptr::null_mut(),
-                        ptr::null_mut(),
+                        wl_display,
+                        x11_display,
                     ) {
                         Ok(()) => match GlFboTarget::new(gl) {
                             Ok(t) => target = Some(t),
@@ -347,6 +378,13 @@ pub fn attach_mpv_renderer(
                 }
                 RenderingState::AfterRendering => {}
                 RenderingState::RenderingTeardown => unsafe {
+                    RENDER_DIRTY.store(false, Ordering::Release);
+                    REDRAW_PENDING.store(false, Ordering::Release);
+                    if let Some(lock) = RENDER_NOTIFY_CB.get() {
+                        if let Ok(mut guard) = lock.lock() {
+                            *guard = None;
+                        }
+                    }
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_video_frame(slint::Image::default());
                     }

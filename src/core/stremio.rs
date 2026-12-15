@@ -1,6 +1,5 @@
 use crate::core::models::{
-    CatalogMeta, MetaDetail, ResolvedStream, StreamFetchReport, StremioStream, SubtitleItem,
-    UserSettings,
+    CatalogMeta, MetaDetail, StreamFetchReport, StremioStream, SubtitleItem, UserSettings,
 };
 use crate::core::store::{
     build_stremio_resource_url, normalize_and_validate_manifest, normalize_stremio_manifest_url,
@@ -348,19 +347,6 @@ impl StremioClient {
 
         best.map(|(_, meta)| meta)
             .ok_or_else(|| "Métadonnées introuvables auprès des addons actifs.".into())
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub async fn fetch_streams(
-        &self,
-        addons: &[LocalInstalledAddon],
-        media_type: &str,
-        video_id: &str,
-        settings: &UserSettings,
-    ) -> Vec<ResolvedStream> {
-        self.fetch_streams_detailed(addons, media_type, video_id, settings, false)
-            .await
-            .streams
     }
 
     /// Queries every enabled stream addon in parallel (with `STREAM_TTL` cache unless `bypass_cache`),
