@@ -6,4 +6,4 @@ Exec=watchr-rust %U
 Icon=watchr
 Categories=AudioVideo;Video;Player;
 Terminal=false
-StartupWMClass=watchr-rust
+StartupWMClass=watchr
