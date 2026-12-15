@@ -71,6 +71,18 @@ export struct AddonItemData {
     masked-label: string,
 }
 
+export struct CalendarEpisodeData {
+    media-id: string,
+    episode-id: string,
+    series-name: string,
+    season: int,
+    episode: int,
+    code: string,
+    title: string,
+    released: string,
+    is-upcoming: bool,
+}
+
 export struct PlayerStateData {
     status: string,
     title: string,

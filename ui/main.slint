@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import {
     AddonItemData,
+    CalendarEpisodeData,
     CatalogRailData,
     EpisodeItemData,
     MediaCardData,
@@ -15,6 +16,7 @@ import { PillTabs, PillSelect, Toggle, IconButton, Skeleton, PageTitle } from "c
 import { DiscoverView } from "views/discover_view.slint";
 import { ExploreView } from "views/explore_view.slint";
 import { LibraryView } from "views/library_view.slint";
+import { CalendarView } from "views/calendar_view.slint";
 import { DetailView } from "views/detail_view.slint";
 import { PlayerView } from "views/player_view.slint";
 import { AddonsView } from "views/addons_view.slint";
@@ -90,6 +92,15 @@ export component MainWindow inherits Window {
     in-out property <string> detail-quality-filter: "all";
     in-out property <string> detail-lang-filter: "all";
     in-out property <string> detail-sort-mode: "default";
+
+    // Calendar
+    in-out property <[CalendarEpisodeData]> calendar-items;
+    in-out property <[CalendarEpisodeData]> calendar-visible-items;
+    in-out property <bool> calendar-loading: false;
+    in-out property <string> calendar-filter: "upcoming";
+    callback calendar-filter-changed();
+    callback refresh-calendar();
+    callback open-calendar-episode(CalendarEpisodeData);
 
     // Addons & Settings
     in-out property <[AddonItemData]> addons;
@@ -233,6 +244,18 @@ export component MainWindow inherits Window {
                 open-detail(m) => { root.open-detail(m); }
                 resume-play(m) => { root.resume-play(m); }
                 clear-history => { root.clear-history(); }
+            }
+
+            if root.current-page == "calendar": CalendarView {
+                width: parent.width;
+                height: parent.height;
+                filter-mode <=> root.calendar-filter;
+                items: root.calendar-visible-items;
+                loading: root.calendar-loading;
+                filter-changed => { root.calendar-filter-changed(); }
+                refresh-calendar => { root.refresh-calendar(); }
+                open-episode(ep) => { root.open-calendar-episode(ep); }
+                go-discover => { root.navigate("explore"); }
             }
 
             if root.current-page == "detail": DetailView {

@@ -1,0 +1,181 @@
+import { Theme } from "../theme.slint";
+import { CalendarEpisodeData } from "../types.slint";
+import { WatchrButton } from "../components/watchr_input.slint";
+import { IconButton, PageTitle, PillTabs, Skeleton } from "../components/kit.slint";
+
+export component CalendarView inherits Rectangle {
+    in-out property <string> filter-mode: "upcoming";
+    in property <[CalendarEpisodeData]> items;
+    in property <bool> loading: false;
+
+    callback filter-changed();
+    callback refresh-calendar();
+    callback open-episode(CalendarEpisodeData);
+    callback go-discover();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: Theme.page-padding;
+        padding-right: Theme.page-padding;
+        padding-top: 28px;
+        padding-bottom: 28px;
+        spacing: 20px;
+
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 4px;
+                PageTitle {
+                    title: "Calendrier";
+                    icon: @image-url("../../assets/icons/calendar.svg");
+                }
+                Text {
+                    text: "Sorties récentes et à venir des séries de ta bibliothèque.";
+                    color: Theme.text-secondary;
+                    font-size: 15px;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                size: 40px;
+                icon: @image-url("../../assets/icons/refresh-cw.svg");
+                label: "Actualiser le calendrier";
+                clicked => { root.refresh-calendar(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            PillTabs {
+                labels: ["À venir", "Récents (30 j)", "Tout"];
+                current: root.filter-mode == "recent" ? 1 : (root.filter-mode == "all" ? 2 : 0);
+                changed(i) => {
+                    root.filter-mode = i == 1 ? "recent" : (i == 2 ? "all" : "upcoming");
+                    root.filter-changed();
+                }
+            }
+        }
+
+        if root.loading && root.items.length == 0: VerticalLayout {
+            spacing: 10px;
+            for i in 5: Skeleton { height: 74px; }
+        }
+
+        if !root.loading && root.items.length == 0: Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 16px;
+                Text {
+                    text: root.filter-mode == "upcoming"
+                        ? "Aucun épisode à venir pour les séries suivies."
+                        : "Aucune sortie récente (30 jours) dans ta bibliothèque.";
+                    color: Theme.text-muted;
+                    font-size: 16px;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    WatchrButton {
+                        label: "Découvrir des séries";
+                        active: true;
+                        clicked => { root.go-discover(); }
+                    }
+                }
+            }
+        }
+
+        if root.items.length > 0: Flickable {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: parent.width;
+                spacing: 8px;
+                alignment: start;
+
+                for item in root.items: Rectangle {
+                    height: 76px;
+                    border-radius: Theme.radius-md;
+                    background: row-t.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: item.is-upcoming ? #f2542666 : Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 16px;
+
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 108px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: item.is-upcoming ? Theme.accent-soft : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: item.is-upcoming ? Theme.accent : Theme.border-subtle;
+                            Text {
+                                text: item.released;
+                                color: item.is-upcoming ? Theme.accent-hover : Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Text {
+                                    text: item.series-name;
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    height: 22px;
+                                    width: code-txt.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: Theme.bg-elevated;
+                                    code-txt := Text {
+                                        text: item.code;
+                                        color: Theme.accent-hover;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: item.title;
+                                color: Theme.text-secondary;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+                        }
+
+                        Text {
+                            text: item.is-upcoming ? "À venir" : "Disponible";
+                            color: item.is-upcoming ? Theme.accent-hover : Theme.success;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    row-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-episode(item); }
+                    }
+                }
+            }
+        }
+    }
+}
