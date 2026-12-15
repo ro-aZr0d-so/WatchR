@@ -9,6 +9,8 @@ use url::Url;
 
 pub const DEFAULT_CINEMETA_URL: &str = "https://v3-cinemeta.strem.io/manifest.json";
 pub const DEFAULT_CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+/// Playback ratio from which an item counts as watched.
+pub const WATCHED_RATIO: f64 = 0.9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1047,6 +1049,9 @@ impl LocalStandaloneStore {
             obj.insert("mediaId".into(), Value::String(media_id));
             obj.insert("type".into(), Value::String(media_type));
             obj.insert("updatedAt".into(), Value::String(now));
+            let time = obj.get("currentTime").and_then(Value::as_f64).unwrap_or(0.0);
+            let duration = obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+            obj.insert("watched".into(), Value::Bool(duration > 0.0 && time / duration >= WATCHED_RATIO));
         }
         self.state.progress.retain(|existing| {
             let ex_key = existing
@@ -1302,6 +1307,24 @@ mod tests {
         assert_eq!(reopened.list_progress()[0].get("key").and_then(|v| v.as_str()), Some("movie:tt0133093"));
         assert_eq!(reopened.list_public_addons()[0].id, "com.linvo.cinemeta");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn marks_progress_watched_from_ninety_percent() {
+        let tmp = std::env::temp_dir().join(format!("watchr-watched-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+        let watched = |store: &mut LocalStandaloneStore, time: f64, duration: f64| {
+            store
+                .upsert_progress(json!({ "mediaId": "tt1", "type": "movie", "currentTime": time, "duration": duration }))
+                .unwrap()
+                .get("watched")
+                .and_then(Value::as_bool)
+        };
+        assert_eq!(watched(&mut store, 6479.0, 7200.0), Some(false));
+        assert_eq!(watched(&mut store, 6480.0, 7200.0), Some(true));
+        assert_eq!(watched(&mut store, 10.0, 0.0), Some(false));
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -216,7 +216,7 @@ export component DetailView inherits Rectangle {
                                 padding: 12px;
                                 spacing: 4px;
                                 Text {
-                                    text: ep.code + " · " + ep.title;
+                                    text: (ep.watched ? "✓ " : "") + ep.code + " · " + ep.title;
                                     color: Theme.text-primary;
                                     font-size: 12px;
                                     font-weight: 700;
