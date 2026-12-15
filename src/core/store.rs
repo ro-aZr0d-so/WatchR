@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use rusqlite::{params, Connection, OptionalExtension};
 use url::Url;
 
 pub const DEFAULT_CINEMETA_URL: &str = "https://v3-cinemeta.strem.io/manifest.json";
@@ -561,8 +562,7 @@ fn cinemeta_needs_upgrade(manifest: &Value) -> bool {
 }
 
 pub struct LocalStandaloneStore {
-    file_path: PathBuf,
-    settings_path: Option<PathBuf>,
+    db: Connection,
     state: LocalStateFile,
 }
 
@@ -592,42 +592,159 @@ pub fn resolve_watchr_dirs(fallback_dir: &Path) -> (PathBuf, PathBuf) {
     (config_dir, data_dir)
 }
 
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS addons   (pos INTEGER PRIMARY KEY, id TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS library  (pos INTEGER PRIMARY KEY, id TEXT, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS progress (pos INTEGER PRIMARY KEY, key TEXT, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+";
+
+fn open_db(db_path: &Path) -> Connection {
+    let init = |conn: Connection| -> rusqlite::Result<Connection> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(conn)
+    };
+    if let Some(parent) = db_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match Connection::open(db_path).and_then(init) {
+        Ok(conn) => conn,
+        Err(err) => {
+            // Never overwrite an unreadable DB: run in memory and leave the file untouched.
+            eprintln!("[watchr] base SQLite illisible ({}): {err} — données non sauvegardées pour cette session", db_path.display());
+            Connection::open_in_memory()
+                .and_then(init)
+                .expect("SQLite en mémoire indisponible")
+        }
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(raw)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+}
+
+fn to_json<T: Serialize>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn read_state(conn: &Connection) -> rusqlite::Result<Option<LocalStateFile>> {
+    let Some(settings) = conn
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| r.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let read_list = |table: &str| -> rusqlite::Result<Vec<String>> {
+        let mut stmt = conn.prepare(&format!("SELECT data FROM {table} ORDER BY pos"))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    };
+    Ok(Some(LocalStateFile {
+        addons: read_list("addons")?.iter().map(|s| parse_json(s)).collect::<Result<_, _>>()?,
+        library: read_list("library")?.iter().map(|s| parse_json(s)).collect::<Result<_, _>>()?,
+        progress: read_list("progress")?.iter().map(|s| parse_json(s)).collect::<Result<_, _>>()?,
+        settings: parse_json(&settings)?,
+    }))
+}
+
+// shortcut: rewrites every row in one transaction (a few ms for hundreds of items); switch to per-row upserts if libraries reach many thousands.
+fn write_state(conn: &Connection, state: &LocalStateFile) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("DELETE FROM addons; DELETE FROM library; DELETE FROM progress;")?;
+    for (pos, addon) in state.addons.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO addons (pos, id, data) VALUES (?1, ?2, ?3)",
+            params![pos as i64, addon.id, to_json(addon)?],
+        )?;
+    }
+    for (table, column, items, field) in [
+        ("library", "id", &state.library, "id"),
+        ("progress", "key", &state.progress, "key"),
+    ] {
+        let sql = format!("INSERT INTO {table} (pos, {column}, data) VALUES (?1, ?2, ?3)");
+        for (pos, item) in items.iter().enumerate() {
+            tx.execute(&sql, params![pos as i64, item.get(field).and_then(Value::as_str), to_json(item)?])?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO settings (id, data) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![to_json(&state.settings)?],
+    )?;
+    tx.commit()
+}
+
+fn read_legacy_json(path: &Path) -> Option<LocalStateFile> {
+    let raw = fs::read_to_string(path).ok()?;
+    match serde_json::from_str::<LocalStateFile>(&raw) {
+        Ok(state) => Some(state),
+        Err(err) => {
+            eprintln!("[watchr] ancien fichier JSON ignoré ({}): {err}", path.display());
+            None
+        }
+    }
+}
+
 impl LocalStandaloneStore {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn open(app_data_dir: &Path) -> Self {
-        let file_path = app_data_dir.join("watchr-standalone-state.json");
-        let state = Self::load(&file_path, None);
-        Self {
-            file_path,
-            settings_path: None,
-            state,
-        }
+        Self::open_at(
+            &app_data_dir.join("watchr.db"),
+            &[app_data_dir.join("watchr-standalone-state.json")],
+            None,
+        )
     }
 
     pub fn open_xdg(legacy_app_data_dir: &Path) -> Self {
         let (config_dir, data_dir) = resolve_watchr_dirs(legacy_app_data_dir);
-        let file_path = data_dir.join("state.json");
-        let settings_path = config_dir.join("settings.json");
-
-        // Seamless migration from legacy single-file Tauri path if needed
-        if !file_path.exists() {
-            let legacy_candidates = [
+        Self::open_at(
+            &data_dir.join("watchr.db"),
+            &[
+                data_dir.join("state.json"),
                 data_dir.join("watchr-standalone-state.json"),
                 legacy_app_data_dir.join("watchr-standalone-state.json"),
-            ];
-            for candidate in legacy_candidates {
-                if candidate.exists() && fs::copy(&candidate, &file_path).is_ok() {
-                    break;
+            ],
+            Some(&config_dir.join("settings.json")),
+        )
+    }
+
+    /// Opens the SQLite store; on first run imports the legacy JSON state (then renames it `*.migrated`).
+    fn open_at(db_path: &Path, legacy_state: &[PathBuf], legacy_settings: Option<&Path>) -> Self {
+        let db = open_db(db_path);
+        let mut imported: Vec<&Path> = Vec::new();
+        let mut state = match read_state(&db) {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                let mut state = legacy_state
+                    .iter()
+                    .find_map(|p| read_legacy_json(p).inspect(|_| imported.push(p)))
+                    .unwrap_or_else(Self::fallback_state);
+                if let Some(sp) = legacy_settings {
+                    if let Some(settings) = fs::read_to_string(sp).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) {
+                        state.settings = settings;
+                        imported.push(sp);
+                    }
                 }
+                state
+            }
+            Err(err) => {
+                let backup = db_path.with_extension(format!("db.corrupt-{}", Utc::now().timestamp()));
+                let _ = db.execute("VACUUM INTO ?1", params![backup.to_string_lossy()]);
+                eprintln!("[watchr] base SQLite invalide ({err}), copie dans {} et réinitialisation", backup.display());
+                Self::fallback_state()
+            }
+        };
+        Self::migrate_state(&mut state);
+        let store = Self { db, state };
+        if store.save().is_ok() {
+            for path in imported {
+                let mut done = path.as_os_str().to_owned();
+                done.push(".migrated");
+                let _ = fs::rename(path, done);
             }
         }
-
-        let state = Self::load(&file_path, Some(&settings_path));
-        Self {
-            file_path,
-            settings_path: Some(settings_path),
-            state,
-        }
+        store
     }
 
     fn fallback_state() -> LocalStateFile {
@@ -654,112 +771,39 @@ impl LocalStandaloneStore {
         }
     }
 
-    fn load(file_path: &Path, settings_path: Option<&Path>) -> LocalStateFile {
-        let mut state = if !file_path.exists() {
-            let fallback = Self::fallback_state();
-            Self::save_to_disk(file_path, &fallback);
-            fallback
-        } else {
-            match fs::read_to_string(file_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<LocalStateFile>(&raw).ok())
-            {
-                Some(mut parsed) => {
-                    let mut migrated = false;
-                    if parsed.addons.is_empty() {
-                        parsed.addons = Self::fallback_state().addons;
-                        migrated = true;
-                    }
-                    // Upgrade minimal legacy Cinemeta seed & normalize persisted manifests
-                    for addon in &mut parsed.addons {
-                        if addon.id == "com.linvo.cinemeta" && cinemeta_needs_upgrade(&addon.manifest) {
-                            addon.manifest = default_cinemeta_manifest();
-                            migrated = true;
-                        } else if let Ok(clean) = normalize_and_validate_manifest(addon.manifest.clone()) {
-                            addon.manifest = clean;
-                        }
-                    }
-                    // Migrate legacy library items storing `mediaId` instead of `id`
-                    for item in &mut parsed.library {
-                        if let Some(obj) = item.as_object_mut() {
-                            if !obj.contains_key("id") {
-                                if let Some(mid) = obj.get("mediaId").cloned() {
-                                    obj.insert("id".into(), mid);
-                                    migrated = true;
-                                }
-                            }
-                        }
-                    }
-                    // Migrate legacy progress items storing `id` instead of `key`
-                    for item in &mut parsed.progress {
-                        if let Some(obj) = item.as_object_mut() {
-                            if !obj.contains_key("key") {
-                                if let Some(id_val) = obj.get("id").cloned() {
-                                    obj.insert("key".into(), id_val);
-                                    migrated = true;
-                                }
-                            }
-                        }
-                    }
-                    // Merge default settings so new fields like `spotlightCatalogKeys` always exist
-                    let merged_settings = merge_with_default_settings(&parsed.settings);
-                    if merged_settings != parsed.settings {
-                        parsed.settings = merged_settings;
-                        migrated = true;
-                    }
-                    if migrated {
-                        Self::save_to_disk(file_path, &parsed);
-                    }
-                    parsed
-                }
-                None => {
-                    let fallback = Self::fallback_state();
-                    Self::save_to_disk(file_path, &fallback);
-                    fallback
-                }
-            }
-        };
-
-        if let Some(sp) = settings_path {
-            if sp.exists() {
-                if let Ok(raw) = fs::read_to_string(sp) {
-                    if let Ok(parsed_settings) = serde_json::from_str::<Value>(&raw) {
-                        state.settings = merge_with_default_settings(&parsed_settings);
-                    }
-                }
-            } else {
-                Self::save_json_atomic(sp, &state.settings);
+    /// Upgrades older persisted shapes in place (legacy Cinemeta seed, `mediaId`/`id` keys, new default settings).
+    fn migrate_state(state: &mut LocalStateFile) {
+        if state.addons.is_empty() {
+            state.addons = Self::fallback_state().addons;
+        }
+        for addon in &mut state.addons {
+            if addon.id == "com.linvo.cinemeta" && cinemeta_needs_upgrade(&addon.manifest) {
+                addon.manifest = default_cinemeta_manifest();
+            } else if let Ok(clean) = normalize_and_validate_manifest(addon.manifest.clone()) {
+                addon.manifest = clean;
             }
         }
-        state
+        for (items, wanted, legacy) in [
+            (&mut state.library, "id", "mediaId"),
+            (&mut state.progress, "key", "id"),
+        ] {
+            for obj in items.iter_mut().filter_map(Value::as_object_mut) {
+                if !obj.contains_key(wanted) {
+                    if let Some(v) = obj.get(legacy).cloned() {
+                        obj.insert(wanted.into(), v);
+                    }
+                }
+            }
+        }
+        state.settings = merge_with_default_settings(&state.settings);
     }
 
-    fn save_json_atomic<T: Serialize>(file_path: &Path, value: &T) {
-        if let Some(parent) = file_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json_str) = serde_json::to_string_pretty(value) {
-            let tmp = file_path.with_extension("json.tmp");
-            if fs::write(&tmp, format!("{json_str}\n")).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-                }
-                let _ = fs::rename(&tmp, file_path);
-            }
-        }
-    }
-
-    fn save_to_disk(file_path: &Path, state: &LocalStateFile) {
-        Self::save_json_atomic(file_path, state);
+    fn save(&self) -> rusqlite::Result<()> {
+        write_state(&self.db, &self.state).inspect_err(|err| eprintln!("[watchr] échec de sauvegarde SQLite : {err}"))
     }
 
     fn persist(&self) {
-        Self::save_to_disk(&self.file_path, &self.state);
-        if let Some(sp) = &self.settings_path {
-            Self::save_json_atomic(sp, &self.state.settings);
-        }
+        let _ = self.save();
     }
 
     pub fn list_public_addons(&self) -> Vec<LocalInstalledAddon> {
@@ -1230,6 +1274,33 @@ mod tests {
         assert_eq!(store.list_progress().len(), 1);
         assert_eq!(store.clear_all_progress(), 1);
         assert_eq!(store.list_progress().len(), 0);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn imports_legacy_json_once_and_persists_in_sqlite() {
+        let tmp = std::env::temp_dir().join(format!("watchr-sqlite-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let _ = fs::create_dir_all(&tmp);
+        let legacy = tmp.join("watchr-standalone-state.json");
+        fs::write(&legacy, json!({
+            "addons": [],
+            "library": [{ "mediaId": "tt0133093", "type": "movie", "name": "The Matrix" }],
+            "progress": [],
+            "settings": { "uiLanguage": "en" }
+        }).to_string()).unwrap();
+
+        let mut store = LocalStandaloneStore::open(&tmp);
+        assert_eq!(store.list_library()[0].get("id").and_then(|v| v.as_str()), Some("tt0133093"));
+        assert_eq!(store.get_settings().get("uiLanguage").and_then(|v| v.as_str()), Some("en"));
+        assert!(!legacy.exists() && tmp.join("watchr-standalone-state.json.migrated").exists());
+        store.upsert_progress(json!({ "mediaId": "tt0133093", "type": "movie", "currentTime": 60, "duration": 7200 })).unwrap();
+        drop(store);
+
+        let reopened = LocalStandaloneStore::open(&tmp);
+        assert_eq!(reopened.list_library().len(), 1);
+        assert_eq!(reopened.list_progress()[0].get("key").and_then(|v| v.as_str()), Some("movie:tt0133093"));
+        assert_eq!(reopened.list_public_addons()[0].id, "com.linvo.cinemeta");
 
         let _ = fs::remove_dir_all(&tmp);
     }
