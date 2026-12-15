@@ -891,7 +891,7 @@ impl AppController {
                 }
             }
 
-            ctrl.apply_stream_filters("all", "all");
+            ctrl.apply_stream_filters("all", "all", "default");
 
             if auto_play_best {
                 if let Some(best_idx) = streams.iter().position(|s| {
@@ -956,12 +956,12 @@ impl AppController {
                     ctx.subtitles = subs;
                 }
             }
-            ctrl.apply_stream_filters("all", "all");
+            ctrl.apply_stream_filters("all", "all", "default");
         });
     }
 
-    fn apply_stream_filters(&self, quality_filter: &str, lang_filter: &str) {
-        let filtered: Vec<(usize, ResolvedStream)> = {
+    fn apply_stream_filters(&self, quality_filter: &str, lang_filter: &str, sort_mode: &str) {
+        let mut filtered: Vec<(usize, ResolvedStream)> = {
             let Ok(guard) = self.detail.lock() else {
                 return;
             };
@@ -994,6 +994,7 @@ impl AppController {
                 .map(|(idx, s)| (idx, s.clone()))
                 .collect()
         };
+        sort_streams(&mut filtered, sort_mode);
 
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -1597,8 +1598,8 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
-            ui.on_detail_filter_streams(move |q, l| {
-                ctrl.apply_stream_filters(q.as_str(), l.as_str());
+            ui.on_detail_filter_streams(move |q, l, s| {
+                ctrl.apply_stream_filters(q.as_str(), l.as_str(), s.as_str());
             });
         }
 
@@ -2047,4 +2048,61 @@ fn apply_library_view(ui: &MainWindow) {
         _ => ModelRc::new(filtered),
     };
     ui.set_library_view_items(view);
+}
+
+/// Stable sort of streams for display; "default" keeps the addon/recommendation order.
+fn sort_streams(streams: &mut [(usize, ResolvedStream)], mode: &str) {
+    let cached = |s: &ResolvedStream| s.parsed.is_debrid_cached == Some(true);
+    match mode {
+        "quality" => streams.sort_by(|(_, a), (_, b)| {
+            (b.parsed.resolution_score, cached(b), b.parsed.size_bytes)
+                .cmp(&(a.parsed.resolution_score, cached(a), a.parsed.size_bytes))
+        }),
+        "size" => streams.sort_by_key(|(_, s)| std::cmp::Reverse(s.parsed.size_bytes)),
+        "seeders" => streams.sort_by_key(|(_, s)| std::cmp::Reverse(s.parsed.seeders)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod stream_sort_tests {
+    use super::*;
+    use crate::core::models::{ParsedStreamMetadata, StreamTransportKind, StremioStream};
+
+    fn stream(res: i32, size: u64, seeders: u32, cached: bool) -> ResolvedStream {
+        ResolvedStream {
+            addon_id: String::new(),
+            addon_name: String::new(),
+            mirrored_from_addons: Vec::new(),
+            kind: StreamTransportKind::Http,
+            stream: StremioStream::default(),
+            parsed: ParsedStreamMetadata {
+                resolution_score: res,
+                size_bytes: size,
+                seeders: Some(seeders),
+                is_debrid_cached: Some(cached),
+                ..Default::default()
+            },
+            recommendation_score: 0,
+            is_recommended: false,
+        }
+    }
+
+    fn order(mode: &str) -> Vec<usize> {
+        let mut list = vec![
+            (0, stream(1080, 5, 10, false)),
+            (1, stream(2160, 20, 1, false)),
+            (2, stream(1080, 2, 50, true)),
+        ];
+        sort_streams(&mut list, mode);
+        list.into_iter().map(|(i, _)| i).collect()
+    }
+
+    #[test]
+    fn sorts_streams_by_mode() {
+        assert_eq!(order("default"), vec![0, 1, 2]);
+        assert_eq!(order("quality"), vec![1, 2, 0]);
+        assert_eq!(order("size"), vec![1, 0, 2]);
+        assert_eq!(order("seeders"), vec![2, 0, 1]);
+    }
 }

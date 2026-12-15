@@ -114,7 +114,7 @@ export component MainWindow inherits Window {
     callback detail-select-episode(EpisodeItemData);
     callback detail-play-best();
     callback detail-play-stream(int);
-    callback detail-filter-streams(string, string);
+    callback detail-filter-streams(string, string, string);
     callback install-addon(string);
     callback toggle-addon(string, bool);
     callback refresh-addon(string);
@@ -248,7 +248,7 @@ export component MainWindow inherits Window {
                 select-episode(ep) => { root.detail-select-episode(ep); }
                 play-best-stream => { root.detail-play-best(); }
                 play-stream(idx) => { root.detail-play-stream(idx); }
-                filter-streams(q, l) => { root.detail-filter-streams(q, l); }
+                filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
             }
 
             if root.current-page == "addons": AddonsView {
