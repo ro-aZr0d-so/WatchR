@@ -1,0 +1,91 @@
+import { Theme } from "../theme.slint";
+import { MediaCardData } from "../types.slint";
+import { MediaCard } from "../components/media_card.slint";
+import { WatchrButton } from "../components/watchr_input.slint";
+
+export component LibraryView inherits Rectangle {
+    in-out property <string> active-tab: "watchlist";
+    in property <[MediaCardData]> watchlist-items;
+    in property <[MediaCardData]> history-items;
+
+    callback open-detail(MediaCardData);
+    callback resume-play(MediaCardData);
+    callback clear-history();
+
+    background: Theme.bg-primary;
+
+    property <[MediaCardData]> current-items: root.active-tab == "watchlist" ? root.watchlist-items : root.history-items;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "Bibliothèque";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.active-tab == "history" && root.history-items.length > 0: WatchrButton {
+                label: "Vider l'historique";
+                danger: true;
+                clicked => { root.clear-history(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            WatchrButton {
+                label: "Ma liste (" + root.watchlist-items.length + ")";
+                active: root.active-tab == "watchlist";
+                clicked => { root.active-tab = "watchlist"; }
+            }
+            WatchrButton {
+                label: "Historique (" + root.history-items.length + ")";
+                active: root.active-tab == "history";
+                clicked => { root.active-tab = "history"; }
+            }
+        }
+
+        if root.current-items.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text {
+                text: root.active-tab == "watchlist" ? "Votre liste de favoris est vide." : "Aucun historique de lecture récent.";
+                color: Theme.text-muted;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.current-items.length > 0: Flickable {
+            vertical-stretch: 1;
+            content-height: grid.height;
+
+            grid := Rectangle {
+                width: parent.width;
+                property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
+                property <int> rows: Math.ceil((root.current-items.length * 1.0) / self.cols);
+                height: self.rows * 310px + 16px;
+
+                for item[idx] in root.current-items: MediaCard {
+                    x: Math.mod(idx, grid.cols) * 180px;
+                    y: Math.floor(idx / grid.cols) * 310px;
+                    item: item;
+                    clicked(m) => {
+                        if root.active-tab == "history" {
+                            root.resume-play(m);
+                        } else {
+                            root.open-detail(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

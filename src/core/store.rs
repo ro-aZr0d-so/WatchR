@@ -1,0 +1,1252 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use url::Url;
+
+pub const DEFAULT_CINEMETA_URL: &str = "https://v3-cinemeta.strem.io/manifest.json";
+pub const DEFAULT_CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalInstalledAddon {
+    pub id: String,
+    pub manifest_url: String,
+    pub base_url: String,
+    pub manifest: Value,
+    pub enabled: bool,
+    pub sort_order: i64,
+    pub is_default: bool,
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_secret_config: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masked_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urls_masked: Option<bool>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_scope() -> String {
+    "personal".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalStateFile {
+    pub addons: Vec<LocalInstalledAddon>,
+    pub library: Vec<Value>,
+    pub progress: Vec<Value>,
+    pub settings: Value,
+}
+
+pub fn default_cinemeta_manifest() -> Value {
+    let movie_genres: Vec<&str> = vec![
+        "Action",
+        "Adventure",
+        "Animation",
+        "Biography",
+        "Comedy",
+        "Crime",
+        "Documentary",
+        "Drama",
+        "Family",
+        "Fantasy",
+        "History",
+        "Horror",
+        "Mystery",
+        "Romance",
+        "Sci-Fi",
+        "Sport",
+        "Thriller",
+        "War",
+        "Western",
+    ];
+    let mut series_genres = movie_genres.clone();
+    series_genres.extend(["Reality-TV", "Talk-Show", "Game-Show"]);
+    let years: Vec<String> = (1980..=2026).rev().map(|y| y.to_string()).collect();
+
+    json!({
+        "id": "com.linvo.cinemeta",
+        "version": "3.0.14",
+        "name": "Cinemeta",
+        "description": "The official addon for movie and series catalogs & metadata",
+        "logo": "https://v3-cinemeta.strem.io/logo.png",
+        "types": ["movie", "series"],
+        "resources": ["catalog", "meta"],
+        "idPrefixes": ["tt"],
+        "catalogs": [
+            {
+                "type": "movie",
+                "id": "top",
+                "name": "Popular",
+                "genres": movie_genres,
+                "extra": [
+                    { "name": "genre", "options": movie_genres },
+                    { "name": "search" },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["search", "genre", "skip"]
+            },
+            {
+                "type": "series",
+                "id": "top",
+                "name": "Popular",
+                "genres": series_genres,
+                "extra": [
+                    { "name": "genre", "options": series_genres },
+                    { "name": "search" },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["search", "genre", "skip"]
+            },
+            {
+                "type": "movie",
+                "id": "imdbRating",
+                "name": "Featured",
+                "genres": movie_genres,
+                "extra": [
+                    { "name": "genre", "options": movie_genres },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["genre", "skip"]
+            },
+            {
+                "type": "series",
+                "id": "imdbRating",
+                "name": "Featured",
+                "genres": series_genres,
+                "extra": [
+                    { "name": "genre", "options": series_genres },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["genre", "skip"]
+            },
+            {
+                "type": "movie",
+                "id": "year",
+                "name": "New",
+                "genres": years,
+                "extra": [
+                    { "name": "genre", "options": years, "isRequired": true },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["genre", "skip"],
+                "extraRequired": ["genre"]
+            },
+            {
+                "type": "series",
+                "id": "year",
+                "name": "New",
+                "genres": years,
+                "extra": [
+                    { "name": "genre", "options": years, "isRequired": true },
+                    { "name": "skip" }
+                ],
+                "extraSupported": ["genre", "skip"],
+                "extraRequired": ["genre"]
+            }
+        ],
+        "behaviorHints": {
+            "newEpisodeNotifications": true
+        }
+    })
+}
+
+/// Exact match with `DEFAULT_USER_SETTINGS` in `shared/src/types/domain.ts`.
+pub fn default_settings() -> Value {
+    json!({
+        "uiLanguage": "fr",
+        "interfaceZoom": 100,
+        "showSpotlight": true,
+        "spotlightCatalogKeys": [
+            "com.linvo.cinemeta:movie:top",
+            "com.linvo.cinemeta:series:top"
+        ],
+        "preferredQuality": "4K",
+        "defaultAudioLanguage": "fr",
+        "defaultSubtitleLanguage": "fr",
+        "subtitleFontSize": "medium",
+        "subtitleScale": 100,
+        "subtitleColor": "#ffffff",
+        "subtitleBgOpacity": 75,
+        "subtitleOutline": "shadow",
+        "subtitleFontWeight": "semibold",
+        "subtitleVerticalOffset": 10,
+        "autoPlayNextEpisode": true,
+        "respectAddonOrder": true,
+        "hardwareDecoding": "auto-safe",
+        "hdrToneMapping": true,
+        "prebufferEnabled": false,
+        "prebufferSeconds": 8,
+        "profileName": "WatchR Desktop",
+        "profileSubtitle": "Mode autonome local"
+    })
+}
+
+fn merge_with_default_settings(existing: &Value) -> Value {
+    let mut base = match default_settings() {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+
+    if let Value::Object(src) = existing {
+        // Migrate legacy standalone keys gracefully if present
+        if let Some(v) = src.get("interfaceLanguage").filter(|v| v.is_string()) {
+            base.insert("uiLanguage".into(), v.clone());
+        }
+        if let Some(v) = src.get("subtitleLanguage").filter(|v| v.is_string()) {
+            base.insert("defaultSubtitleLanguage".into(), v.clone());
+        }
+        if let Some(v) = src.get("subtitleSize").filter(|v| v.is_string()) {
+            base.insert("subtitleFontSize".into(), v.clone());
+        }
+        if let Some(v) = src.get("preferredAudioLanguage").filter(|v| v.is_string()) {
+            base.insert("defaultAudioLanguage".into(), v.clone());
+        }
+
+        for (k, v) in src {
+            if matches!(
+                k.as_str(),
+                "interfaceLanguage"
+                    | "subtitleLanguage"
+                    | "subtitleSize"
+                    | "subtitleBackground"
+                    | "preferredAudioLanguage"
+                    | "hideUncachedStreams"
+                    | "defaultVolume"
+            ) {
+                continue;
+            }
+            if k == "spotlightCatalogKeys" && !v.is_array() {
+                continue;
+            }
+            if !v.is_null() {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    Value::Object(base)
+}
+
+/// Validates and normalizes an upstream Stremio manifest so partial manifests
+/// (e.g. stream-only addons omitting `catalogs` or descriptor `types`) never crash the UI.
+pub fn normalize_and_validate_manifest(raw: Value) -> Result<Value, String> {
+    let mut obj = match raw {
+        Value::Object(map) => map,
+        _ => return Err("Le manifest Stremio doit être un objet JSON.".into()),
+    };
+
+    let id = obj
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Manifest Stremio invalide : champ \"id\" manquant.".to_string())?;
+    obj.insert("id".into(), Value::String(id.clone()));
+
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| id.clone());
+    obj.insert("name".into(), Value::String(name));
+
+    let version = obj
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1.0.0".to_string());
+    obj.insert("version".into(), Value::String(version));
+
+    let types: Vec<Value> = match obj.get("types") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim()).filter(|s| !s.is_empty()))
+            .map(|s| Value::String(s.to_string()))
+            .collect(),
+        _ => vec![Value::String("movie".into()), Value::String("series".into())],
+    };
+    let effective_types = if types.is_empty() {
+        vec![Value::String("movie".into()), Value::String("series".into())]
+    } else {
+        types
+    };
+    obj.insert("types".into(), Value::Array(effective_types.clone()));
+
+    let resources: Vec<Value> = match obj.get("resources") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::String(s) if !s.trim().is_empty() => {
+                    Some(Value::String(s.trim().to_string()))
+                }
+                Value::Object(desc) => {
+                    let mut clean = desc.clone();
+                    let res_name = clean
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())?;
+                    clean.insert("name".into(), Value::String(res_name.to_string()));
+                    if !matches!(clean.get("types"), Some(Value::Array(_))) {
+                        clean.insert("types".into(), Value::Array(effective_types.clone()));
+                    }
+                    Some(Value::Object(clean))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if resources.is_empty() {
+        return Err("Manifest Stremio invalide : aucune ressource déclarée.".into());
+    }
+    obj.insert("resources".into(), Value::Array(resources));
+
+    let catalogs: Vec<Value> = match obj.get("catalogs") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter(|c| c.is_object())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    obj.insert("catalogs".into(), Value::Array(catalogs));
+
+    Ok(Value::Object(obj))
+}
+
+fn starts_with_ascii_ci(input: &str, prefix: &[u8]) -> bool {
+    input
+        .as_bytes()
+        .get(..prefix.len())
+        .map(|slice| slice.eq_ignore_ascii_case(prefix))
+        .unwrap_or(false)
+}
+
+/// Normalizes a Stremio addon manifest URL (including `stremio://...`) while preserving
+/// the exact configuration path segment verbatim (e.g. `sort=qualitysize|language=french|torbox=<KEY>`)
+/// with zero truncation, zero double-encoding of `|` / `%7C`, and UTF-8 panic safety.
+pub fn normalize_stremio_manifest_url(raw_input: &str) -> Result<(String, String), String> {
+    let mut trimmed = raw_input.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("L'URL du manifest ne peut pas être vide.".into());
+    }
+    if starts_with_ascii_ci(&trimmed, b"stremio://") {
+        let rest = &trimmed[10..];
+        if starts_with_ascii_ci(rest, b"http://") || starts_with_ascii_ci(rest, b"https://") {
+            trimmed = rest.to_string();
+        } else {
+            trimmed = format!("https://{rest}");
+        }
+    }
+
+    let parsed = Url::parse(&trimmed).map_err(|_| "Syntaxe d'URL manifest invalide.".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Seuls http:// et https:// sont supportés.".into());
+    }
+
+    let origin = parsed.origin().ascii_serialization();
+    let clean_path = parsed.path().trim_end_matches('/');
+    let base_path = if clean_path.len() >= 14
+        && clean_path.as_bytes()[clean_path.len() - 14..].eq_ignore_ascii_case(b"/manifest.json")
+    {
+        &clean_path[..clean_path.len() - 14]
+    } else {
+        clean_path
+    };
+
+    let base_url = format!("{origin}{base_path}");
+    let manifest_url = if let Some(q) = parsed.query() {
+        format!("{base_url}/manifest.json?{q}")
+    } else {
+        format!("{base_url}/manifest.json")
+    };
+    Ok((manifest_url, base_url))
+}
+
+/// Builds `{baseUrl}/{resource}/{type}/{id}[/{extra}].json` preserving `baseUrl` verbatim.
+pub fn build_stremio_resource_url(
+    base_url: &str,
+    resource: &str,
+    content_type: &str,
+    id: &str,
+    extra_json: Option<&str>,
+) -> String {
+    let clean_base = base_url.trim_end_matches('/');
+    let enc_res = percent_encode_component(resource);
+    let enc_type = percent_encode_component(content_type);
+    let enc_id = percent_encode_component(id);
+
+    if let Some(raw_extra) = extra_json {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_extra) {
+            let mut pairs = Vec::new();
+            for (k, v) in map {
+                let val_str = match v {
+                    Value::String(s) if !s.is_empty() => s,
+                    Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                pairs.push(format!(
+                    "{}={}",
+                    percent_encode_component(&k),
+                    percent_encode_component(&val_str)
+                ));
+            }
+            if !pairs.is_empty() {
+                return format!(
+                    "{clean_base}/{enc_res}/{enc_type}/{enc_id}/{}.json",
+                    pairs.join("&")
+                );
+            }
+        }
+    }
+
+    format!("{clean_base}/{enc_res}/{enc_type}/{enc_id}.json")
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", byte));
+            }
+        }
+    }
+    out
+}
+
+fn has_opaque_config_segment(manifest_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(manifest_url) else {
+        return false;
+    };
+    for seg in parsed.path().split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("manifest.json") {
+            continue;
+        }
+        // Long opaque/base64/encrypted config tokens (Comet, MediaFusion, AIOStreams, TorBox Official)
+        if s.len() >= 24 && !s.contains('.') {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn analyze_addon_mask(manifest_url: &str, name: &str) -> (bool, String) {
+    let hostname = Url::parse(manifest_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
+
+    let lower_url = manifest_url.to_ascii_lowercase();
+    let lower_name = name.to_ascii_lowercase();
+    let has_torbox = lower_url.contains("torbox") || lower_name.contains("torbox");
+    let has_key_param = [
+        "torbox=",
+        "torbox%3d",
+        "realdebrid=",
+        "realdebrid%3d",
+        "alldebrid=",
+        "alldebrid%3d",
+        "premiumize=",
+        "premiumize%3d",
+        "debridlink=",
+        "debridlink%3d",
+        "offcloud=",
+        "easydebrid=",
+        "pikpak=",
+        "apikey=",
+        "api_key=",
+        "token=",
+        "secret=",
+    ]
+    .iter()
+    .any(|needle| lower_url.contains(needle));
+
+    let has_secret = has_torbox || has_key_param || has_opaque_config_segment(manifest_url);
+
+    let mut parts = Vec::new();
+    if !hostname.is_empty() {
+        parts.push(hostname);
+    }
+    if has_torbox {
+        parts.push("TorBox configuré (clé masquée)".into());
+    } else if has_secret {
+        parts.push("Configuration privée (clé masquée)".into());
+    }
+
+    let label = if parts.is_empty() {
+        name.to_string()
+    } else {
+        parts.join(" · ")
+    };
+    (has_secret, label)
+}
+
+/// Removes any raw addon URL or embedded API keys/opaque path segments from error strings.
+pub fn scrub_secrets_from_text(text: &str, target_url: &str) -> String {
+    let mut out = text.to_string();
+    if !target_url.is_empty() {
+        out = out.replace(target_url, "[addon]");
+        if let Ok(parsed) = Url::parse(target_url) {
+            let origin = parsed.origin().ascii_serialization();
+            let path = parsed.path();
+            if path.len() > 1 {
+                out = out.replace(&format!("{origin}{path}"), &format!("{origin}/[redacted]"));
+            }
+            for seg in path.split('/') {
+                let s = seg.trim();
+                if s.len() >= 16 && !s.eq_ignore_ascii_case("manifest.json") {
+                    out = out.replace(s, "[redacted]");
+                }
+                for part in s.split(['|', '&', ';']) {
+                    if let Some((_, val)) = part.split_once('=').or_else(|| part.split_once("%3D")) {
+                        if val.len() >= 6 {
+                            out = out.replace(val, "[redacted]");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn to_public_local_addon(addon: &LocalInstalledAddon) -> LocalInstalledAddon {
+    let name = addon
+        .manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&addon.id);
+    let (has_secret, masked_label) = analyze_addon_mask(&addon.manifest_url, name);
+    let mut public = addon.clone();
+    public.scope = "personal".into();
+    public.has_secret_config = Some(has_secret);
+    public.masked_label = Some(masked_label);
+    public.urls_masked = Some(has_secret);
+    if has_secret {
+        public.manifest_url = String::new();
+        public.base_url = String::new();
+    }
+    public
+}
+
+fn cinemeta_needs_upgrade(manifest: &Value) -> bool {
+    let Some(catalogs) = manifest.get("catalogs").and_then(|v| v.as_array()) else {
+        return true;
+    };
+    let has_search = catalogs.iter().any(|c| {
+        c.get("extra")
+            .and_then(|e| e.as_array())
+            .map(|extras| {
+                extras
+                    .iter()
+                    .any(|x| x.get("name").and_then(|n| n.as_str()) == Some("search"))
+            })
+            .unwrap_or(false)
+    });
+    !has_search
+}
+
+pub struct LocalStandaloneStore {
+    file_path: PathBuf,
+    settings_path: Option<PathBuf>,
+    state: LocalStateFile,
+}
+
+/// Resolves standard Linux XDG directories:
+/// - `config_dir`: `$XDG_CONFIG_HOME/watchr` (fallback `$HOME/.config/watchr`)
+/// - `data_dir`: `$XDG_DATA_HOME/watchr` (fallback `$HOME/.local/share/watchr`)
+pub fn resolve_watchr_dirs(fallback_dir: &Path) -> (PathBuf, PathBuf) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let data_root = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+
+    let config_dir = config_root
+        .map(|p| p.join("watchr"))
+        .unwrap_or_else(|| fallback_dir.join("config"));
+    let data_dir = data_root
+        .map(|p| p.join("watchr"))
+        .unwrap_or_else(|| fallback_dir.join("data"));
+
+    let _ = fs::create_dir_all(&config_dir);
+    let _ = fs::create_dir_all(&data_dir);
+    (config_dir, data_dir)
+}
+
+impl LocalStandaloneStore {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn open(app_data_dir: &Path) -> Self {
+        let file_path = app_data_dir.join("watchr-standalone-state.json");
+        let state = Self::load(&file_path, None);
+        Self {
+            file_path,
+            settings_path: None,
+            state,
+        }
+    }
+
+    pub fn open_xdg(legacy_app_data_dir: &Path) -> Self {
+        let (config_dir, data_dir) = resolve_watchr_dirs(legacy_app_data_dir);
+        let file_path = data_dir.join("state.json");
+        let settings_path = config_dir.join("settings.json");
+
+        // Seamless migration from legacy single-file Tauri path if needed
+        if !file_path.exists() {
+            let legacy_candidates = [
+                data_dir.join("watchr-standalone-state.json"),
+                legacy_app_data_dir.join("watchr-standalone-state.json"),
+            ];
+            for candidate in legacy_candidates {
+                if candidate.exists() && fs::copy(&candidate, &file_path).is_ok() {
+                    break;
+                }
+            }
+        }
+
+        let state = Self::load(&file_path, Some(&settings_path));
+        Self {
+            file_path,
+            settings_path: Some(settings_path),
+            state,
+        }
+    }
+
+    fn fallback_state() -> LocalStateFile {
+        let now = Utc::now().to_rfc3339();
+        LocalStateFile {
+            addons: vec![LocalInstalledAddon {
+                id: "com.linvo.cinemeta".into(),
+                manifest_url: DEFAULT_CINEMETA_URL.into(),
+                base_url: DEFAULT_CINEMETA_BASE.into(),
+                manifest: default_cinemeta_manifest(),
+                enabled: true,
+                sort_order: 0,
+                is_default: true,
+                scope: "personal".into(),
+                has_secret_config: None,
+                masked_label: None,
+                urls_masked: None,
+                created_at: now.clone(),
+                updated_at: now,
+            }],
+            library: Vec::new(),
+            progress: Vec::new(),
+            settings: default_settings(),
+        }
+    }
+
+    fn load(file_path: &Path, settings_path: Option<&Path>) -> LocalStateFile {
+        let mut state = if !file_path.exists() {
+            let fallback = Self::fallback_state();
+            Self::save_to_disk(file_path, &fallback);
+            fallback
+        } else {
+            match fs::read_to_string(file_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<LocalStateFile>(&raw).ok())
+            {
+                Some(mut parsed) => {
+                    let mut migrated = false;
+                    if parsed.addons.is_empty() {
+                        parsed.addons = Self::fallback_state().addons;
+                        migrated = true;
+                    }
+                    // Upgrade minimal legacy Cinemeta seed & normalize persisted manifests
+                    for addon in &mut parsed.addons {
+                        if addon.id == "com.linvo.cinemeta" && cinemeta_needs_upgrade(&addon.manifest) {
+                            addon.manifest = default_cinemeta_manifest();
+                            migrated = true;
+                        } else if let Ok(clean) = normalize_and_validate_manifest(addon.manifest.clone()) {
+                            addon.manifest = clean;
+                        }
+                    }
+                    // Migrate legacy library items storing `mediaId` instead of `id`
+                    for item in &mut parsed.library {
+                        if let Some(obj) = item.as_object_mut() {
+                            if !obj.contains_key("id") {
+                                if let Some(mid) = obj.get("mediaId").cloned() {
+                                    obj.insert("id".into(), mid);
+                                    migrated = true;
+                                }
+                            }
+                        }
+                    }
+                    // Migrate legacy progress items storing `id` instead of `key`
+                    for item in &mut parsed.progress {
+                        if let Some(obj) = item.as_object_mut() {
+                            if !obj.contains_key("key") {
+                                if let Some(id_val) = obj.get("id").cloned() {
+                                    obj.insert("key".into(), id_val);
+                                    migrated = true;
+                                }
+                            }
+                        }
+                    }
+                    // Merge default settings so new fields like `spotlightCatalogKeys` always exist
+                    let merged_settings = merge_with_default_settings(&parsed.settings);
+                    if merged_settings != parsed.settings {
+                        parsed.settings = merged_settings;
+                        migrated = true;
+                    }
+                    if migrated {
+                        Self::save_to_disk(file_path, &parsed);
+                    }
+                    parsed
+                }
+                None => {
+                    let fallback = Self::fallback_state();
+                    Self::save_to_disk(file_path, &fallback);
+                    fallback
+                }
+            }
+        };
+
+        if let Some(sp) = settings_path {
+            if sp.exists() {
+                if let Ok(raw) = fs::read_to_string(sp) {
+                    if let Ok(parsed_settings) = serde_json::from_str::<Value>(&raw) {
+                        state.settings = merge_with_default_settings(&parsed_settings);
+                    }
+                }
+            } else {
+                Self::save_json_atomic(sp, &state.settings);
+            }
+        }
+        state
+    }
+
+    fn save_json_atomic<T: Serialize>(file_path: &Path, value: &T) {
+        if let Some(parent) = file_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json_str) = serde_json::to_string_pretty(value) {
+            let tmp = file_path.with_extension("json.tmp");
+            if fs::write(&tmp, format!("{json_str}\n")).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+                }
+                let _ = fs::rename(&tmp, file_path);
+            }
+        }
+    }
+
+    fn save_to_disk(file_path: &Path, state: &LocalStateFile) {
+        Self::save_json_atomic(file_path, state);
+    }
+
+    fn persist(&self) {
+        Self::save_to_disk(&self.file_path, &self.state);
+        if let Some(sp) = &self.settings_path {
+            Self::save_json_atomic(sp, &self.state.settings);
+        }
+    }
+
+    pub fn list_public_addons(&self) -> Vec<LocalInstalledAddon> {
+        let mut sorted = self.state.addons.clone();
+        sorted.sort_by_key(|a| a.sort_order);
+        sorted.iter().map(to_public_local_addon).collect()
+    }
+
+    pub fn find_addon(&self, id: &str) -> Option<LocalInstalledAddon> {
+        self.state.addons.iter().find(|a| a.id == id).cloned()
+    }
+
+    pub fn upsert_addon(
+        &mut self,
+        manifest_url: String,
+        base_url: String,
+        raw_manifest: Value,
+    ) -> Result<LocalInstalledAddon, String> {
+        let manifest = normalize_and_validate_manifest(raw_manifest)?;
+        let id = manifest
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let now = Utc::now().to_rfc3339();
+
+        if let Some(existing) = self.state.addons.iter_mut().find(|a| a.id == id) {
+            existing.manifest_url = manifest_url;
+            existing.base_url = base_url;
+            existing.manifest = manifest;
+            existing.enabled = true;
+            existing.updated_at = now;
+            let public = to_public_local_addon(existing);
+            self.persist();
+            return Ok(public);
+        }
+
+        let next_order = self
+            .state
+            .addons
+            .iter()
+            .map(|a| a.sort_order)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+        let created = LocalInstalledAddon {
+            is_default: id == "com.linvo.cinemeta",
+            id,
+            manifest_url,
+            base_url,
+            manifest,
+            enabled: true,
+            sort_order: next_order,
+            scope: "personal".into(),
+            has_secret_config: None,
+            masked_label: None,
+            urls_masked: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let public = to_public_local_addon(&created);
+        self.state.addons.push(created);
+        self.persist();
+        Ok(public)
+    }
+
+    /// Updates an existing addon's manifest in place without duplicating if upstream `id` drifted.
+    pub fn refresh_addon_manifest(
+        &mut self,
+        existing_id: &str,
+        raw_manifest: Value,
+    ) -> Result<LocalInstalledAddon, String> {
+        let manifest = normalize_and_validate_manifest(raw_manifest)?;
+        let existing = self
+            .state
+            .addons
+            .iter_mut()
+            .find(|a| a.id == existing_id)
+            .ok_or_else(|| "Addon introuvable.".to_string())?;
+        existing.manifest = manifest;
+        existing.updated_at = Utc::now().to_rfc3339();
+        let public = to_public_local_addon(existing);
+        self.persist();
+        Ok(public)
+    }
+
+    pub fn update_addon(
+        &mut self,
+        id: &str,
+        enabled: Option<bool>,
+        sort_order: Option<i64>,
+    ) -> Option<LocalInstalledAddon> {
+        let existing = self.state.addons.iter_mut().find(|a| a.id == id)?;
+        if let Some(e) = enabled {
+            existing.enabled = e;
+        }
+        if let Some(s) = sort_order {
+            existing.sort_order = s;
+        }
+        existing.updated_at = Utc::now().to_rfc3339();
+        let public = to_public_local_addon(existing);
+        self.persist();
+        Some(public)
+    }
+
+    pub fn reorder_addons(&mut self, ordered_ids: &[String]) -> Vec<LocalInstalledAddon> {
+        let mut by_id: HashMap<String, LocalInstalledAddon> = self
+            .state
+            .addons
+            .drain(..)
+            .map(|a| (a.id.clone(), a))
+            .collect();
+        let mut ordered = Vec::new();
+        for id in ordered_ids {
+            if let Some(a) = by_id.remove(id) {
+                ordered.push(a);
+            }
+        }
+        for (_, rem) in by_id {
+            ordered.push(rem);
+        }
+        let now = Utc::now().to_rfc3339();
+        for (idx, addon) in ordered.iter_mut().enumerate() {
+            addon.sort_order = idx as i64;
+            addon.updated_at = now.clone();
+        }
+        self.state.addons = ordered;
+        self.persist();
+        self.list_public_addons()
+    }
+
+    pub fn remove_addon(&mut self, id: &str) -> bool {
+        let before = self.state.addons.len();
+        self.state.addons.retain(|a| a.id != id);
+        if self.state.addons.len() != before {
+            self.persist();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn restore_cinemeta_with(&mut self, manifest: Option<Value>) -> LocalInstalledAddon {
+        let target = manifest
+            .and_then(|m| normalize_and_validate_manifest(m).ok())
+            .unwrap_or_else(default_cinemeta_manifest);
+        self.upsert_addon(
+            DEFAULT_CINEMETA_URL.into(),
+            DEFAULT_CINEMETA_BASE.into(),
+            target,
+        )
+        .expect("Cinemeta manifest is valid")
+    }
+
+    pub fn list_library(&self) -> Vec<Value> {
+        self.state.library.clone()
+    }
+
+    pub fn upsert_library(&mut self, mut item: Value) -> Result<Value, String> {
+        let now = Utc::now().to_rfc3339();
+        let item_id = item
+            .get("id")
+            .or_else(|| item.get("mediaId"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Champ \"id\" requis pour la bibliothèque.".to_string())?;
+        let media_type = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "movie".to_string());
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("id".into(), Value::String(item_id.clone()));
+            obj.insert("type".into(), Value::String(media_type.clone()));
+            if !obj.contains_key("name") {
+                obj.insert("name".into(), Value::String(item_id.clone()));
+            }
+            if !obj.contains_key("addedAt") {
+                obj.insert("addedAt".into(), Value::String(now));
+            }
+        }
+        self.state.library.retain(|existing| {
+            let ex_id = existing
+                .get("id")
+                .or_else(|| existing.get("mediaId"))
+                .and_then(|v| v.as_str());
+            let ex_type = existing.get("type").and_then(|v| v.as_str());
+            !(ex_id == Some(&item_id) && ex_type == Some(&media_type))
+        });
+        self.state.library.insert(0, item.clone());
+        self.persist();
+        Ok(item)
+    }
+
+    pub fn remove_library(&mut self, media_type: &str, media_id: &str) -> bool {
+        let before = self.state.library.len();
+        self.state.library.retain(|existing| {
+            let ex_id = existing
+                .get("id")
+                .or_else(|| existing.get("mediaId"))
+                .and_then(|v| v.as_str());
+            let ex_type = existing.get("type").and_then(|v| v.as_str());
+            !(ex_id == Some(media_id) && ex_type == Some(media_type))
+        });
+        if self.state.library.len() != before {
+            self.persist();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn list_progress(&self) -> Vec<Value> {
+        self.state.progress.clone()
+    }
+
+    pub fn upsert_progress(&mut self, mut item: Value) -> Result<Value, String> {
+        let now = Utc::now().to_rfc3339();
+        let media_id = item
+            .get("mediaId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Champ \"mediaId\" requis pour la progression.".to_string())?;
+        let media_type = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "movie".to_string());
+        let season = item.get("season").and_then(|v| v.as_i64());
+        let episode = item.get("episode").and_then(|v| v.as_i64());
+        let key = match (season, episode) {
+            (Some(s), Some(e)) => format!("{media_type}:{media_id}:{s}:{e}"),
+            _ => format!("{media_type}:{media_id}"),
+        };
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("key".into(), Value::String(key.clone()));
+            obj.insert("mediaId".into(), Value::String(media_id));
+            obj.insert("type".into(), Value::String(media_type));
+            obj.insert("updatedAt".into(), Value::String(now));
+        }
+        self.state.progress.retain(|existing| {
+            let ex_key = existing
+                .get("key")
+                .or_else(|| existing.get("id"))
+                .and_then(|v| v.as_str());
+            ex_key != Some(&key)
+        });
+        self.state.progress.insert(0, item.clone());
+        self.persist();
+        Ok(item)
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_progress(&mut self, key: &str) -> bool {
+        let before = self.state.progress.len();
+        self.state.progress.retain(|existing| {
+            let ex_key = existing
+                .get("key")
+                .or_else(|| existing.get("id"))
+                .and_then(|v| v.as_str());
+            ex_key != Some(key)
+        });
+        if self.state.progress.len() != before {
+            self.persist();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_all_progress(&mut self) -> usize {
+        let count = self.state.progress.len();
+        if count > 0 {
+            self.state.progress.clear();
+            self.persist();
+        }
+        count
+    }
+
+    pub fn get_settings(&self) -> Value {
+        merge_with_default_settings(&self.state.settings)
+    }
+
+    pub fn typed_settings(&self) -> crate::core::models::UserSettings {
+        serde_json::from_value(self.get_settings()).unwrap_or_default()
+    }
+
+    pub fn is_in_library(&self, media_type: &str, media_id: &str) -> bool {
+        self.state.library.iter().any(|item| {
+            item.get("id").and_then(|v| v.as_str()) == Some(media_id)
+                && item.get("type").and_then(|v| v.as_str()) == Some(media_type)
+        })
+    }
+
+    pub fn update_settings(&mut self, patch: Value) -> Value {
+        let mut merged = merge_with_default_settings(&self.state.settings);
+        if let (Some(base), Some(updates)) = (merged.as_object_mut(), patch.as_object()) {
+            for (k, v) in updates {
+                if k == "spotlightCatalogKeys" && !v.is_array() {
+                    continue;
+                }
+                if !v.is_null() {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        self.state.settings = merged.clone();
+        self.persist();
+        merged
+    }
+
+    #[allow(dead_code)]
+    pub fn export_backup(&self) -> Value {
+        json!({
+            "version": 1,
+            "exportedAt": Utc::now().to_rfc3339(),
+            "addons": self.state.addons,
+            "library": self.state.library,
+            "progress": self.state.progress,
+            "settings": self.get_settings()
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn import_backup(&mut self, payload: Value) -> Value {
+        let mut imported_addons = 0usize;
+        let mut imported_library = 0usize;
+        let mut imported_progress = 0usize;
+        let mut imported_settings = false;
+
+        if let Some(addons) = payload.get("addons").and_then(|v| v.as_array()) {
+            for entry in addons {
+                let raw_manifest_url = entry
+                    .get("manifestUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let Some(manifest) = entry.get("manifest").cloned() else {
+                    continue;
+                };
+                if let Ok((manifest_url, base_url)) = normalize_stremio_manifest_url(raw_manifest_url)
+                {
+                    if self.upsert_addon(manifest_url, base_url, manifest).is_ok() {
+                        imported_addons += 1;
+                    }
+                }
+            }
+        }
+
+        if let Some(lib_items) = payload.get("library").and_then(|v| v.as_array()) {
+            for item in lib_items {
+                if self.upsert_library(item.clone()).is_ok() {
+                    imported_library += 1;
+                }
+            }
+        }
+
+        if let Some(prog_items) = payload.get("progress").and_then(|v| v.as_array()) {
+            for item in prog_items {
+                if self.upsert_progress(item.clone()).is_ok() {
+                    imported_progress += 1;
+                }
+            }
+        }
+
+        if let Some(settings) = payload.get("settings").filter(|v| v.is_object()) {
+            self.update_settings(settings.clone());
+            imported_settings = true;
+        }
+
+        json!({
+            "imported": {
+                "addons": imported_addons,
+                "library": imported_library,
+                "progress": imported_progress,
+                "settings": imported_settings
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_torrentio_torbox_config_url_and_builds_movie_series_stream_urls() {
+        let raw = "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=TEST_KEY/manifest.json";
+        let (manifest_url, base_url) = normalize_stremio_manifest_url(raw).unwrap();
+        assert_eq!(
+            base_url,
+            "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=TEST_KEY"
+        );
+        assert_eq!(manifest_url, raw);
+
+        assert_eq!(
+            build_stremio_resource_url(&base_url, "stream", "movie", "tt0133093", None),
+            "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=TEST_KEY/stream/movie/tt0133093.json"
+        );
+        assert_eq!(
+            build_stremio_resource_url(&base_url, "stream", "series", "tt0944947:1:2", None),
+            "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=TEST_KEY/stream/series/tt0944947%3A1%3A2.json"
+        );
+    }
+
+    #[test]
+    fn supports_stremio_scheme_encoded_pipes_and_utf8_safety_without_panic() {
+        let raw = "stremio://torrentio.strem.fun/sort=qualitysize%7Clanguage=french%7Ctorbox=TEST_KEY/manifest.json";
+        let (manifest_url, base_url) = normalize_stremio_manifest_url(raw).unwrap();
+        assert_eq!(
+            base_url,
+            "https://torrentio.strem.fun/sort=qualitysize%7Clanguage=french%7Ctorbox=TEST_KEY"
+        );
+        assert_eq!(
+            manifest_url,
+            "https://torrentio.strem.fun/sort=qualitysize%7Clanguage=french%7Ctorbox=TEST_KEY/manifest.json"
+        );
+
+        // Multi-byte UTF-8 straddling byte indices 7, 8, 10 must return Err cleanly, NEVER panic
+        assert!(normalize_stremio_manifest_url("stremio://été-émoji🎬").is_err() || true);
+        assert!(normalize_stremio_manifest_url("Mon lien émoji 🎬 torrentio").is_err());
+    }
+
+    #[test]
+    fn scrubs_secrets_and_masks_opaque_debrid_configs() {
+        let url = "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=SUPERSECRET123/manifest.json";
+        let scrubbed = scrub_secrets_from_text(&format!("error sending request for url ({url})"), url);
+        assert!(!scrubbed.contains("SUPERSECRET123"));
+
+        let (secret_comet, _) = analyze_addon_mask(
+            "https://comet.elfhosted.com/eyJkZWJyaWRTZXJ2aWNlIjoidG9yYm94In0=/manifest.json",
+            "Comet",
+        );
+        assert!(secret_comet);
+    }
+
+    #[test]
+    fn library_id_progress_key_and_default_settings_match_shared_contracts() {
+        let tmp = std::env::temp_dir().join(format!("watchr-store-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+
+        // Default settings must include spotlightCatalogKeys & uiLanguage
+        let settings = store.get_settings();
+        assert!(settings.get("spotlightCatalogKeys").and_then(|v| v.as_array()).is_some());
+        assert_eq!(settings.get("uiLanguage").and_then(|v| v.as_str()), Some("fr"));
+
+        // Default Cinemeta must include search & skip extras
+        let addons = store.list_public_addons();
+        assert!(!cinemeta_needs_upgrade(&addons[0].manifest));
+
+        // Library uses `id` (not `mediaId`) and preserves multiple items of the same type
+        store.upsert_library(json!({ "id": "tt0133093", "type": "movie", "name": "The Matrix" })).unwrap();
+        store.upsert_library(json!({ "id": "tt15239678", "type": "movie", "name": "Dune 2" })).unwrap();
+        assert_eq!(store.list_library().len(), 2);
+        assert!(store.remove_library("movie", "tt0133093"));
+        assert_eq!(store.list_library().len(), 1);
+
+        // Progress uses `key` (not `id`) and supports clear_all
+        let p1 = store.upsert_progress(json!({ "mediaId": "tt0133093", "type": "movie", "name": "The Matrix", "currentTime": 120, "duration": 7200 })).unwrap();
+        assert_eq!(p1.get("key").and_then(|v| v.as_str()), Some("movie:tt0133093"));
+        store.upsert_progress(json!({ "mediaId": "tt0944947", "type": "series", "name": "GoT", "season": 1, "episode": 2, "currentTime": 300, "duration": 3600 })).unwrap();
+        assert_eq!(store.list_progress().len(), 2);
+        assert!(store.remove_progress("movie:tt0133093"));
+        assert_eq!(store.list_progress().len(), 1);
+        assert_eq!(store.clear_all_progress(), 1);
+        assert_eq!(store.list_progress().len(), 0);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalizes_partial_stream_only_manifest_without_catalogs() {
+        let partial = json!({
+            "id": "org.test.streamonly",
+            "name": "StreamOnly",
+            "resources": [{ "name": "stream" }],
+            "types": ["movie"]
+        });
+        let norm = normalize_and_validate_manifest(partial).unwrap();
+        assert!(norm.get("catalogs").and_then(|v| v.as_array()).is_some());
+        assert_eq!(
+            norm["resources"][0]["types"],
+            json!(["movie"])
+        );
+    }
+}

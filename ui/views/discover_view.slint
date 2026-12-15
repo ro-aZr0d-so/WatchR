@@ -1,0 +1,96 @@
+import { Theme } from "../theme.slint";
+import { CatalogRailData, MediaCardData } from "../types.slint";
+import { HeroBanner } from "../components/hero_banner.slint";
+import { MediaCard } from "../components/media_card.slint";
+
+export component DiscoverView inherits Rectangle {
+    in property <MediaCardData> hero-item;
+    in property <image> hero-backdrop;
+    in property <bool> has-hero-backdrop: false;
+    in property <[MediaCardData]> continue-items;
+    in property <[CatalogRailData]> rails;
+    in property <bool> loading: false;
+
+    callback open-detail(MediaCardData);
+    callback quick-play(MediaCardData);
+    callback resume-play(MediaCardData);
+
+    background: Theme.bg-primary;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 28px;
+            width: parent.width;
+
+            HeroBanner {
+                item: root.hero-item;
+                backdrop: root.hero-backdrop;
+                has-backdrop: root.has-hero-backdrop;
+                open-detail(m) => { root.open-detail(m); }
+                quick-play(m) => { root.quick-play(m); }
+            }
+
+            if root.loading && root.rails.length == 0: Text {
+                text: "Chargement des catalogues Cinemeta...";
+                color: Theme.text-secondary;
+                font-size: 13px;
+            }
+
+            if root.continue-items.length > 0: VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Reprendre la lecture";
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Flickable {
+                    height: 298px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        for item in root.continue-items: MediaCard {
+                            item: item;
+                            clicked(m) => { root.resume-play(m); }
+                        }
+                    }
+                }
+            }
+
+            for rail in root.rails: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: rail.title;
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if rail.subtitle != "": Text {
+                        text: rail.subtitle;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Flickable {
+                    height: 298px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        for card in rail.items: MediaCard {
+                            item: card;
+                            clicked(m) => { root.open-detail(m); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

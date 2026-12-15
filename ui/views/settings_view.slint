@@ -1,0 +1,237 @@
+import { Theme } from "../theme.slint";
+import { SettingsData, TraktStateData } from "../types.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+
+export component SettingsView inherits Rectangle {
+    in-out property <SettingsData> settings;
+    in-out property <TraktStateData> trakt;
+
+    callback save-settings(SettingsData);
+    callback start-trakt-auth(string, string);
+    callback disconnect-trakt();
+
+    background: Theme.bg-primary;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 20px;
+            width: parent.width;
+
+            Text {
+                text: "Paramètres";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 800;
+            }
+
+            // Playback & Quality preferences
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 14px;
+
+                    Text {
+                        text: "Lecture & Préférences";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Qualité cible :"; color: Theme.text-secondary; font-size: 13px; width: 170px; vertical-alignment: center; }
+                        for q in ["4K", "1080p", "720p", "auto"]: WatchrButton {
+                            label: q;
+                            active: root.settings.preferred-quality == q;
+                            clicked => {
+                                root.settings.preferred-quality = q;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Langue audio :"; color: Theme.text-secondary; font-size: 13px; width: 170px; vertical-alignment: center; }
+                        for l in ["fr", "en", "auto"]: WatchrButton {
+                            label: l;
+                            active: root.settings.default-audio-language == l;
+                            clicked => {
+                                root.settings.default-audio-language = l;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Sous-titres :"; color: Theme.text-secondary; font-size: 13px; width: 170px; vertical-alignment: center; }
+                        for s in ["fr", "en", "off"]: WatchrButton {
+                            label: s;
+                            active: root.settings.default-subtitle-language == s;
+                            clicked => {
+                                root.settings.default-subtitle-language = s;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Décodage matériel :"; color: Theme.text-secondary; font-size: 13px; width: 170px; vertical-alignment: center; }
+                        for hw in ["auto-safe", "vaapi", "no"]: WatchrButton {
+                            label: hw;
+                            active: root.settings.hardware-decoding == hw;
+                            clicked => {
+                                root.settings.hardware-decoding = hw;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        WatchrButton {
+                            label: root.settings.hdr-tone-mapping ? "✓ Tone-mapping HDR activé" : "Tone-mapping HDR désactivé";
+                            active: root.settings.hdr-tone-mapping;
+                            clicked => {
+                                root.settings.hdr-tone-mapping = !root.settings.hdr-tone-mapping;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                        WatchrButton {
+                            label: root.settings.auto-play-next-episode ? "✓ Épisode suivant auto" : "Épisode suivant manuel";
+                            active: root.settings.auto-play-next-episode;
+                            clicked => {
+                                root.settings.auto-play-next-episode = !root.settings.auto-play-next-episode;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Trakt Scrobbling
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Trakt Scrobbling";
+                            color: Theme.text-primary;
+                            font-size: 16px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.trakt.connected: Text {
+                            text: "● Connecté (@" + root.trakt.username + ")";
+                            color: Theme.success;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if !root.trakt.connected: VerticalLayout {
+                        spacing: 10px;
+                        WatchrInput {
+                            text <=> root.trakt.client-id;
+                            placeholder: "Trakt Client ID";
+                        }
+                        WatchrInput {
+                            text <=> root.trakt.client-secret;
+                            placeholder: "Trakt Client Secret";
+                            password: true;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            WatchrButton {
+                                label: "Connecter Trakt (Device OAuth)";
+                                primary: true;
+                                clicked => { root.start-trakt-auth(root.trakt.client-id, root.trakt.client-secret); }
+                            }
+                            if root.trakt.user-code != "": Text {
+                                text: "Code : " + root.trakt.user-code + " sur " + root.trakt.verification-url;
+                                color: Theme.accent-hover;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.trakt.connected: HorizontalLayout {
+                        alignment: start;
+                        WatchrButton {
+                            label: "Déconnecter Trakt";
+                            danger: true;
+                            clicked => { root.disconnect-trakt(); }
+                        }
+                    }
+
+                    if root.trakt.status-message != "": Text {
+                        text: root.trakt.status-message;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                }
+            }
+
+            // Diagnostics & Local paths
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Diagnostic système & Stockage local";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.settings.libmpv-available ?
+                              ("libmpv détecté : " + root.settings.libmpv-path) :
+                              ("libmpv manquant — " + root.settings.libmpv-hint);
+                        color: root.settings.libmpv-available ? Theme.success : Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Réglages : " + root.settings.config-path;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                    Text {
+                        text: "Données : " + root.settings.data-path;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,348 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentType {
+    Movie,
+    Series,
+    #[serde(other)]
+    Other,
+}
+
+impl ContentType {
+    #[allow(dead_code)]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentType::Movie => "movie",
+            ContentType::Series => "series",
+            ContentType::Other => "movie",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "series" | "tv" | "show" => ContentType::Series,
+            "movie" => ContentType::Movie,
+            _ => ContentType::Movie,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogMeta {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub release_info: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub imdb_rating: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeVideo {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub released: Option<String>,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub episode: Option<i64>,
+    #[serde(default)]
+    pub season: Option<i64>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl EpisodeVideo {
+    pub fn display_title(&self) -> String {
+        self.title
+            .as_deref()
+            .or(self.name.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| match (self.season, self.episode) {
+                (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+                (_, Some(e)) => format!("Épisode {e}"),
+                _ => self.id.clone(),
+            })
+    }
+
+    pub fn summary(&self) -> String {
+        self.overview
+            .as_deref()
+            .or(self.description.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaDetail {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub release_info: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub imdb_rating: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub director: Vec<String>,
+    #[serde(default)]
+    pub cast: Vec<String>,
+    #[serde(default)]
+    pub videos: Vec<EpisodeVideo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamProxyHeaders {
+    #[serde(default)]
+    pub request: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamBehaviorHints {
+    #[serde(default)]
+    pub not_web_ready: Option<bool>,
+    #[serde(default)]
+    pub binge_group: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub video_size: Option<u64>,
+    #[serde(default)]
+    pub proxy_headers: Option<StreamProxyHeaders>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleItem {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StremioStream {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub external_url: Option<String>,
+    #[serde(default)]
+    pub yt_id: Option<String>,
+    #[serde(default)]
+    pub info_hash: Option<String>,
+    #[serde(default)]
+    pub file_idx: Option<i64>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleItem>,
+    #[serde(default)]
+    pub behavior_hints: Option<StreamBehaviorHints>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamTransportKind {
+    Http,
+    Hls,
+    P2p,
+    Youtube,
+    External,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolutionTier {
+    Uhd4k,
+    Fhd1080p,
+    Hd720p,
+    Sd480p,
+    Cam,
+}
+
+impl ResolutionTier {
+    pub fn label(self) -> &'static str {
+        match self {
+            ResolutionTier::Uhd4k => "4K",
+            ResolutionTier::Fhd1080p => "1080p",
+            ResolutionTier::Hd720p => "720p",
+            ResolutionTier::Sd480p => "480p",
+            ResolutionTier::Cam => "CAM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedStreamMetadata {
+    pub resolution: Option<ResolutionTier>,
+    pub resolution_score: i32,
+    pub hdr_formats: Vec<String>,
+    pub video_codecs: Vec<String>,
+    #[allow(dead_code)]
+    pub source_type: Option<String>,
+    pub audio_formats: Vec<String>,
+    pub languages: Vec<String>,
+    pub size_label: Option<String>,
+    pub size_bytes: u64,
+    pub seeders: Option<u32>,
+    #[allow(dead_code)]
+    pub release_group: Option<String>,
+    pub clean_title: String,
+    #[allow(dead_code)]
+    pub container: Option<String>,
+    pub is_torbox: bool,
+    pub is_debrid_cached: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedStream {
+    pub addon_id: String,
+    pub addon_name: String,
+    pub mirrored_from_addons: Vec<String>,
+    pub kind: StreamTransportKind,
+    pub stream: StremioStream,
+    pub parsed: ParsedStreamMetadata,
+    pub recommendation_score: i32,
+    pub is_recommended: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TraktSettings {
+    pub enabled: bool,
+    pub client_id: String,
+    pub client_secret: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserSettings {
+    pub ui_language: String,
+    pub preferred_quality: String,
+    pub default_audio_language: String,
+    pub default_subtitle_language: String,
+    pub subtitle_scale: i64,
+    pub auto_play_next_episode: bool,
+    pub respect_addon_order: bool,
+    pub hardware_decoding: String,
+    pub hdr_tone_mapping: bool,
+    pub trakt: TraktSettings,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            ui_language: "fr".into(),
+            preferred_quality: "4K".into(),
+            default_audio_language: "fr".into(),
+            default_subtitle_language: "fr".into(),
+            subtitle_scale: 100,
+            auto_play_next_episode: true,
+            respect_addon_order: true,
+            hardware_decoding: "auto-safe".into(),
+            hdr_tone_mapping: true,
+            trakt: TraktSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryEntry {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub release_info: Option<String>,
+    #[serde(default)]
+    pub imdb_rating: Option<String>,
+    #[serde(default)]
+    pub added_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressEntry {
+    pub key: String,
+    pub media_id: String,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub season: Option<i64>,
+    #[serde(default)]
+    pub episode: Option<i64>,
+    #[serde(default)]
+    pub episode_title: Option<String>,
+    #[serde(default)]
+    pub current_time: f64,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub last_stream_url: Option<String>,
+    #[serde(default)]
+    pub last_stream_name: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}

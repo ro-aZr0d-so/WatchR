@@ -1,0 +1,120 @@
+export struct MediaCardData {
+    id: string,
+    media-type: string,
+    title: string,
+    year: string,
+    rating: string,
+    poster-url: string,
+    poster: image,
+    has-poster: bool,
+    backdrop-url: string,
+    description: string,
+    progress-ratio: float,
+    progress-label: string,
+    episode-id: string,
+    season: int,
+    episode: int,
+    resume-seconds: float,
+}
+
+export struct CatalogRailData {
+    title: string,
+    subtitle: string,
+    items: [MediaCardData],
+}
+
+export struct EpisodeItemData {
+    id: string,
+    season: int,
+    episode: int,
+    title: string,
+    summary: string,
+    released: string,
+    code: string,
+}
+
+export struct StreamItemData {
+    index: int,
+    title: string,
+    addon-name: string,
+    resolution: string,
+    hdr: string,
+    languages: string,
+    audio: string,
+    size-label: string,
+    seeders-label: string,
+    is-torbox: bool,
+    is-cached: bool,
+    is-recommended: bool,
+    playable: bool,
+    transport-label: string,
+}
+
+export struct TrackItemData {
+    id: int,
+    label: string,
+    selected: bool,
+}
+
+export struct AddonItemData {
+    id: string,
+    name: string,
+    version: string,
+    description: string,
+    enabled: bool,
+    is-default: bool,
+    has-secret: bool,
+    masked-label: string,
+}
+
+export struct PlayerStateData {
+    status: string,
+    title: string,
+    video-ready: bool,
+    time-pos: float,
+    duration: float,
+    time-label: string,
+    duration-label: string,
+    progress-ratio: float,
+    paused: bool,
+    buffering: bool,
+    cache-percent: int,
+    volume: int,
+    muted: bool,
+    speed: float,
+    tech-summary: string,
+    error: string,
+    install-hint: string,
+    audio-tracks: [TrackItemData],
+    subtitle-tracks: [TrackItemData],
+    active-audio-id: int,
+    active-subtitle-id: int,
+    has-next-episode: bool,
+    next-episode-label: string,
+}
+
+export struct SettingsData {
+    preferred-quality: string,
+    default-audio-language: string,
+    default-subtitle-language: string,
+    subtitle-scale: int,
+    auto-play-next-episode: bool,
+    hardware-decoding: string,
+    hdr-tone-mapping: bool,
+    libmpv-available: bool,
+    libmpv-path: string,
+    libmpv-hint: string,
+    config-path: string,
+    data-path: string,
+}
+
+export struct TraktStateData {
+    enabled: bool,
+    connected: bool,
+    username: string,
+    client-id: string,
+    client-secret: string,
+    user-code: string,
+    verification-url: string,
+    status-message: string,
+}

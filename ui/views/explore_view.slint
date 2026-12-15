@@ -1,0 +1,126 @@
+import { Theme } from "../theme.slint";
+import { MediaCardData } from "../types.slint";
+import { MediaCard } from "../components/media_card.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+
+export component ExploreView inherits Rectangle {
+    in-out property <string> search-query: "";
+    in-out property <string> selected-type: "movie";
+    in-out property <string> selected-genre: "Tous";
+    in property <[string]> genres: ["Tous", "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller"];
+    in property <[MediaCardData]> items;
+    in property <bool> loading: false;
+
+    callback search-changed(string);
+    callback filter-changed(string, string);
+    callback open-detail(MediaCardData);
+
+    background: Theme.bg-primary;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        // Top header & search
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "Explorer";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            WatchrInput {
+                width: 320px;
+                text <=> root.search-query;
+                placeholder: "Rechercher un film, une série...";
+                edited(q) => { root.search-changed(q); }
+                accepted(q) => { root.search-changed(q); }
+            }
+        }
+
+        // Type filter + Genres
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            WatchrButton {
+                label: "Films";
+                active: root.selected-type == "movie";
+                clicked => {
+                    root.selected-type = "movie";
+                    root.filter-changed(root.selected-type, root.selected-genre);
+                }
+            }
+            WatchrButton {
+                label: "Séries";
+                active: root.selected-type == "series";
+                clicked => {
+                    root.selected-type = "series";
+                    root.filter-changed(root.selected-type, root.selected-genre);
+                }
+            }
+            if root.search-query != "": WatchrButton {
+                label: "Effacer recherche";
+                clicked => {
+                    root.search-query = "";
+                    root.search-changed("");
+                }
+            }
+        }
+
+        if root.search-query == "": Flickable {
+            height: 40px;
+            HorizontalLayout {
+                spacing: 8px;
+                for g in root.genres: WatchrButton {
+                    label: g;
+                    active: root.selected-genre == g;
+                    clicked => {
+                        root.selected-genre = g;
+                        root.filter-changed(root.selected-type, root.selected-genre);
+                    }
+                }
+            }
+        }
+
+        if root.loading: Text {
+            text: "Recherche en cours...";
+            color: Theme.text-secondary;
+            font-size: 13px;
+        }
+
+        if !root.loading && root.items.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text {
+                text: "Aucun titre trouvé.";
+                color: Theme.text-muted;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // Responsive Grid
+        if root.items.length > 0: Flickable {
+            vertical-stretch: 1;
+            content-height: grid.height;
+
+            grid := Rectangle {
+                width: parent.width;
+                property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
+                property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
+                height: self.rows * 310px + 16px;
+
+                for item[idx] in root.items: MediaCard {
+                    x: Math.mod(idx, grid.cols) * 180px;
+                    y: Math.floor(idx / grid.cols) * 310px;
+                    item: item;
+                    clicked(m) => { root.open-detail(m); }
+                }
+            }
+        }
+    }
+}

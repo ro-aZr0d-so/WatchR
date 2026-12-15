@@ -1,0 +1,1894 @@
+use crate::core::image_cache::ImageCache;
+use crate::core::models::{
+    CatalogMeta, ContentType, EpisodeVideo, LibraryEntry, MetaDetail, ProgressEntry, ResolvedStream,
+    StreamTransportKind, SubtitleItem, UserSettings,
+};
+use crate::core::store::{LocalInstalledAddon, LocalStandaloneStore};
+use crate::core::stremio::{catalog_supports_extra, StremioClient};
+use crate::core::trakt::{self, ScrobbleAction, TraktPollResult};
+use crate::player::engine::{
+    EmbeddedMpvPlayer, MpvExternalSubtitle, MpvOpenRequest, MpvPlaybackState, PlayerEvent,
+};
+use crate::ui_bridge::formatters::{
+    addon_to_item, catalog_meta_to_card, decoded_to_slint_image, episode_to_item,
+    library_entry_to_card, playback_state_to_ui, progress_entry_to_card, settings_to_ui,
+    stream_to_item, trakt_to_ui,
+};
+use crate::{CatalogRailData, MainWindow, MediaCardData, SettingsData};
+use serde_json::json;
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+struct ActiveMediaSession {
+    media_type: String,
+    media_id: String,
+    name: String,
+    poster: Option<String>,
+    background: Option<String>,
+    season: Option<i64>,
+    episode: Option<i64>,
+    episode_title: Option<String>,
+    stream_url: String,
+    stream_name: String,
+    next_episode: Option<EpisodeVideo>,
+    last_saved_at: Instant,
+    last_scrobble_paused: Option<bool>,
+}
+
+struct DetailContext {
+    media_type: String,
+    media_id: String,
+    meta: Option<MetaDetail>,
+    all_episodes: Vec<EpisodeVideo>,
+    selected_episode_id: String,
+    all_streams: Vec<ResolvedStream>,
+    subtitles: Vec<SubtitleItem>,
+}
+
+/// Pure `Send` snapshot extracted from `MediaCardData` on the UI thread.
+#[derive(Clone)]
+struct CardOpenInput {
+    id: String,
+    media_type: String,
+    title: String,
+    year: String,
+    rating: String,
+    poster_url: String,
+    backdrop_url: String,
+    description: String,
+    episode_id: String,
+    season: i32,
+    resume_seconds: f32,
+}
+
+impl CardOpenInput {
+    fn from_card(c: &MediaCardData) -> Self {
+        Self {
+            id: c.id.to_string(),
+            media_type: c.media_type.to_string(),
+            title: c.title.to_string(),
+            year: c.year.to_string(),
+            rating: c.rating.to_string(),
+            poster_url: c.poster_url.to_string(),
+            backdrop_url: c.backdrop_url.to_string(),
+            description: c.description.to_string(),
+            episode_id: c.episode_id.to_string(),
+            season: c.season,
+            resume_seconds: c.resume_seconds,
+        }
+    }
+
+    fn to_card(&self) -> MediaCardData {
+        MediaCardData {
+            id: self.id.as_str().into(),
+            media_type: self.media_type.as_str().into(),
+            title: self.title.as_str().into(),
+            year: self.year.as_str().into(),
+            rating: self.rating.as_str().into(),
+            poster_url: self.poster_url.as_str().into(),
+            poster: Image::default(),
+            has_poster: false,
+            backdrop_url: self.backdrop_url.as_str().into(),
+            description: self.description.as_str().into(),
+            progress_ratio: 0.0,
+            progress_label: "".into(),
+            episode_id: self.episode_id.as_str().into(),
+            season: self.season,
+            episode: 0,
+            resume_seconds: self.resume_seconds,
+        }
+    }
+}
+
+pub struct AppController {
+    store: Arc<Mutex<LocalStandaloneStore>>,
+    stremio: Arc<StremioClient>,
+    player: Arc<EmbeddedMpvPlayer>,
+    images: Arc<ImageCache>,
+    rt: tokio::runtime::Handle,
+    ui_weak: slint::Weak<MainWindow>,
+    previous_page: Mutex<String>,
+    detail: Mutex<Option<DetailContext>>,
+    active_session: Mutex<Option<ActiveMediaSession>>,
+    last_open_request: Mutex<Option<MpvOpenRequest>>,
+    explore_gen: AtomicU64,
+    detail_gen: AtomicU64,
+    toast_gen: AtomicU64,
+}
+
+impl AppController {
+    pub fn init(
+        store: Arc<Mutex<LocalStandaloneStore>>,
+        player: Arc<EmbeddedMpvPlayer>,
+        rt: tokio::runtime::Handle,
+        ui: &MainWindow,
+    ) -> Arc<Self> {
+        let controller = Arc::new(Self {
+            store,
+            stremio: StremioClient::new(),
+            player: Arc::clone(&player),
+            images: ImageCache::new(),
+            rt,
+            ui_weak: ui.as_weak(),
+            previous_page: Mutex::new("discover".into()),
+            detail: Mutex::new(None),
+            active_session: Mutex::new(None),
+            last_open_request: Mutex::new(None),
+            explore_gen: AtomicU64::new(0),
+            detail_gen: AtomicU64::new(0),
+            toast_gen: AtomicU64::new(0),
+        });
+
+        controller.bind_player_events();
+        controller.bind_ui_callbacks(ui);
+        controller.refresh_local_views();
+        controller.load_discover();
+        controller.load_explore("movie", "Tous");
+
+        controller
+    }
+
+    fn show_toast(self: &Arc<Self>, msg: impl Into<String>) {
+        let text = msg.into();
+        let gen = self.toast_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_toast_message(text.into());
+            }
+        });
+
+        let weak_clear = self.ui_weak.clone();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if ctrl.toast_gen.load(Ordering::Acquire) == gen {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_clear.upgrade() {
+                        ui.set_toast_message("".into());
+                    }
+                });
+            }
+        });
+    }
+
+    fn current_settings(&self) -> UserSettings {
+        self.store
+            .lock()
+            .map(|s| s.typed_settings())
+            .unwrap_or_default()
+    }
+
+    fn enabled_addons(&self) -> Vec<LocalInstalledAddon> {
+        self.store
+            .lock()
+            .map(|s| s.list_public_addons())
+            .unwrap_or_default()
+    }
+
+    fn refresh_local_views(self: &Arc<Self>) {
+        let (addons, library, progress, settings) = {
+            let guard = self.store.lock().unwrap();
+            let addons = guard.list_public_addons();
+            let lib: Vec<LibraryEntry> = guard
+                .list_library()
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            let prog: Vec<ProgressEntry> = guard
+                .list_progress()
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            let settings = guard.typed_settings();
+            (addons, lib, prog, settings)
+        };
+
+        let mpv_info = self.player.check_info();
+
+        let continue_urls: Vec<(usize, String)> = progress
+            .iter()
+            .filter(|p| p.current_time > 5.0)
+            .take(15)
+            .enumerate()
+            .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+        let watchlist_urls: Vec<(usize, String)> = library
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+        let history_urls: Vec<(usize, String)> = progress
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let addon_items: Vec<_> = addons.iter().map(addon_to_item).collect();
+            let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
+            let continue_cards: Vec<_> = progress
+                .iter()
+                .filter(|p| p.current_time > 5.0)
+                .take(15)
+                .map(progress_entry_to_card)
+                .collect();
+            let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
+
+            ui.set_addons(ModelRc::from(Rc::new(VecModel::from(addon_items))));
+            ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
+            ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
+            ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            ui.set_settings(settings_to_ui(&settings, &mpv_info));
+            ui.set_trakt(trakt_to_ui(&settings, ""));
+        });
+
+        self.hydrate_list_urls(continue_urls, CardTarget::Continue);
+        self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
+        self.hydrate_list_urls(history_urls, CardTarget::History);
+    }
+
+    fn load_discover(self: &Arc<Self>) {
+        let addons = self.enabled_addons();
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_discover_loading(true);
+            }
+        });
+
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let mut catalog_specs: Vec<(LocalInstalledAddon, String, String, String)> = Vec::new();
+            for addon in addons.iter().filter(|a| a.enabled) {
+                let addon_name = addon
+                    .manifest
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&addon.id)
+                    .to_string();
+                let Some(catalogs) = addon.manifest.get("catalogs").and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                for cat in catalogs {
+                    let ctype = cat.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let cid = cat.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let cname = cat.get("name").and_then(|v| v.as_str()).unwrap_or(cid);
+                    if ctype.is_empty() || cid.is_empty() {
+                        continue;
+                    }
+                    let label = match ctype {
+                        "movie" => format!("Films · {cname}"),
+                        "series" => format!("Séries · {cname}"),
+                        _ => cname.to_string(),
+                    };
+                    catalog_specs.push((
+                        addon.clone(),
+                        ctype.to_string(),
+                        cid.to_string(),
+                        format!("{label}|{addon_name}"),
+                    ));
+                    if catalog_specs.len() >= 6 {
+                        break;
+                    }
+                }
+                if catalog_specs.len() >= 6 {
+                    break;
+                }
+            }
+
+            let mut rails_data: Vec<(String, String, Vec<CatalogMeta>)> = Vec::new();
+            let mut hero_candidate: Option<CatalogMeta> = None;
+
+            for (addon, ctype, cid, combined_label) in catalog_specs {
+                let (title, sub) = combined_label
+                    .split_once('|')
+                    .unwrap_or((&combined_label, ""));
+                if let Ok(items) = ctrl.stremio.fetch_catalog(&addon, &ctype, &cid, None).await {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    if hero_candidate.is_none() {
+                        hero_candidate = items
+                            .iter()
+                            .find(|m| m.background.is_some() && m.description.is_some())
+                            .cloned()
+                            .or_else(|| items.first().cloned());
+                    }
+                    let batch: Vec<CatalogMeta> = items.into_iter().take(24).collect();
+                    rails_data.push((title.to_string(), sub.to_string(), batch));
+                }
+            }
+
+            let hero_backdrop_url = hero_candidate
+                .as_ref()
+                .and_then(|h| h.background.clone().or_else(|| h.poster.clone()));
+
+            let rail_poster_jobs: Vec<(usize, usize, String)> = rails_data
+                .iter()
+                .enumerate()
+                .flat_map(|(r_idx, (_, _, items))| {
+                    items.iter().enumerate().filter_map(move |(c_idx, m)| {
+                        m.poster
+                            .as_ref()
+                            .filter(|u| !u.is_empty())
+                            .map(|u| (r_idx, c_idx, u.clone()))
+                    })
+                })
+                .collect();
+
+            let weak_ui = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak_ui.upgrade() else {
+                    return;
+                };
+                ui.set_discover_loading(false);
+                if let Some(ref hero) = hero_candidate {
+                    ui.set_hero_item(catalog_meta_to_card(hero));
+                }
+                let ui_rails: Vec<CatalogRailData> = rails_data
+                    .into_iter()
+                    .map(|(title, subtitle, items)| {
+                        let cards: Vec<MediaCardData> =
+                            items.iter().map(catalog_meta_to_card).collect();
+                        CatalogRailData {
+                            title: title.into(),
+                            subtitle: subtitle.into(),
+                            items: ModelRc::from(Rc::new(VecModel::from(cards))),
+                        }
+                    })
+                    .collect();
+                ui.set_discover_rails(ModelRc::from(Rc::new(VecModel::from(ui_rails))));
+            });
+
+            if let Some(bg_url) = hero_backdrop_url {
+                if let Some(decoded) = ctrl.images.fetch_or_load(&bg_url, 1280, 720).await {
+                    let weak_bg = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak_bg.upgrade() {
+                            ui.set_hero_backdrop(decoded_to_slint_image(&decoded));
+                            ui.set_has_hero_backdrop(true);
+                        }
+                    });
+                }
+            }
+
+            for (rail_idx, card_idx, url) in rail_poster_jobs {
+                let images = Arc::clone(&ctrl.images);
+                let weak_p = ctrl.ui_weak.clone();
+                ctrl.rt.spawn(async move {
+                    let Some(decoded) = images.fetch_or_load(&url, 260, 390).await else {
+                        return;
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = weak_p.upgrade() else {
+                            return;
+                        };
+                        let rails = ui.get_discover_rails();
+                        let Some(rail) = rails.row_data(rail_idx) else {
+                            return;
+                        };
+                        let Some(mut item) = rail.items.row_data(card_idx) else {
+                            return;
+                        };
+                        if item.poster_url == url.as_str() {
+                            item.poster = decoded_to_slint_image(&decoded);
+                            item.has_poster = true;
+                            rail.items.set_row_data(card_idx, item);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn hydrate_list_urls(self: &Arc<Self>, jobs: Vec<(usize, String)>, target: CardTarget) {
+        let gen = match target {
+            CardTarget::Explore(g) => g,
+            _ => 0,
+        };
+        for (idx, url) in jobs {
+            let images = Arc::clone(&self.images);
+            let weak = self.ui_weak.clone();
+            let ctrl = Arc::clone(self);
+            self.rt.spawn(async move {
+                let Some(decoded) = images.fetch_or_load(&url, 260, 390).await else {
+                    return;
+                };
+                if let CardTarget::Explore(_) = target {
+                    if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    let model = match target {
+                        CardTarget::Continue => ui.get_continue_items(),
+                        CardTarget::Watchlist => ui.get_watchlist_items(),
+                        CardTarget::History => ui.get_history_items(),
+                        CardTarget::Explore(_) => ui.get_explore_items(),
+                    };
+                    let Some(mut item) = model.row_data(idx) else {
+                        return;
+                    };
+                    if item.poster_url == url.as_str() {
+                        item.poster = decoded_to_slint_image(&decoded);
+                        item.has_poster = true;
+                        model.set_row_data(idx, item);
+                    }
+                });
+            });
+        }
+    }
+
+    fn load_explore(self: &Arc<Self>, media_type: &str, genre: &str) {
+        let gen = self.explore_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let addons = self.enabled_addons();
+        let mtype = media_type.to_string();
+        let genre_str = genre.to_string();
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_explore_loading(true);
+            }
+        });
+
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let extra = if genre_str != "Tous" && !genre_str.is_empty() {
+                Some(json!({ "genre": genre_str }))
+            } else {
+                None
+            };
+
+            let mut results = Vec::new();
+            for addon in addons.iter().filter(|a| a.enabled) {
+                let Some(catalogs) = addon.manifest.get("catalogs").and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                let matching = catalogs.iter().find(|c| {
+                    c.get("type").and_then(|v| v.as_str()) == Some(mtype.as_str())
+                        && (extra.is_none() || catalog_supports_extra(c, "genre"))
+                });
+                let Some(cat) = matching else {
+                    continue;
+                };
+                let Some(cid) = cat.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if let Ok(items) = ctrl
+                    .stremio
+                    .fetch_catalog(addon, &mtype, cid, extra.as_ref())
+                    .await
+                {
+                    results = items;
+                    break;
+                }
+            }
+
+            if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let batch: Vec<CatalogMeta> = results.into_iter().take(60).collect();
+            let poster_jobs: Vec<(usize, String)> = batch
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    m.poster
+                        .as_ref()
+                        .filter(|u| !u.is_empty())
+                        .map(|u| (i, u.clone()))
+                })
+                .collect();
+
+            let weak_ui = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_ui.upgrade() {
+                    let cards: Vec<MediaCardData> =
+                        batch.iter().map(catalog_meta_to_card).collect();
+                    ui.set_explore_loading(false);
+                    ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
+                }
+            });
+            ctrl.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
+        });
+    }
+
+    fn search_explore(self: &Arc<Self>, query: String, media_type: String, genre: String) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.load_explore(&media_type, &genre);
+            return;
+        }
+        let gen = self.explore_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let addons = self.enabled_addons();
+        let ctrl = Arc::clone(self);
+
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(280)).await;
+            if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let weak_load = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_load.upgrade() {
+                    ui.set_explore_loading(true);
+                }
+            });
+
+            let items = ctrl.stremio.search_all_addons(&addons, &trimmed, None).await;
+            if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let batch: Vec<CatalogMeta> = items.into_iter().take(60).collect();
+            let poster_jobs: Vec<(usize, String)> = batch
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    m.poster
+                        .as_ref()
+                        .filter(|u| !u.is_empty())
+                        .map(|u| (i, u.clone()))
+                })
+                .collect();
+
+            let weak_ui = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_ui.upgrade() {
+                    let cards: Vec<MediaCardData> =
+                        batch.iter().map(catalog_meta_to_card).collect();
+                    ui.set_explore_loading(false);
+                    ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
+                }
+            });
+            ctrl.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
+        });
+    }
+
+    fn open_detail_page(self: &Arc<Self>, card: CardOpenInput, auto_play_best: bool) {
+        let gen = self.detail_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let media_id = card.id.clone();
+        let media_type = card.media_type.clone();
+        if media_id.is_empty() {
+            return;
+        }
+
+        let in_lib = self
+            .store
+            .lock()
+            .map(|s| s.is_in_library(&media_type, &media_id))
+            .unwrap_or(false);
+
+        if let Ok(mut d) = self.detail.lock() {
+            *d = Some(DetailContext {
+                media_type: media_type.clone(),
+                media_id: media_id.clone(),
+                meta: None,
+                all_episodes: Vec::new(),
+                selected_episode_id: card.episode_id.clone(),
+                all_streams: Vec::new(),
+                subtitles: Vec::new(),
+            });
+        }
+
+        let weak = self.ui_weak.clone();
+        let initial_input = card.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !auto_play_best {
+                ui.set_current_page("detail".into());
+            }
+            ui.set_detail_media(initial_input.to_card());
+            ui.set_has_detail_poster(false);
+            ui.set_has_detail_backdrop(false);
+            ui.set_detail_in_library(in_lib);
+            ui.set_detail_genres("".into());
+            ui.set_detail_cast("".into());
+            ui.set_detail_runtime("".into());
+            ui.set_detail_loading_meta(true);
+            ui.set_detail_loading_streams(true);
+            ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::<i32>::default())));
+            ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::default())));
+            ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
+            ui.set_detail_quality_filter("all".into());
+            ui.set_detail_lang_filter("all".into());
+        });
+
+        let addons = self.enabled_addons();
+        let settings = self.current_settings();
+        let ctrl = Arc::clone(self);
+        let resume_secs = if card.resume_seconds > 2.0 {
+            Some(card.resume_seconds as f64)
+        } else {
+            None
+        };
+        let requested_ep_id = card.episode_id.clone();
+        let requested_season = card.season;
+        let fallback_poster = card.poster_url.clone();
+
+        self.rt.spawn(async move {
+            let meta_res = ctrl
+                .stremio
+                .fetch_meta(&addons, &media_type, &media_id)
+                .await;
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+
+            let mut target_video_id = media_id.clone();
+
+            if let Ok(meta) = meta_res {
+                let mut season_set = BTreeSet::new();
+                for v in &meta.videos {
+                    if let Some(s) = v.season {
+                        season_set.insert(s as i32);
+                    }
+                }
+                let seasons_list: Vec<i32> = season_set.into_iter().collect();
+                let mut active_season: i32 = 1;
+                let mut season_eps: Vec<EpisodeVideo> = Vec::new();
+
+                if !seasons_list.is_empty() {
+                    active_season =
+                        if requested_season > 0 && seasons_list.contains(&requested_season) {
+                            requested_season
+                        } else if seasons_list.contains(&1) {
+                            1
+                        } else {
+                            seasons_list[0]
+                        };
+                    season_eps = meta
+                        .videos
+                        .iter()
+                        .filter(|v| v.season.unwrap_or(1) as i32 == active_season)
+                        .cloned()
+                        .collect();
+                    season_eps.sort_by_key(|v| v.episode.unwrap_or(0));
+
+                    if !requested_ep_id.is_empty()
+                        && meta.videos.iter().any(|v| v.id == requested_ep_id)
+                    {
+                        target_video_id = requested_ep_id.clone();
+                    } else if let Some(first_ep) = season_eps.first() {
+                        target_video_id = first_ep.id.clone();
+                    }
+                }
+
+                let poster_url = meta.poster.clone().unwrap_or_else(|| fallback_poster.clone());
+                let backdrop_url = meta
+                    .background
+                    .clone()
+                    .or_else(|| meta.poster.clone())
+                    .unwrap_or_default();
+
+                let genres_txt = meta.genres.join(" · ");
+                let cast_txt = meta
+                    .cast
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let runtime_txt = meta.runtime.clone().unwrap_or_default();
+                let selected_ep = target_video_id.clone();
+
+                let meta_title = meta.name.clone();
+                let meta_desc = meta.description.clone().unwrap_or_default();
+                let meta_year = meta.release_info.clone().unwrap_or_default();
+                let meta_rating = meta.imdb_rating.clone().unwrap_or_default();
+                let poster_url_ui = poster_url.clone();
+                let backdrop_url_ui = backdrop_url.clone();
+
+                if let Ok(mut d) = ctrl.detail.lock() {
+                    if let Some(ctx) = d.as_mut() {
+                        ctx.all_episodes = meta.videos.clone();
+                        ctx.meta = Some(meta);
+                        ctx.selected_episode_id = selected_ep.clone();
+                    }
+                }
+
+                let weak_ui = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak_ui.upgrade() else {
+                        return;
+                    };
+                    let mut updated = ui.get_detail_media();
+                    updated.title = meta_title.into();
+                    updated.description = meta_desc.into();
+                    updated.year = meta_year.into();
+                    updated.rating = meta_rating.into();
+                    updated.poster_url = poster_url_ui.into();
+                    updated.backdrop_url = backdrop_url_ui.into();
+
+                    let ui_eps: Vec<_> = season_eps.iter().map(episode_to_item).collect();
+                    ui.set_detail_loading_meta(false);
+                    ui.set_detail_media(updated);
+                    ui.set_detail_genres(genres_txt.into());
+                    ui.set_detail_cast(cast_txt.into());
+                    ui.set_detail_runtime(runtime_txt.into());
+                    ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::from(seasons_list))));
+                    ui.set_detail_selected_season(active_season);
+                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
+                    ui.set_detail_selected_episode_id(selected_ep.into());
+                });
+
+                if !poster_url.is_empty() {
+                    if let Some(decoded) = ctrl.images.fetch_or_load(&poster_url, 320, 480).await {
+                        let weak_p = ctrl.ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_p.upgrade() {
+                                ui.set_detail_poster(decoded_to_slint_image(&decoded));
+                                ui.set_has_detail_poster(true);
+                            }
+                        });
+                    }
+                }
+                if !backdrop_url.is_empty() {
+                    if let Some(decoded) = ctrl.images.fetch_or_load(&backdrop_url, 1280, 720).await
+                    {
+                        let weak_b = ctrl.ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_b.upgrade() {
+                                ui.set_detail_backdrop(decoded_to_slint_image(&decoded));
+                                ui.set_has_detail_backdrop(true);
+                            }
+                        });
+                    }
+                }
+            } else {
+                let weak_ui = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_ui.upgrade() {
+                        ui.set_detail_loading_meta(false);
+                    }
+                });
+            }
+
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+
+            let (streams, subs) = tokio::join!(
+                ctrl.stremio
+                    .fetch_streams(&addons, &media_type, &target_video_id, &settings),
+                ctrl.stremio
+                    .fetch_subtitles(&addons, &media_type, &target_video_id)
+            );
+
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+
+            if let Ok(mut d) = ctrl.detail.lock() {
+                if let Some(ctx) = d.as_mut() {
+                    ctx.all_streams = streams.clone();
+                    ctx.subtitles = subs;
+                }
+            }
+
+            ctrl.apply_stream_filters("all", "all");
+
+            if auto_play_best {
+                if let Some(best_idx) = streams.iter().position(|s| {
+                    matches!(
+                        s.kind,
+                        StreamTransportKind::Http | StreamTransportKind::Hls
+                    )
+                }) {
+                    ctrl.launch_stream_index(best_idx, resume_secs);
+                } else {
+                    let weak_ui = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak_ui.upgrade() {
+                            ui.set_current_page("detail".into());
+                        }
+                    });
+                    ctrl.show_toast("Aucun flux direct jouable trouvé.");
+                }
+            }
+        });
+    }
+
+    fn reload_streams_for_video(self: &Arc<Self>, video_id: String) {
+        let gen = self.detail_gen.load(Ordering::Acquire);
+        let media_type = {
+            let Ok(mut guard) = self.detail.lock() else {
+                return;
+            };
+            let Some(ctx) = guard.as_mut() else {
+                return;
+            };
+            ctx.selected_episode_id = video_id.clone();
+            ctx.all_streams.clear();
+            ctx.media_type.clone()
+        };
+
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_detail_loading_streams(true);
+                ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::default())));
+            }
+        });
+
+        let addons = self.enabled_addons();
+        let settings = self.current_settings();
+        let ctrl = Arc::clone(self);
+
+        self.rt.spawn(async move {
+            let (streams, subs) = tokio::join!(
+                ctrl.stremio
+                    .fetch_streams(&addons, &media_type, &video_id, &settings),
+                ctrl.stremio
+                    .fetch_subtitles(&addons, &media_type, &video_id)
+            );
+            if ctrl.detail_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            if let Ok(mut d) = ctrl.detail.lock() {
+                if let Some(ctx) = d.as_mut() {
+                    ctx.all_streams = streams;
+                    ctx.subtitles = subs;
+                }
+            }
+            ctrl.apply_stream_filters("all", "all");
+        });
+    }
+
+    fn apply_stream_filters(&self, quality_filter: &str, lang_filter: &str) {
+        let filtered: Vec<(usize, ResolvedStream)> = {
+            let Ok(guard) = self.detail.lock() else {
+                return;
+            };
+            let Some(ctx) = guard.as_ref() else {
+                return;
+            };
+            ctx.all_streams
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    if quality_filter != "all" {
+                        let res = s.parsed.resolution.map(|r| r.label()).unwrap_or("");
+                        if !res.eq_ignore_ascii_case(quality_filter) {
+                            return false;
+                        }
+                    }
+                    if lang_filter == "fr" {
+                        let has_fr = s.parsed.languages.iter().any(|l| {
+                            matches!(
+                                l.as_str(),
+                                "FR" | "TRUEFRENCH" | "VFF" | "VFQ" | "MULTI" | "VOSTFR"
+                            )
+                        });
+                        if !has_fr {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .map(|(idx, s)| (idx, s.clone()))
+                .collect()
+        };
+
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                let ui_items: Vec<_> = filtered
+                    .iter()
+                    .map(|(idx, s)| stream_to_item(*idx, s))
+                    .collect();
+                ui.set_detail_loading_streams(false);
+                ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::from(ui_items))));
+            }
+        });
+    }
+
+    fn launch_stream_index(self: &Arc<Self>, stream_idx: usize, start_time: Option<f64>) {
+        let settings = self.current_settings();
+        let (req, session) = {
+            let Ok(guard) = self.detail.lock() else {
+                return;
+            };
+            let Some(ctx) = guard.as_ref() else {
+                return;
+            };
+            let Some(chosen) = ctx.all_streams.get(stream_idx) else {
+                return;
+            };
+            let Some(url) = chosen.stream.url.clone().filter(|u| !u.trim().is_empty()) else {
+                self.show_toast("Ce flux P2P/externe nécessite un débrideur ou un lien HTTP direct.");
+                return;
+            };
+
+            let meta_name = ctx
+                .meta
+                .as_ref()
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| ctx.media_id.clone());
+
+            let current_ep = ctx
+                .all_episodes
+                .iter()
+                .find(|e| e.id == ctx.selected_episode_id)
+                .cloned();
+            let next_ep = current_ep.as_ref().and_then(|cur| {
+                let mut ordered = ctx.all_episodes.clone();
+                ordered.sort_by_key(|e| (e.season.unwrap_or(0), e.episode.unwrap_or(0)));
+                let pos = ordered.iter().position(|e| e.id == cur.id)?;
+                ordered.get(pos + 1).cloned()
+            });
+
+            let title = if let Some(ref ep) = current_ep {
+                format!(
+                    "{meta_name} · S{:02}E{:02} — {}",
+                    ep.season.unwrap_or(1),
+                    ep.episode.unwrap_or(1),
+                    ep.display_title()
+                )
+            } else {
+                meta_name.clone()
+            };
+
+            let mut subs: Vec<MpvExternalSubtitle> = chosen
+                .stream
+                .subtitles
+                .iter()
+                .chain(ctx.subtitles.iter())
+                .map(|s| MpvExternalSubtitle {
+                    url: s.url.clone(),
+                    title: s.title.clone(),
+                    lang: s.lang.clone(),
+                })
+                .collect();
+            subs.truncate(8);
+
+            let headers = chosen
+                .stream
+                .behavior_hints
+                .as_ref()
+                .and_then(|h| h.proxy_headers.as_ref())
+                .map(|p| p.request.clone())
+                .filter(|m| !m.is_empty());
+
+            let alang = match settings.default_audio_language.as_str() {
+                "en" => "eng,en,fre,fra,fr",
+                _ => "fre,fra,fr,eng,en",
+            };
+            let slang = match settings.default_subtitle_language.as_str() {
+                "off" => "",
+                "en" => "eng,en,fre,fra,fr",
+                _ => "fre,fra,fr,eng,en",
+            };
+
+            let req = MpvOpenRequest {
+                url: url.clone(),
+                title,
+                start_time,
+                headers,
+                subtitles: if subs.is_empty() { None } else { Some(subs) },
+                external_window: Some(false),
+                alang: Some(alang.into()),
+                slang: Some(slang.into()),
+                hwdec: Some(settings.hardware_decoding.clone()),
+                tone_mapping: Some(settings.hdr_tone_mapping),
+            };
+
+            let session = ActiveMediaSession {
+                media_type: ctx.media_type.clone(),
+                media_id: ctx.media_id.clone(),
+                name: meta_name,
+                poster: ctx.meta.as_ref().and_then(|m| m.poster.clone()),
+                background: ctx.meta.as_ref().and_then(|m| m.background.clone()),
+                season: current_ep.as_ref().and_then(|e| e.season),
+                episode: current_ep.as_ref().and_then(|e| e.episode),
+                episode_title: current_ep.as_ref().map(|e| e.display_title()),
+                stream_url: url,
+                stream_name: chosen.parsed.clean_title.clone(),
+                next_episode: next_ep,
+                last_saved_at: Instant::now(),
+                last_scrobble_paused: None,
+            };
+
+            (req, session)
+        };
+
+        if let Ok(mut guard) = self.active_session.lock() {
+            *guard = Some(session.clone());
+        }
+        if let Ok(mut guard) = self.last_open_request.lock() {
+            *guard = Some(req.clone());
+        }
+
+        let has_next = session.next_episode.is_some();
+        let next_label = session
+            .next_episode
+            .as_ref()
+            .map(|e| format!("S{:02}E{:02}", e.season.unwrap_or(1), e.episode.unwrap_or(1)))
+            .unwrap_or_default();
+
+        let weak = self.ui_weak.clone();
+        let initial_title = req.title.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_player_open(true);
+                let init_state = playback_state_to_ui(
+                    &MpvPlaybackState {
+                        status: "starting".into(),
+                        title: initial_title,
+                        buffering: true,
+                        ..Default::default()
+                    },
+                    has_next,
+                    &next_label,
+                );
+                ui.set_player_state(init_state);
+            }
+        });
+
+        let player = Arc::clone(&self.player);
+        let ctrl = Arc::clone(self);
+        self.rt.spawn_blocking(move || {
+            let res = player.open(req, "");
+            if !res.ok {
+                if let Some(err) = res.error {
+                    ctrl.show_toast(err);
+                }
+            }
+        });
+    }
+
+    fn persist_progress(&self, state: &MpvPlaybackState) {
+        let Ok(mut guard) = self.active_session.lock() else {
+            return;
+        };
+        let Some(session) = guard.as_mut() else {
+            return;
+        };
+        if state.time_pos <= 2.0 {
+            return;
+        }
+        session.last_saved_at = Instant::now();
+        let payload = json!({
+            "mediaId": session.media_id,
+            "type": session.media_type,
+            "name": session.name,
+            "poster": session.poster,
+            "background": session.background,
+            "season": session.season,
+            "episode": session.episode,
+            "episodeTitle": session.episode_title,
+            "currentTime": state.time_pos,
+            "duration": state.duration,
+            "lastStreamUrl": session.stream_url,
+            "lastStreamName": session.stream_name,
+        });
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.upsert_progress(payload);
+        }
+    }
+
+    fn bind_player_events(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self);
+        self.player.set_event_callback(Arc::new(move |ev| match ev {
+            PlayerEvent::State(state) => {
+                let (has_next, next_label, should_save, scrobble_info) = {
+                    let mut guard = ctrl.active_session.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        let has_next = session.next_episode.is_some();
+                        let next_label = session
+                            .next_episode
+                            .as_ref()
+                            .map(|e| {
+                                format!(
+                                    "S{:02}E{:02}",
+                                    e.season.unwrap_or(1),
+                                    e.episode.unwrap_or(1)
+                                )
+                            })
+                            .unwrap_or_default();
+                        let should_save = state.video_ready
+                            && session.last_saved_at.elapsed() >= Duration::from_secs(10);
+
+                        let mut scrobble_action = None;
+                        if state.video_ready
+                            && state.duration > 30.0
+                            && session.last_scrobble_paused != Some(state.paused)
+                        {
+                            session.last_scrobble_paused = Some(state.paused);
+                            scrobble_action = Some((
+                                if state.paused {
+                                    ScrobbleAction::Pause
+                                } else {
+                                    ScrobbleAction::Start
+                                },
+                                ContentType::from_str_lossy(&session.media_type),
+                                session.media_id.clone(),
+                                session.season,
+                                session.episode,
+                                state.time_pos,
+                                state.duration,
+                            ));
+                        }
+
+                        (has_next, next_label, should_save, scrobble_action)
+                    } else {
+                        (false, String::new(), false, None)
+                    }
+                };
+
+                if should_save {
+                    ctrl.persist_progress(&state);
+                }
+
+                if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
+                    let settings = ctrl.current_settings();
+                    ctrl.rt.spawn(async move {
+                        trakt::scrobble(&settings.trakt, action, mtype, &mid, s, e, pos, dur).await;
+                    });
+                }
+
+                let weak = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        let ui_state = playback_state_to_ui(&state, has_next, &next_label);
+                        ui.set_player_state(ui_state);
+                    }
+                });
+            }
+            PlayerEvent::Closed(state) => {
+                ctrl.persist_progress(&state);
+
+                let (next_ep_opt, scrobble_stop) = {
+                    let guard = ctrl.active_session.lock().unwrap();
+                    if let Some(session) = guard.as_ref() {
+                        (
+                            session.next_episode.clone(),
+                            Some((
+                                ContentType::from_str_lossy(&session.media_type),
+                                session.media_id.clone(),
+                                session.season,
+                                session.episode,
+                                state.time_pos,
+                                state.duration,
+                            )),
+                        )
+                    } else {
+                        (None, None)
+                    }
+                };
+
+                if let Some((mtype, mid, s, e, pos, dur)) = scrobble_stop {
+                    let settings = ctrl.current_settings();
+                    ctrl.rt.spawn(async move {
+                        trakt::scrobble(
+                            &settings.trakt,
+                            ScrobbleAction::Stop,
+                            mtype,
+                            &mid,
+                            s,
+                            e,
+                            pos,
+                            dur,
+                        )
+                        .await;
+                    });
+                }
+
+                let settings = ctrl.current_settings();
+                if state.eof_reached && settings.auto_play_next_episode {
+                    if let Some(next_ep) = next_ep_opt {
+                        ctrl.play_episode_auto(next_ep);
+                        return;
+                    }
+                }
+
+                let weak = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_player_open(false);
+                        ui.window().set_fullscreen(false);
+                        ui.set_is_fullscreen(false);
+                    }
+                });
+                ctrl.refresh_local_views();
+            }
+        }));
+    }
+
+    fn play_episode_auto(self: &Arc<Self>, ep: EpisodeVideo) {
+        let (media_type, ep_id) = {
+            let Ok(mut guard) = self.detail.lock() else {
+                return;
+            };
+            let Some(ctx) = guard.as_mut() else {
+                return;
+            };
+            ctx.selected_episode_id = ep.id.clone();
+            (ctx.media_type.clone(), ep.id.clone())
+        };
+        let addons = self.enabled_addons();
+        let settings = self.current_settings();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let streams = ctrl
+                .stremio
+                .fetch_streams(&addons, &media_type, &ep_id, &settings)
+                .await;
+            let subs = ctrl
+                .stremio
+                .fetch_subtitles(&addons, &media_type, &ep_id)
+                .await;
+            if let Ok(mut d) = ctrl.detail.lock() {
+                if let Some(ctx) = d.as_mut() {
+                    ctx.all_streams = streams.clone();
+                    ctx.subtitles = subs;
+                }
+            }
+            if let Some(best_idx) = streams.iter().position(|s| {
+                matches!(
+                    s.kind,
+                    StreamTransportKind::Http | StreamTransportKind::Hls
+                )
+            }) {
+                ctrl.launch_stream_index(best_idx, None);
+            } else {
+                let weak = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_player_open(false);
+                    }
+                });
+                ctrl.show_toast("Aucun flux trouvé pour l'épisode suivant.");
+            }
+        });
+    }
+
+    fn bind_ui_callbacks(self: &Arc<Self>, ui: &MainWindow) {
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_navigate(move |page| {
+                let page_str = page.to_string();
+                if let Ok(mut prev) = ctrl.previous_page.lock() {
+                    *prev = page_str.clone();
+                }
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_current_page(page);
+                }
+                if page_str == "library" {
+                    ctrl.refresh_local_views();
+                }
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_open_detail(move |card| {
+                if let Some(ui) = weak.upgrade() {
+                    let cur = ui.get_current_page().to_string();
+                    if cur != "detail" {
+                        if let Ok(mut prev) = ctrl.previous_page.lock() {
+                            *prev = cur;
+                        }
+                    }
+                }
+                ctrl.open_detail_page(CardOpenInput::from_card(&card), false);
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_quick_play(move |card| {
+                ctrl.open_detail_page(CardOpenInput::from_card(&card), true);
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_resume_play(move |card| {
+                ctrl.open_detail_page(CardOpenInput::from_card(&card), true);
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_explore_search_changed(move |query| {
+                let (mtype, genre) = weak
+                    .upgrade()
+                    .map(|u| {
+                        (
+                            u.get_explore_type().to_string(),
+                            u.get_explore_genre().to_string(),
+                        )
+                    })
+                    .unwrap_or_else(|| ("movie".into(), "Tous".into()));
+                ctrl.search_explore(query.to_string(), mtype, genre);
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_explore_filter_changed(move |mtype, genre| {
+                ctrl.load_explore(mtype.as_str(), genre.as_str());
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_clear_history(move || {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    store.clear_all_progress();
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast("Historique vidé.");
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_back(move || {
+                let prev = ctrl
+                    .previous_page
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| "discover".into());
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_current_page(prev.into());
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_toggle_library(move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let media = ui.get_detail_media();
+                let mtype = media.media_type.to_string();
+                let mid = media.id.to_string();
+                let now_in = {
+                    let Ok(mut store) = ctrl.store.lock() else {
+                        return;
+                    };
+                    if store.is_in_library(&mtype, &mid) {
+                        store.remove_library(&mtype, &mid);
+                        false
+                    } else {
+                        let _ = store.upsert_library(json!({
+                            "id": mid,
+                            "type": mtype,
+                            "name": media.title.to_string(),
+                            "poster": media.poster_url.to_string(),
+                            "background": media.backdrop_url.to_string(),
+                            "releaseInfo": media.year.to_string(),
+                            "imdbRating": media.rating.to_string(),
+                        }));
+                        true
+                    }
+                };
+                ui.set_detail_in_library(now_in);
+                ctrl.refresh_local_views();
+                ctrl.show_toast(if now_in {
+                    "Ajouté à ma liste."
+                } else {
+                    "Retiré de ma liste."
+                });
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_select_season(move |season| {
+                let eps: Vec<_> = {
+                    let Ok(guard) = ctrl.detail.lock() else {
+                        return;
+                    };
+                    let Some(ctx) = guard.as_ref() else {
+                        return;
+                    };
+                    let mut list: Vec<EpisodeVideo> = ctx
+                        .all_episodes
+                        .iter()
+                        .filter(|e| e.season.unwrap_or(1) as i32 == season)
+                        .cloned()
+                        .collect();
+                    list.sort_by_key(|e| e.episode.unwrap_or(0));
+                    list
+                };
+                let first_id = eps.first().map(|e| e.id.clone()).unwrap_or_default();
+                let ui_eps: Vec<_> = eps.iter().map(episode_to_item).collect();
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
+                    ui.set_detail_selected_episode_id(first_id.clone().into());
+                }
+                if !first_id.is_empty() {
+                    ctrl.reload_streams_for_video(first_id);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_select_episode(move |ep| {
+                ctrl.reload_streams_for_video(ep.id.to_string());
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_play_best(move || {
+                let best_idx = {
+                    let Ok(guard) = ctrl.detail.lock() else {
+                        return;
+                    };
+                    let Some(ctx) = guard.as_ref() else {
+                        return;
+                    };
+                    ctx.all_streams.iter().position(|s| {
+                        matches!(
+                            s.kind,
+                            StreamTransportKind::Http | StreamTransportKind::Hls
+                        )
+                    })
+                };
+                if let Some(idx) = best_idx {
+                    ctrl.launch_stream_index(idx, None);
+                } else {
+                    ctrl.show_toast("Aucun flux direct jouable.");
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_play_stream(move |idx| {
+                if idx >= 0 {
+                    ctrl.launch_stream_index(idx as usize, None);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_filter_streams(move |q, l| {
+                ctrl.apply_stream_filters(q.as_str(), l.as_str());
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_install_addon(move |raw_url| {
+                let url_str = raw_url.trim().to_string();
+                if url_str.is_empty() {
+                    return;
+                }
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_addon_installing(true);
+                }
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.rt.spawn(async move {
+                    let res = c.stremio.fetch_manifest(&url_str).await;
+                    let msg = match res {
+                        Ok((manifest_url, base_url, manifest)) => {
+                            let name = manifest
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Addon")
+                                .to_string();
+                            let saved = c
+                                .store
+                                .lock()
+                                .map(|mut s| s.upsert_addon(manifest_url, base_url, manifest));
+                            match saved {
+                                Ok(Ok(_)) => {
+                                    c.refresh_local_views();
+                                    format!("Addon « {name} » installé.")
+                                }
+                                Ok(Err(e)) => e,
+                                Err(_) => "Erreur de verrouillage store.".into(),
+                            }
+                        }
+                        Err(err) => err,
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            ui.set_addon_installing(false);
+                        }
+                    });
+                    c.show_toast(msg);
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_toggle_addon(move |id, enabled| {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    let _ = store.update_addon(id.as_str(), Some(enabled), None);
+                }
+                ctrl.refresh_local_views();
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_refresh_addon(move |id| {
+                let addon_opt = ctrl
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.find_addon(id.as_str()));
+                let Some(addon) = addon_opt else {
+                    return;
+                };
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn(async move {
+                    match c.stremio.fetch_manifest(&addon.manifest_url).await {
+                        Ok((_, _, manifest)) => {
+                            if let Ok(mut store) = c.store.lock() {
+                                let _ = store.refresh_addon_manifest(&addon.id, manifest);
+                            }
+                            c.refresh_local_views();
+                            c.show_toast("Manifeste rafraîchi.");
+                        }
+                        Err(e) => c.show_toast(e),
+                    }
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_move_addon(move |id, delta| {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    let mut ids: Vec<String> = store
+                        .list_public_addons()
+                        .into_iter()
+                        .map(|a| a.id)
+                        .collect();
+                    if let Some(pos) = ids.iter().position(|x| x == id.as_str()) {
+                        let new_pos = (pos as i32 + delta).clamp(0, ids.len() as i32 - 1) as usize;
+                        if new_pos != pos {
+                            let item = ids.remove(pos);
+                            ids.insert(new_pos, item);
+                            store.reorder_addons(&ids);
+                        }
+                    }
+                }
+                ctrl.refresh_local_views();
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_remove_addon(move |id| {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    store.remove_addon(id.as_str());
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast("Addon supprimé.");
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_restore_cinemeta(move || {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    store.restore_cinemeta_with(None);
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast("Cinemeta restauré.");
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_save_settings(move |s: SettingsData| {
+                let patch = json!({
+                    "preferredQuality": s.preferred_quality.to_string(),
+                    "defaultAudioLanguage": s.default_audio_language.to_string(),
+                    "defaultSubtitleLanguage": s.default_subtitle_language.to_string(),
+                    "subtitleScale": s.subtitle_scale,
+                    "autoPlayNextEpisode": s.auto_play_next_episode,
+                    "hardwareDecoding": s.hardware_decoding.to_string(),
+                    "hdrToneMapping": s.hdr_tone_mapping,
+                });
+                if let Ok(mut store) = ctrl.store.lock() {
+                    store.update_settings(patch);
+                }
+                ctrl.show_toast("Préférences enregistrées.");
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_start_trakt_auth(move |client_id, client_secret| {
+                let cid = client_id.trim().to_string();
+                let csec = client_secret.trim().to_string();
+                if cid.is_empty() || csec.is_empty() {
+                    ctrl.show_toast("Client ID et Client Secret Trakt requis.");
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.rt.spawn(async move {
+                    match trakt::request_device_code(&cid).await {
+                        Ok(dev) => {
+                            let code = dev.user_code.clone();
+                            let url = dev.verification_url.clone();
+                            let w2 = w.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w2.upgrade() {
+                                    let mut tr = ui.get_trakt();
+                                    tr.user_code = code.into();
+                                    tr.verification_url = url.into();
+                                    tr.status_message =
+                                        "En attente d'autorisation dans votre navigateur...".into();
+                                    ui.set_trakt(tr);
+                                }
+                            });
+
+                            let interval = dev.interval.max(4);
+                            let max_polls = (dev.expires_in / interval).min(60);
+                            for _ in 0..max_polls {
+                                tokio::time::sleep(Duration::from_secs(interval)).await;
+                                match trakt::poll_device_token(&cid, &csec, &dev.device_code).await {
+                                    Ok(TraktPollResult::Ok(tok)) => {
+                                        let uname = trakt::fetch_username(&cid, &tok.access_token)
+                                            .await
+                                            .unwrap_or_else(|| "trakt".into());
+                                        if let Ok(mut store) = c.store.lock() {
+                                            store.update_settings(json!({
+                                                "trakt": {
+                                                    "enabled": true,
+                                                    "clientId": cid,
+                                                    "clientSecret": csec,
+                                                    "accessToken": tok.access_token,
+                                                    "refreshToken": tok.refresh_token,
+                                                    "username": uname,
+                                                }
+                                            }));
+                                        }
+                                        c.refresh_local_views();
+                                        c.show_toast("Compte Trakt connecté !");
+                                        return;
+                                    }
+                                    Ok(TraktPollResult::Pending)
+                                    | Ok(TraktPollResult::SlowDown) => continue,
+                                    Ok(TraktPollResult::Expired) | Err(_) => break,
+                                }
+                            }
+                            c.show_toast("Autorisation Trakt expirée.");
+                        }
+                        Err(err) => c.show_toast(err),
+                    }
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_disconnect_trakt(move || {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    store.update_settings(json!({
+                        "trakt": {
+                            "enabled": false,
+                            "clientId": "",
+                            "clientSecret": "",
+                            "accessToken": "",
+                            "refreshToken": "",
+                            "username": "",
+                        }
+                    }));
+                }
+                ctrl.refresh_local_views();
+                ctrl.show_toast("Trakt déconnecté.");
+            });
+        }
+
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_player_close(move || {
+                let state = ctrl.player.get_state();
+                ctrl.persist_progress(&state);
+                let player = Arc::clone(&ctrl.player);
+                ctrl.rt.spawn_blocking(move || {
+                    let _ = player.stop();
+                });
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_player_open(false);
+                    ui.window().set_fullscreen(false);
+                    ui.set_is_fullscreen(false);
+                }
+                ctrl.refresh_local_views();
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_toggle_pause(move || {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.toggle_pause();
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_seek_relative(move |secs| {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.seek(secs as f64, "relative");
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_seek_absolute(move |secs| {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.seek(secs as f64, "absolute");
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_set_volume(move |vol| {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.set_volume(vol as f64);
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_toggle_mute(move || {
+                let muted = p.get_state().muted;
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.set_muted(!muted);
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_select_audio(move |id| {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.set_audio_track(id as i64);
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_select_subtitle(move |id| {
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let val = if id <= 0 { json!("no") } else { json!(id) };
+                    let _ = p2.set_subtitle_track(val);
+                });
+            });
+        }
+        {
+            let p = Arc::clone(&self.player);
+            let rt = self.rt.clone();
+            ui.on_player_cycle_speed(move || {
+                let cur = p.get_state().speed;
+                let next = if cur < 1.15 {
+                    1.25
+                } else if cur < 1.4 {
+                    1.5
+                } else if cur < 1.9 {
+                    2.0
+                } else {
+                    1.0
+                };
+                let p2 = Arc::clone(&p);
+                rt.spawn_blocking(move || {
+                    let _ = p2.set_speed(next);
+                });
+            });
+        }
+        {
+            let weak = ui.as_weak();
+            ui.on_player_toggle_fullscreen(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let next = !ui.get_is_fullscreen();
+                    ui.window().set_fullscreen(next);
+                    ui.set_is_fullscreen(next);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_player_next_episode(move || {
+                let next_ep = ctrl
+                    .active_session
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.next_episode.clone()));
+                if let Some(ep) = next_ep {
+                    ctrl.play_episode_auto(ep);
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_player_open_external(move || {
+                let req_opt = ctrl
+                    .last_open_request
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let Some(mut req) = req_opt else {
+                    return;
+                };
+                let state = ctrl.player.get_state();
+                if state.time_pos > 2.0 {
+                    req.start_time = Some(state.time_pos);
+                }
+                req.external_window = Some(true);
+                let player = Arc::clone(&ctrl.player);
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let res = player.open(req, "");
+                    if !res.ok {
+                        if let Some(e) = res.error {
+                            c.show_toast(e);
+                        }
+                    }
+                });
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_player_open(false);
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CardTarget {
+    Continue,
+    Watchlist,
+    History,
+    Explore(u64),
+}

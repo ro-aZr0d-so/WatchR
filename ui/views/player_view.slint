@@ -1,0 +1,354 @@
+import { Theme } from "../theme.slint";
+import { PlayerStateData } from "../types.slint";
+import { WatchrButton } from "../components/watchr_input.slint";
+
+export component PlayerView inherits Rectangle {
+    in property <image> video-frame;
+    in property <PlayerStateData> state;
+    in property <bool> is-fullscreen: false;
+    in-out property <bool> hud-visible: true;
+    in-out property <bool> tracks-panel-open: false;
+
+    callback close-player();
+    callback toggle-pause();
+    callback seek-relative(float);
+    callback seek-absolute(float);
+    callback set-volume(int);
+    callback toggle-mute();
+    callback select-audio(int);
+    callback select-subtitle(int);
+    callback cycle-speed();
+    callback toggle-fullscreen();
+    callback play-next-episode();
+    callback open-external-mpv();
+
+    background: #000000;
+
+    // Video texture rendered directly by libmpv into the OpenGL FBO
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.video-frame;
+        image-fit: contain;
+    }
+
+    // Center buffering / error notice
+    if root.state.error != "": Rectangle {
+        width: 520px;
+        height: 190px;
+        border-radius: Theme.radius-lg;
+        background: #0e131dee;
+        border-width: 1px;
+        border-color: Theme.danger;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            alignment: center;
+            Text {
+                text: "Erreur de lecture";
+                color: #fca5a5;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.state.error;
+                color: Theme.text-primary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if root.state.install-hint != "": Text {
+                text: root.state.install-hint;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                WatchrButton {
+                    label: "Fermer";
+                    clicked => { root.close-player(); }
+                }
+                WatchrButton {
+                    label: "Lecteur externe mpv";
+                    primary: true;
+                    clicked => { root.open-external-mpv(); }
+                }
+            }
+        }
+    }
+
+    if root.state.error == "" && (!root.state.video-ready || root.state.buffering): Rectangle {
+        width: 240px;
+        height: 46px;
+        border-radius: 23px;
+        background: #0e131dcc;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        Text {
+            text: root.state.cache-percent > 0 ?
+                  ("Mise en cache " + root.state.cache-percent + "%...") :
+                  "Chargement du flux...";
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Keyboard & hover detector
+    focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+
+        key-pressed(event) => {
+            root.hud-visible = true;
+            if event.text == " " {
+                root.toggle-pause();
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.seek-relative(-10.0);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.seek-relative(10.0);
+                return accept;
+            }
+            if event.text == "m" || event.text == "M" {
+                root.toggle-mute();
+                return accept;
+            }
+            if event.text == "f" || event.text == "F" {
+                root.toggle-fullscreen();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                if root.tracks-panel-open {
+                    root.tracks-panel-open = false;
+                } else {
+                    root.close-player();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        TouchArea {
+            moved => {
+                root.hud-visible = true;
+            }
+            clicked => {
+                focus.focus();
+                root.hud-visible = !root.hud-visible;
+            }
+            double-clicked => {
+                root.toggle-fullscreen();
+            }
+        }
+    }
+
+    // Top HUD bar
+    if root.hud-visible: Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 76px;
+        background: @linear-gradient(180deg, #000000cc 0%, #00000000 100%);
+
+        HorizontalLayout {
+            padding: 18px;
+            spacing: 14px;
+
+            WatchrButton {
+                label: "← Quitter";
+                clicked => { root.close-player(); }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.state.title;
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                if root.state.tech-summary != "": Text {
+                    text: root.state.tech-summary;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            if root.state.has-next-episode: WatchrButton {
+                label: "Épisode suivant →";
+                primary: true;
+                clicked => { root.play-next-episode(); }
+            }
+
+            WatchrButton {
+                label: "Pistes (" + root.state.audio-tracks.length + " / " + root.state.subtitle-tracks.length + ")";
+                active: root.tracks-panel-open;
+                clicked => { root.tracks-panel-open = !root.tracks-panel-open; }
+            }
+
+            WatchrButton {
+                label: "mpv externe";
+                clicked => { root.open-external-mpv(); }
+            }
+        }
+    }
+
+    // Track selector drawer
+    if root.hud-visible && root.tracks-panel-open: Rectangle {
+        x: parent.width - 360px;
+        y: 82px;
+        width: 340px;
+        height: Math.min(440px, parent.height - 210px);
+        border-radius: Theme.radius-lg;
+        background: #151c2af2;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        Flickable {
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                width: parent.width;
+
+                Text {
+                    text: "Audio";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+                for tr in root.state.audio-tracks: WatchrButton {
+                    label: (tr.selected ? "✓ " : "") + tr.label;
+                    active: tr.selected;
+                    clicked => { root.select-audio(tr.id); }
+                }
+
+                Rectangle { height: 6px; }
+                Text {
+                    text: "Sous-titres";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+                WatchrButton {
+                    label: (root.state.active-subtitle-id <= 0 ? "✓ " : "") + "Désactivés";
+                    active: root.state.active-subtitle-id <= 0;
+                    clicked => { root.select-subtitle(-1); }
+                }
+                for st in root.state.subtitle-tracks: WatchrButton {
+                    label: (st.selected ? "✓ " : "") + st.label;
+                    active: st.selected;
+                    clicked => { root.select-subtitle(st.id); }
+                }
+            }
+        }
+    }
+
+    // Bottom HUD bar
+    if root.hud-visible: Rectangle {
+        x: 0;
+        y: parent.height - 104px;
+        width: parent.width;
+        height: 104px;
+        background: @linear-gradient(0deg, #000000dd 0%, #00000000 100%);
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            // Seek bar
+            seek-bar := Rectangle {
+                height: 14px;
+                background: transparent;
+
+                Rectangle {
+                    y: 4px;
+                    width: parent.width;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #ffffff33;
+
+                    Rectangle {
+                        width: parent.width * Math.clamp(root.state.progress-ratio, 0.0, 1.0);
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.state.duration > 0.0 {
+                            root.seek-absolute((self.mouse-x / self.width) * root.state.duration);
+                        }
+                    }
+                }
+            }
+
+            // Transport controls
+            HorizontalLayout {
+                spacing: 10px;
+
+                WatchrButton {
+                    label: root.state.paused ? "▶" : "❚❚";
+                    primary: true;
+                    clicked => { root.toggle-pause(); }
+                }
+                WatchrButton {
+                    label: "-10s";
+                    clicked => { root.seek-relative(-10.0); }
+                }
+                WatchrButton {
+                    label: "+10s";
+                    clicked => { root.seek-relative(10.0); }
+                }
+
+                Text {
+                    text: root.state.time-label + " / " + root.state.duration-label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                WatchrButton {
+                    label: root.state.muted ? "🔇 Muet" : ("🔊 " + root.state.volume + "%");
+                    clicked => { root.toggle-mute(); }
+                }
+                WatchrButton {
+                    label: "-";
+                    min-width: 38px;
+                    clicked => { root.set-volume(Math.max(0, root.state.volume - 10)); }
+                }
+                WatchrButton {
+                    label: "+";
+                    min-width: 38px;
+                    clicked => { root.set-volume(Math.min(130, root.state.volume + 10)); }
+                }
+                WatchrButton {
+                    label: root.state.speed + "x";
+                    clicked => { root.cycle-speed(); }
+                }
+                WatchrButton {
+                    label: root.is-fullscreen ? "⤓ Fenêtre" : "⤢ Plein écran";
+                    clicked => { root.toggle-fullscreen(); }
+                }
+            }
+        }
+    }
+}

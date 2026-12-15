@@ -1,0 +1,128 @@
+import { Theme } from "../theme.slint";
+import { MediaCardData } from "../types.slint";
+
+export component MediaCard inherits Rectangle {
+    in property <MediaCardData> item;
+    callback clicked(MediaCardData);
+
+    width: 164px;
+    height: 292px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 8px;
+
+        Rectangle {
+            width: 164px;
+            height: 242px;
+            border-radius: Theme.radius-lg;
+            background: Theme.bg-elevated;
+            border-width: 1.5px;
+            border-color: touch.has-hover ? Theme.accent : Theme.border-subtle;
+            clip: true;
+
+            if root.item.has-poster: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.poster;
+                image-fit: cover;
+            }
+
+            if !root.item.has-poster: VerticalLayout {
+                alignment: center;
+                padding: 12px;
+                Text {
+                    text: root.item.title;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+
+            // Rating badge top-right
+            if root.item.rating != "": Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: rating-txt.preferred-width + 12px;
+                height: 20px;
+                border-radius: 5px;
+                background: #0e131dcc;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                rating-txt := Text {
+                    text: "★ " + root.item.rating;
+                    color: #fbbf24;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Type badge top-left
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: type-txt.preferred-width + 10px;
+                height: 20px;
+                border-radius: 5px;
+                background: #0e131dcc;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                type-txt := Text {
+                    text: root.item.media-type == "series" ? "Série" : "Film";
+                    color: Theme.text-secondary;
+                    font-size: 10px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Bottom progress bar when resuming
+            if root.item.progress-ratio > 0.01: Rectangle {
+                x: 0;
+                y: parent.height - 5px;
+                width: parent.width;
+                height: 5px;
+                background: #000000aa;
+
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width * Math.clamp(root.item.progress-ratio, 0.0, 1.0);
+                    height: parent.height;
+                    background: Theme.accent;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked(root.item);
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                color: touch.has-hover ? Theme.accent-hover : Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.progress-label != "" ? root.item.progress-label : root.item.year;
+                color: root.item.progress-label != "" ? Theme.accent-hover : Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}

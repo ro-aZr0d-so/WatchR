@@ -1,0 +1,371 @@
+use crate::core::image_cache::DecodedImage;
+use crate::core::models::{
+    CatalogMeta, EpisodeVideo, LibraryEntry, ProgressEntry, ResolvedStream, StreamTransportKind,
+    UserSettings,
+};
+use crate::core::store::{resolve_watchr_dirs, LocalInstalledAddon};
+use crate::player::engine::{MpvBinaryInfo, MpvPlaybackState};
+use crate::{
+    AddonItemData, EpisodeItemData, MediaCardData, PlayerStateData, SettingsData, StreamItemData,
+    TrackItemData, TraktStateData,
+};
+use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use std::path::Path;
+use std::rc::Rc;
+
+pub fn format_duration(secs: f64) -> String {
+    if !secs.is_finite() || secs <= 0.0 {
+        return "00:00".into();
+    }
+    let total = secs.floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+pub fn decoded_to_slint_image(decoded: &DecodedImage) -> Image {
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &decoded.rgba,
+        decoded.width,
+        decoded.height,
+    );
+    Image::from_rgba8(buf)
+}
+
+pub fn catalog_meta_to_card(meta: &CatalogMeta) -> MediaCardData {
+    MediaCardData {
+        id: meta.id.as_str().into(),
+        media_type: meta.media_type.as_str().into(),
+        title: meta.name.as_str().into(),
+        year: meta.release_info.as_deref().unwrap_or("").into(),
+        rating: meta.imdb_rating.as_deref().unwrap_or("").into(),
+        poster_url: meta.poster.as_deref().unwrap_or("").into(),
+        poster: Image::default(),
+        has_poster: false,
+        backdrop_url: meta.background.as_deref().unwrap_or("").into(),
+        description: meta.description.as_deref().unwrap_or("").into(),
+        progress_ratio: 0.0,
+        progress_label: "".into(),
+        episode_id: "".into(),
+        season: 0,
+        episode: 0,
+        resume_seconds: 0.0,
+    }
+}
+
+pub fn library_entry_to_card(entry: &LibraryEntry) -> MediaCardData {
+    MediaCardData {
+        id: entry.id.as_str().into(),
+        media_type: entry.media_type.as_str().into(),
+        title: entry.name.as_str().into(),
+        year: entry.release_info.as_deref().unwrap_or("").into(),
+        rating: entry.imdb_rating.as_deref().unwrap_or("").into(),
+        poster_url: entry.poster.as_deref().unwrap_or("").into(),
+        poster: Image::default(),
+        has_poster: false,
+        backdrop_url: entry.background.as_deref().unwrap_or("").into(),
+        description: "".into(),
+        progress_ratio: 0.0,
+        progress_label: "".into(),
+        episode_id: "".into(),
+        season: 0,
+        episode: 0,
+        resume_seconds: 0.0,
+    }
+}
+
+pub fn progress_entry_to_card(entry: &ProgressEntry) -> MediaCardData {
+    let ratio = if entry.duration > 1.0 {
+        (entry.current_time / entry.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let progress_label = match (entry.season, entry.episode) {
+        (Some(s), Some(e)) => format!("S{s:02}E{e:02} · {}", format_duration(entry.current_time)),
+        _ => format!(
+            "{} / {}",
+            format_duration(entry.current_time),
+            format_duration(entry.duration)
+        ),
+    };
+    let episode_id = match (entry.season, entry.episode) {
+        (Some(s), Some(e)) => format!("{}:{s}:{e}", entry.media_id),
+        _ => entry.media_id.clone(),
+    };
+    MediaCardData {
+        id: entry.media_id.as_str().into(),
+        media_type: entry.media_type.as_str().into(),
+        title: entry.name.as_str().into(),
+        year: "".into(),
+        rating: "".into(),
+        poster_url: entry.poster.as_deref().unwrap_or("").into(),
+        poster: Image::default(),
+        has_poster: false,
+        backdrop_url: entry.background.as_deref().unwrap_or("").into(),
+        description: "".into(),
+        progress_ratio: ratio,
+        progress_label: progress_label.into(),
+        episode_id: episode_id.into(),
+        season: entry.season.unwrap_or(0) as i32,
+        episode: entry.episode.unwrap_or(0) as i32,
+        resume_seconds: entry.current_time as f32,
+    }
+}
+
+pub fn episode_to_item(ep: &EpisodeVideo) -> EpisodeItemData {
+    let s = ep.season.unwrap_or(1);
+    let e = ep.episode.unwrap_or(1);
+    let released = ep
+        .released
+        .as_deref()
+        .map(|r| r.chars().take(10).collect::<String>())
+        .unwrap_or_default();
+    EpisodeItemData {
+        id: ep.id.as_str().into(),
+        season: s as i32,
+        episode: e as i32,
+        title: ep.display_title().into(),
+        summary: ep.summary().into(),
+        released: released.into(),
+        code: format!("S{s:02}E{e:02}").into(),
+    }
+}
+
+pub fn stream_to_item(idx: usize, item: &ResolvedStream) -> StreamItemData {
+    let playable = matches!(
+        item.kind,
+        StreamTransportKind::Http | StreamTransportKind::Hls
+    );
+    let transport_label = match item.kind {
+        StreamTransportKind::Http => "HTTP",
+        StreamTransportKind::Hls => "HLS",
+        StreamTransportKind::P2p => "P2P",
+        StreamTransportKind::Youtube => "YouTube",
+        StreamTransportKind::External => "Externe",
+        StreamTransportKind::Unsupported => "Inconnu",
+    };
+    let mut addon_display = item.addon_name.clone();
+    if !item.mirrored_from_addons.is_empty() {
+        addon_display = format!("{addon_display} (+{})", item.mirrored_from_addons.len());
+    }
+    let mut audio_parts = item.parsed.video_codecs.clone();
+    audio_parts.extend(item.parsed.audio_formats.clone());
+
+    StreamItemData {
+        index: idx as i32,
+        title: item.parsed.clean_title.as_str().into(),
+        addon_name: addon_display.into(),
+        resolution: item
+            .parsed
+            .resolution
+            .map(|r| r.label())
+            .unwrap_or("")
+            .into(),
+        hdr: item.parsed.hdr_formats.join(" · ").into(),
+        languages: item.parsed.languages.join(" · ").into(),
+        audio: audio_parts.join(" · ").into(),
+        size_label: item.parsed.size_label.as_deref().unwrap_or("").into(),
+        seeders_label: item
+            .parsed
+            .seeders
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+            .into(),
+        is_torbox: item.parsed.is_torbox,
+        is_cached: item.parsed.is_debrid_cached == Some(true),
+        is_recommended: item.is_recommended,
+        playable,
+        transport_label: transport_label.into(),
+    }
+}
+
+pub fn addon_to_item(addon: &LocalInstalledAddon) -> AddonItemData {
+    let name = addon
+        .manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&addon.id);
+    let version = addon
+        .manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.0.0");
+    let description = addon
+        .manifest
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    AddonItemData {
+        id: addon.id.as_str().into(),
+        name: name.into(),
+        version: version.into(),
+        description: description.into(),
+        enabled: addon.enabled,
+        is_default: addon.is_default,
+        has_secret: addon.has_secret_config.unwrap_or(false),
+        masked_label: addon.masked_label.as_deref().unwrap_or("").into(),
+    }
+}
+
+pub fn playback_state_to_ui(
+    state: &MpvPlaybackState,
+    has_next_episode: bool,
+    next_episode_label: &str,
+) -> PlayerStateData {
+    let ratio = if state.duration > 0.5 {
+        (state.time_pos / state.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let mut tech_parts = Vec::new();
+    if let (Some(w), Some(h)) = (state.video_width, state.video_height) {
+        tech_parts.push(format!("{w}×{h}"));
+    }
+    if let Some(ref vc) = state.video_codec {
+        tech_parts.push(vc.to_uppercase());
+    }
+    if let Some(ref ac) = state.audio_codec {
+        tech_parts.push(ac.to_uppercase());
+    }
+    if let Some(ref hw) = state.hwdec_current {
+        if hw != "no" {
+            tech_parts.push(format!("HW: {hw}"));
+        }
+    }
+
+    let audio_tracks: Vec<TrackItemData> = state
+        .audio_tracks
+        .iter()
+        .map(|t| {
+            let mut parts = Vec::new();
+            if let Some(ref l) = t.lang {
+                parts.push(l.to_uppercase());
+            }
+            if let Some(ref title) = t.title {
+                parts.push(title.clone());
+            }
+            if let Some(ref c) = t.codec {
+                parts.push(c.clone());
+            }
+            if let Some(ref ch) = t.channels {
+                parts.push(ch.clone());
+            }
+            let label = if parts.is_empty() {
+                format!("Piste audio {}", t.id)
+            } else {
+                parts.join(" · ")
+            };
+            TrackItemData {
+                id: t.id as i32,
+                label: label.into(),
+                selected: t.selected,
+            }
+        })
+        .collect();
+
+    let subtitle_tracks: Vec<TrackItemData> = state
+        .subtitle_tracks
+        .iter()
+        .map(|t| {
+            let mut parts = Vec::new();
+            if let Some(ref l) = t.lang {
+                parts.push(l.to_uppercase());
+            }
+            if let Some(ref title) = t.title {
+                parts.push(title.clone());
+            }
+            if t.external {
+                parts.push("Externe".into());
+            }
+            if t.forced {
+                parts.push("Forcé".into());
+            }
+            let label = if parts.is_empty() {
+                format!("Sous-titre {}", t.id)
+            } else {
+                parts.join(" · ")
+            };
+            TrackItemData {
+                id: t.id as i32,
+                label: label.into(),
+                selected: t.selected,
+            }
+        })
+        .collect();
+
+    PlayerStateData {
+        status: state.status.as_str().into(),
+        title: state.title.as_str().into(),
+        video_ready: state.video_ready,
+        time_pos: state.time_pos as f32,
+        duration: state.duration as f32,
+        time_label: format_duration(state.time_pos).into(),
+        duration_label: format_duration(state.duration).into(),
+        progress_ratio: ratio,
+        paused: state.paused,
+        buffering: state.buffering,
+        cache_percent: state.cache_percent.unwrap_or(0) as i32,
+        volume: state.volume as i32,
+        muted: state.muted,
+        speed: state.speed as f32,
+        tech_summary: tech_parts.join(" · ").into(),
+        error: state.error.as_deref().unwrap_or("").into(),
+        install_hint: state.install_hint.as_deref().unwrap_or("").into(),
+        audio_tracks: ModelRc::from(Rc::new(VecModel::from(audio_tracks))),
+        subtitle_tracks: ModelRc::from(Rc::new(VecModel::from(subtitle_tracks))),
+        active_audio_id: state.active_audio_id.unwrap_or(-1) as i32,
+        active_subtitle_id: state.active_subtitle_id.unwrap_or(-1) as i32,
+        has_next_episode,
+        next_episode_label: next_episode_label.into(),
+    }
+}
+
+pub fn settings_to_ui(settings: &UserSettings, mpv_info: &MpvBinaryInfo) -> SettingsData {
+    let (config_dir, data_dir) = resolve_watchr_dirs(Path::new("/tmp"));
+    SettingsData {
+        preferred_quality: settings.preferred_quality.as_str().into(),
+        default_audio_language: settings.default_audio_language.as_str().into(),
+        default_subtitle_language: settings.default_subtitle_language.as_str().into(),
+        subtitle_scale: settings.subtitle_scale as i32,
+        auto_play_next_episode: settings.auto_play_next_episode,
+        hardware_decoding: settings.hardware_decoding.as_str().into(),
+        hdr_tone_mapping: settings.hdr_tone_mapping,
+        libmpv_available: mpv_info.available,
+        libmpv_path: mpv_info.binary_path.as_deref().unwrap_or("").into(),
+        libmpv_hint: mpv_info.install_hint.as_str().into(),
+        config_path: config_dir.join("settings.json").to_string_lossy().as_ref().into(),
+        data_path: data_dir.join("state.json").to_string_lossy().as_ref().into(),
+    }
+}
+
+pub fn trakt_to_ui(settings: &UserSettings, status_message: &str) -> TraktStateData {
+    let t = &settings.trakt;
+    let connected = t.enabled && !t.access_token.trim().is_empty();
+    TraktStateData {
+        enabled: t.enabled,
+        connected,
+        username: t.username.as_str().into(),
+        client_id: t.client_id.as_str().into(),
+        client_secret: t.client_secret.as_str().into(),
+        user_code: SharedString::default(),
+        verification_url: SharedString::default(),
+        status_message: status_message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_mm_ss_and_hh_mm_ss() {
+        assert_eq!(format_duration(0.0), "00:00");
+        assert_eq!(format_duration(125.9), "02:05");
+        assert_eq!(format_duration(3661.0), "01:01:01");
+    }
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WatchR
+Comment=Lecteur streaming natif WatchR (Rust + Slint + libmpv)
+Exec=watchr-rust %U
+Icon=watchr
+Categories=AudioVideo;Video;Player;
+Terminal=false
+StartupWMClass=watchr-rust

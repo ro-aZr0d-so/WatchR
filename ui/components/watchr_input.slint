@@ -1,0 +1,93 @@
+import { Theme } from "../theme.slint";
+
+export component WatchrInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> password: false;
+    callback accepted(string);
+    callback edited(string);
+
+    height: 40px;
+    background: Theme.bg-elevated;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border-subtle;
+    clip: true;
+
+    if root.text == "" && root.placeholder != "": Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        color: Theme.text-primary;
+        font-size: 13px;
+        single-line: true;
+        input-type: root.password ? InputType.password : InputType.text;
+        accepted => {
+            root.accepted(self.text);
+        }
+        edited => {
+            root.edited(self.text);
+        }
+    }
+}
+
+export component WatchrButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> disabled: false;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    min-width: 84px;
+    border-radius: Theme.radius-md;
+    background: root.disabled ? Theme.bg-elevated :
+                root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent) :
+                root.danger ? (touch.has-hover ? #dc2626 : Theme.danger-soft) :
+                root.active ? Theme.accent-soft :
+                (touch.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    border-width: 1px;
+    border-color: root.primary ? transparent :
+                  root.danger ? #ef444444 :
+                  root.active ? Theme.accent :
+                  Theme.border-subtle;
+    opacity: root.disabled ? 0.5 : 1.0;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.primary ? #ffffff :
+                   root.active ? Theme.accent-hover :
+                   root.danger ? #fca5a5 :
+                   Theme.text-primary;
+            font-size: 13px;
+            font-weight: root.primary || root.active ? 700 : 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

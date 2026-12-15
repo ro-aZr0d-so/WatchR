@@ -1,0 +1,167 @@
+import { Theme } from "../theme.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 42px;
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.bg-elevated : transparent);
+    border-width: 1px;
+    border-color: root.active ? #f2542655 : transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: start;
+
+        Text {
+            text: root.icon;
+            font-size: 15px;
+            color: root.active ? Theme.accent-hover : Theme.text-secondary;
+            vertical-alignment: center;
+            width: 20px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <string> current-page: "discover";
+    in property <bool> libmpv-ready: true;
+    callback navigate(string);
+
+    width: 224px;
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+
+        // Brand Header
+        HorizontalLayout {
+            height: 44px;
+            spacing: 10px;
+            padding-left: 4px;
+            alignment: start;
+
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 9px;
+                background: @linear-gradient(135deg, Theme.accent 0%, #c83310 100%);
+                Text {
+                    text: "▶";
+                    color: #ffffff;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: "WatchR";
+                    color: Theme.text-primary;
+                    font-size: 17px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: "RUST NATIVE";
+                    color: Theme.accent-hover;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 1.2px;
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        NavItem {
+            icon: "✦";
+            label: "Découvrir";
+            active: root.current-page == "discover";
+            clicked => { root.navigate("discover"); }
+        }
+        NavItem {
+            icon: "⌕";
+            label: "Explorer";
+            active: root.current-page == "explore";
+            clicked => { root.navigate("explore"); }
+        }
+        NavItem {
+            icon: "♥";
+            label: "Bibliothèque";
+            active: root.current-page == "library";
+            clicked => { root.navigate("library"); }
+        }
+        NavItem {
+            icon: "◫";
+            label: "Addons";
+            active: root.current-page == "addons";
+            clicked => { root.navigate("addons"); }
+        }
+        NavItem {
+            icon: "⚙";
+            label: "Paramètres";
+            active: root.current-page == "settings";
+            clicked => { root.navigate("settings"); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // libmpv status pill
+        Rectangle {
+            height: 40px;
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.libmpv-ready ? Theme.success : Theme.danger;
+                }
+
+                Text {
+                    text: root.libmpv-ready ? "libmpv OpenGL prêt" : "libmpv absent";
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

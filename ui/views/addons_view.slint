@@ -1,0 +1,155 @@
+import { Theme } from "../theme.slint";
+import { AddonItemData } from "../types.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+
+export component AddonsView inherits Rectangle {
+    in-out property <string> manifest-url-input: "";
+    in property <[AddonItemData]> addons;
+    in property <bool> installing: false;
+
+    callback install-addon(string);
+    callback toggle-addon(string, bool);
+    callback refresh-addon(string);
+    callback move-addon(string, int);
+    callback remove-addon(string);
+    callback restore-cinemeta();
+
+    background: Theme.bg-primary;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 20px;
+            width: parent.width;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Addons Stremio";
+                    color: Theme.text-primary;
+                    font-size: 24px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                WatchrButton {
+                    label: "Restaurer Cinemeta";
+                    clicked => { root.restore-cinemeta(); }
+                }
+            }
+
+            // Install form
+            Rectangle {
+                height: 82px;
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    WatchrInput {
+                        horizontal-stretch: 1;
+                        text <=> root.manifest-url-input;
+                        placeholder: "Collez l'URL du manifeste (https://.../manifest.json ou stremio://...)";
+                        accepted(u) => { root.install-addon(u); }
+                    }
+                    WatchrButton {
+                        label: root.installing ? "Installation..." : "Installer l'addon";
+                        primary: true;
+                        disabled: root.installing || root.manifest-url-input == "";
+                        clicked => { root.install-addon(root.manifest-url-input); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+                for addon in root.addons: Rectangle {
+                    min-height: 86px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: addon.enabled ? Theme.border-subtle : #ffffff08;
+                    opacity: addon.enabled ? 1.0 : 0.65;
+
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: addon.name;
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "v" + addon.version;
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                if addon.has-secret: Text {
+                                    text: "· " + addon.masked-label;
+                                    color: Theme.success;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: addon.description;
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            WatchrButton {
+                                label: "↑";
+                                min-width: 36px;
+                                clicked => { root.move-addon(addon.id, -1); }
+                            }
+                            WatchrButton {
+                                label: "↓";
+                                min-width: 36px;
+                                clicked => { root.move-addon(addon.id, 1); }
+                            }
+                            WatchrButton {
+                                label: addon.enabled ? "Activé" : "Désactivé";
+                                active: addon.enabled;
+                                clicked => { root.toggle-addon(addon.id, !addon.enabled); }
+                            }
+                            if !addon.has-secret: WatchrButton {
+                                label: "↻";
+                                min-width: 38px;
+                                clicked => { root.refresh-addon(addon.id); }
+                            }
+                            if !addon.is-default: WatchrButton {
+                                label: "Supprimer";
+                                danger: true;
+                                clicked => { root.remove-addon(addon.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

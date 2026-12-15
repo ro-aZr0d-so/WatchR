@@ -1,0 +1,157 @@
+import { Theme } from "../theme.slint";
+import { StreamItemData } from "../types.slint";
+
+component BadgePill inherits Rectangle {
+    in property <string> text;
+    in property <color> bg: Theme.bg-elevated;
+    in property <color> fg: Theme.text-secondary;
+
+    height: 22px;
+    width: lbl.preferred-width + 14px;
+    border-radius: 5px;
+    background: root.bg;
+
+    lbl := Text {
+        text: root.text;
+        color: root.fg;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component StreamRow inherits Rectangle {
+    in property <StreamItemData> stream;
+    callback clicked(int);
+
+    height: 76px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+    border-width: 1px;
+    border-color: root.stream.is-recommended ? #f2542688 :
+                  (touch.has-hover ? Theme.border-strong : Theme.border-subtle);
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 14px;
+
+        // Left quality / TorBox column
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            width: 96px;
+
+            BadgePill {
+                text: root.stream.resolution != "" ? root.stream.resolution : root.stream.transport-label;
+                bg: root.stream.resolution == "4K" ? Theme.purple-soft :
+                    root.stream.resolution == "1080p" ? Theme.info-soft :
+                    Theme.bg-elevated;
+                fg: root.stream.resolution == "4K" ? #d8b4fe :
+                    root.stream.resolution == "1080p" ? #7dd3fc :
+                    Theme.text-secondary;
+            }
+
+            if root.stream.is-torbox: BadgePill {
+                text: root.stream.is-cached ? "⚡ TorBox" : "⏳ TorBox";
+                bg: root.stream.is-cached ? Theme.success-soft : Theme.warning-soft;
+                fg: root.stream.is-cached ? #86efac : #fcd34d;
+            }
+        }
+
+        // Middle details
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                if root.stream.is-recommended: BadgePill {
+                    text: "★ RECOMMANDÉ";
+                    bg: Theme.accent-soft;
+                    fg: Theme.accent-hover;
+                }
+
+                Text {
+                    text: root.stream.title;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                if root.stream.addon-name != "": Text {
+                    text: root.stream.addon-name;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if root.stream.languages != "": BadgePill {
+                    text: root.stream.languages;
+                    bg: Theme.accent-soft;
+                    fg: Theme.accent-hover;
+                }
+                if root.stream.hdr != "": BadgePill {
+                    text: root.stream.hdr;
+                    bg: Theme.warning-soft;
+                    fg: #fcd34d;
+                }
+                if root.stream.audio != "": Text {
+                    text: root.stream.audio;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if root.stream.size-label != "": Text {
+                    text: "💾 " + root.stream.size-label;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if root.stream.seeders-label != "": Text {
+                    text: "👤 " + root.stream.seeders-label;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Play indicator
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: root.stream.playable ? (touch.has-hover ? Theme.accent : Theme.bg-elevated) : Theme.bg-elevated;
+                Text {
+                    text: root.stream.playable ? "▶" : "↗";
+                    color: root.stream.playable ? #ffffff : Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked(root.stream.index);
+        }
+    }
+}
