@@ -1662,7 +1662,6 @@ impl LocalStandaloneStore {
         Ok(normalized.into_iter().map(|(_, item)| item).collect())
     }
 
-    #[cfg(test)]
     pub fn remove_progress(&mut self, key: &str) -> bool {
         let before = self.state.progress.len();
         self.state.progress.retain(|existing| {

@@ -538,9 +538,11 @@ impl AppController {
             .any(|p| p.media_id == media_id && p.season.is_none() && p.watched)
     }
 
-    /// Persists a movie as fully watched, then reflects it on the detail page and Discover preview.
-    pub(super) fn mark_movie_watched(self: &Arc<Self>, card: &MediaCardData) {
+    /// Marks a movie watched (full progress entry) or unwatched (entry removed), then reflects
+    /// it on the detail page and Discover preview.
+    pub(super) fn set_movie_watched(self: &Arc<Self>, card: &MediaCardData, watched: bool) {
         let media_id = card.id.to_string();
+        let key = format!("{}:{media_id}", card.media_type);
         let payload = json!({
             "mediaId": media_id,
             "type": card.media_type.as_str(),
@@ -553,12 +555,14 @@ impl AppController {
         });
         let ctrl = Arc::clone(self);
         self.store_worker.enqueue(move || {
-            let saved = ctrl
-                .store
-                .lock()
-                .ok()
-                .and_then(|mut s| s.upsert_progress(payload).ok())
-                .is_some();
+            let saved = ctrl.store.lock().ok().is_some_and(|mut s| {
+                if watched {
+                    s.upsert_progress(payload).is_ok()
+                } else {
+                    s.remove_progress(&key);
+                    true
+                }
+            });
             if !saved {
                 ctrl.show_toast("Impossible d'enregistrer la progression.");
                 return;
@@ -569,15 +573,19 @@ impl AppController {
                     return;
                 };
                 if ui.get_detail_media().id == media_id.as_str() {
-                    ui.set_detail_watched(true);
+                    ui.set_detail_watched(watched);
                     ui.set_detail_can_resume(false);
                 }
                 if c.preview.lock().is_ok_and(|p| p.media_id == media_id) {
-                    ui.set_explore_preview_watched(true);
+                    ui.set_explore_preview_watched(watched);
                 }
             });
             ctrl.refresh_local_views();
-            ctrl.show_toast("Marqué comme vu.");
+            ctrl.show_toast(if watched {
+                "Marqué comme vu."
+            } else {
+                "Marqué comme non vu."
+            });
         });
     }
 

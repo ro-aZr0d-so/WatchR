@@ -37,7 +37,7 @@ export component ExploreView inherits Rectangle {
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
     callback preview-trailer();
-    callback mark-watched(MediaCardData);
+    callback toggle-watched(MediaCardData);
 
     property <bool> split-preview: root.width >= 980px;
     property <bool> compact: root.width < 760px;
@@ -412,13 +412,9 @@ export component ExploreView inherits Rectangle {
                     if root.preview.media-type == "movie": IconButton {
                         size: 44px;
                         icon: @image-url("../../assets/icons/eye.svg");
-                        label: root.preview-watched ? "Déjà vu" : "Marquer comme vu";
+                        label: root.preview-watched ? "Marquer comme non vu" : "Marquer comme vu";
                         active: root.preview-watched;
-                        clicked => {
-                            if (!root.preview-watched) {
-                                root.mark-watched(root.preview);
-                            }
-                        }
+                        clicked => { root.toggle-watched(root.preview); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {
