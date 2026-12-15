@@ -22,6 +22,7 @@ export component DetailView inherits Rectangle {
     in property <[StreamItemData]> streams;
     in-out property <string> quality-filter: "all";
     in-out property <string> lang-filter: "all";
+    in-out property <string> sort-mode: "default";
 
     callback go-back();
     callback toggle-library();
@@ -29,7 +30,7 @@ export component DetailView inherits Rectangle {
     callback select-episode(EpisodeItemData);
     callback play-best-stream();
     callback play-stream(int);
-    callback filter-streams(string, string);
+    callback filter-streams(string, string, string);
 
     background: Theme.bg-primary;
 
@@ -260,7 +261,7 @@ export component DetailView inherits Rectangle {
                     active: root.quality-filter == "all";
                     clicked => {
                         root.quality-filter = "all";
-                        root.filter-streams(root.quality-filter, root.lang-filter);
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
                     }
                 }
                 WatchrButton {
@@ -268,7 +269,7 @@ export component DetailView inherits Rectangle {
                     active: root.quality-filter == "4K";
                     clicked => {
                         root.quality-filter = "4K";
-                        root.filter-streams(root.quality-filter, root.lang-filter);
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
                     }
                 }
                 WatchrButton {
@@ -276,7 +277,7 @@ export component DetailView inherits Rectangle {
                     active: root.quality-filter == "1080p";
                     clicked => {
                         root.quality-filter = "1080p";
-                        root.filter-streams(root.quality-filter, root.lang-filter);
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
                     }
                 }
                 WatchrButton {
@@ -284,7 +285,14 @@ export component DetailView inherits Rectangle {
                     active: root.lang-filter == "fr";
                     clicked => {
                         root.lang-filter = root.lang-filter == "fr" ? "all" : "fr";
-                        root.filter-streams(root.quality-filter, root.lang-filter);
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                    }
+                }
+                WatchrButton {
+                    label: "Tri : " + (root.sort-mode == "quality" ? "Qualité" : root.sort-mode == "size" ? "Taille" : root.sort-mode == "seeders" ? "Seeders" : "Recommandé");
+                    clicked => {
+                        root.sort-mode = root.sort-mode == "default" ? "quality" : root.sort-mode == "quality" ? "size" : root.sort-mode == "size" ? "seeders" : "default";
+                        root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
                     }
                 }
             }
