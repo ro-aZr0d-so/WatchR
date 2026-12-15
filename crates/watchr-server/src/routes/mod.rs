@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod me;
+mod sync;
 
 use axum::Router;
 use axum::http::{HeaderValue, Method, header};
@@ -17,6 +18,8 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me::get_me).patch(me::patch_me))
+        .route("/sync/pull", get(sync::pull))
+        .route("/sync/push", post(sync::push))
         .route(
             "/admin/invites",
             post(admin::create_invite).get(admin::list_invites),
