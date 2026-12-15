@@ -343,8 +343,8 @@ pub fn settings_to_ui(settings: &UserSettings, mpv_info: &MpvBinaryInfo) -> Sett
         libmpv_available: mpv_info.available,
         libmpv_path: mpv_info.binary_path.as_deref().unwrap_or("").into(),
         libmpv_hint: mpv_info.install_hint.as_str().into(),
-        config_path: config_dir.join("settings.json").to_string_lossy().as_ref().into(),
-        data_path: data_dir.join("state.json").to_string_lossy().as_ref().into(),
+        config_path: config_dir.to_string_lossy().as_ref().into(),
+        data_path: data_dir.join("watchr.db").to_string_lossy().as_ref().into(),
     }
 }
 

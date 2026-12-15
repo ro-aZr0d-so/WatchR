@@ -307,8 +307,8 @@ export component SettingsView inherits Rectangle {
                             font-size: 13px;
                             wrap: word-wrap;
                         }
-                        Text { text: "Réglages : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
-                        Text { text: "Données : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+                        Text { text: "Base SQLite : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+                        Text { text: "Dossier config : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
                     }
                 }
 
@@ -352,8 +352,13 @@ export component SettingsView inherits Rectangle {
                     title: "Lecteur";
                     ShortcutRow { keys: "Espace"; action: "Lecture / pause"; }
                     ShortcutRow { keys: "←  /  →"; action: "Reculer / avancer de 10 s"; }
-                    ShortcutRow { keys: "M"; action: "Couper le son"; }
+                    ShortcutRow { keys: "↑  /  ↓"; action: "Volume +5 % / -5 %"; }
+                    ShortcutRow { keys: "M"; action: "Couper / rétablir le son"; }
                     ShortcutRow { keys: "F"; action: "Plein écran"; }
+                    ShortcutRow { keys: "A"; action: "Changer de piste audio"; }
+                    ShortcutRow { keys: "S"; action: "Changer de sous-titres"; }
+                    ShortcutRow { keys: "Z  /  X"; action: "Décalage sous-titres (-0.1 s / +0.1 s)"; }
+                    ShortcutRow { keys: "N"; action: "Épisode suivant"; }
                     ShortcutRow { keys: "Échap"; action: "Fermer le panneau ou le lecteur"; }
                 }
 
