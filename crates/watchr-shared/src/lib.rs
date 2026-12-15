@@ -1,0 +1,133 @@
+//! Types exchanged between the WatchR desktop client and `watchr-server`.
+//!
+//! Serde only, so the client can depend on it without pulling any server crate.
+//! Structs that carry a password or a token deliberately do not derive `Debug`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    User,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::User => "user",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "admin" => Some(Role::Admin),
+            "user" => Some(Role::User),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserPrefs {
+    pub audio_language: Option<String>,
+    pub subtitle_language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub id: i64,
+    pub username: String,
+    /// Shareable handle, `Pseudo#1234`.
+    pub friend_code: String,
+    pub role: Role,
+    pub avatar_url: Option<String>,
+    pub prefs: UserPrefs,
+    pub invisible: bool,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RegisterRequest {
+    pub invite_code: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+/// Body of `/api/auth/refresh` and `/api/auth/logout`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TokenPair {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub token_type: String,
+    /// Access token lifetime in seconds.
+    pub expires_in: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AuthResponse {
+    pub tokens: TokenPair,
+    pub user: UserProfile,
+}
+
+/// Absent fields are left unchanged; `avatar_url: ""` clears the avatar.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PatchMeRequest {
+    pub avatar_url: Option<String>,
+    pub prefs: Option<UserPrefs>,
+    pub invisible: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreateInviteRequest {
+    pub role: Option<Role>,
+    pub expires_in_hours: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invite {
+    pub code: String,
+    pub role: Role,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub used_at: Option<i64>,
+    pub used_by: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiError {
+    /// Stable machine-readable code (`unauthorized`, `conflict`…).
+    pub error: String,
+    pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_and_prefs_wire_format() {
+        assert_eq!(serde_json::to_string(&Role::Admin).unwrap(), "\"admin\"");
+        let prefs: UserPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs, UserPrefs::default());
+        let patch: PatchMeRequest = serde_json::from_str(r#"{"invisible":true}"#).unwrap();
+        assert_eq!(patch.invisible, Some(true));
+        assert!(patch.avatar_url.is_none() && patch.prefs.is_none());
+    }
+}

@@ -1,0 +1,97 @@
+use std::net::SocketAddr;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use tracing_subscriber::EnvFilter;
+use watchr_server::{AppState, Config, app, bootstrap, db, util::now_ms};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn")),
+        )
+        .init();
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            tracing::error!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let cfg = Config::from_env()?;
+    let pool = db::connect(&cfg.database_path).await.map_err(|err| {
+        format!(
+            "cannot open database {}: {err}",
+            cfg.database_path.display()
+        )
+    })?;
+
+    let configured = cfg.bootstrap_invite.as_deref();
+    match bootstrap::ensure_bootstrap_invite(&pool, configured).await {
+        Ok(Some(_)) if configured.is_some() => {
+            tracing::warn!("no account yet: register the admin with WATCHR_BOOTSTRAP_INVITE")
+        }
+        // The one secret deliberately logged: without it nobody can create the first account.
+        Ok(Some(code)) => tracing::warn!(
+            "no account yet: register the admin with invite code {code} (single use, valid 7 days)"
+        ),
+        Ok(None) => {}
+        Err(_) => return Err("cannot prepare the bootstrap invite".into()),
+    }
+
+    tokio::spawn(purge_expired_tokens(pool.clone()));
+
+    let bind = cfg.bind;
+    let state = AppState::new(pool, cfg)?;
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .map_err(|err| format!("cannot listen on {bind}: {err}"))?;
+    tracing::info!(%bind, "watchr-server listening");
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(|err| format!("server error: {err}"))
+}
+
+async fn purge_expired_tokens(pool: sqlx::SqlitePool) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        if let Err(err) = sqlx::query("DELETE FROM refresh_tokens WHERE expires_at < ?1")
+            .bind(now_ms())
+            .execute(&pool)
+            .await
+        {
+            tracing::warn!(error = %err, "refresh token purge failed");
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+    tracing::info!("shutting down");
+}

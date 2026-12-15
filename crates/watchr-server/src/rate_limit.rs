@@ -1,0 +1,93 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use axum::extract::ConnectInfo;
+use axum::http::{Extensions, HeaderMap};
+
+use crate::error::{AppError, AppResult};
+
+const WINDOW: Duration = Duration::from_secs(60);
+
+/// Fixed-window attempt counter per client IP, for the auth endpoints.
+/// shortcut: in-memory and per-process, fine for one self-hosted instance; move to a shared store if the server is ever replicated.
+pub struct RateLimiter {
+    per_window: u32,
+    hits: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+}
+
+impl RateLimiter {
+    pub fn new(per_window: u32) -> Self {
+        Self {
+            per_window,
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn check(&self, ip: Option<IpAddr>) -> AppResult<()> {
+        let Some(ip) = ip else { return Ok(()) };
+        let now = Instant::now();
+        let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        if hits.len() > 10_000 {
+            hits.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
+        }
+        let entry = hits.entry(ip).or_insert((now, 0));
+        if now.duration_since(entry.0) >= WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        if entry.1 > self.per_window {
+            Err(AppError::TooManyRequests)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Peer address, or the first `X-Forwarded-For` hop when the proxy is trusted.
+pub fn client_ip(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Option<IpAddr> {
+    if trust_proxy {
+        let forwarded = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .and_then(|v| v.trim().parse().ok());
+        if forwarded.is_some() {
+            return forwarded;
+        }
+    }
+    ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_after_the_quota_per_ip() {
+        let limiter = RateLimiter::new(2);
+        let a: IpAddr = "10.0.0.1".parse().unwrap();
+        let b: IpAddr = "10.0.0.2".parse().unwrap();
+        assert!(limiter.check(Some(a)).is_ok());
+        assert!(limiter.check(Some(a)).is_ok());
+        assert!(matches!(
+            limiter.check(Some(a)),
+            Err(AppError::TooManyRequests)
+        ));
+        assert!(limiter.check(Some(b)).is_ok());
+        assert!(limiter.check(None).is_ok());
+    }
+
+    #[test]
+    fn forwarded_header_is_ignored_unless_trusted() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.9, 10.0.0.1".parse().unwrap());
+        let ext = Extensions::new();
+        assert_eq!(client_ip(&ext, &headers, false), None);
+        assert_eq!(
+            client_ip(&ext, &headers, true),
+            Some("203.0.113.9".parse().unwrap())
+        );
+    }
+}

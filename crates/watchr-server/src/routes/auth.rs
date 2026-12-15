@@ -1,0 +1,215 @@
+use axum::Json;
+use axum::extract::State;
+use axum::http::{Extensions, HeaderMap, StatusCode};
+use watchr_shared::{AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, Role, TokenPair};
+
+use super::me::load_profile;
+use crate::AppState;
+use crate::auth::{
+    hash_password, hash_refresh_token, issue_tokens, revoke_family, verify_password,
+};
+use crate::bootstrap::normalize_invite;
+use crate::error::{AppError, AppResult, is_unique_violation};
+use crate::rate_limit::client_ip;
+use crate::util::{friend_tag, now_ms};
+
+const PASSWORD_MIN: usize = 8;
+const PASSWORD_MAX: usize = 256;
+
+fn throttle(state: &AppState, ext: &Extensions, headers: &HeaderMap) -> AppResult<()> {
+    state
+        .limiter
+        .check(client_ip(ext, headers, state.cfg.trust_proxy))
+}
+
+pub(super) fn validate_username(raw: &str) -> AppResult<&str> {
+    let name = raw.trim();
+    let valid_chars = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !(3..=24).contains(&name.len()) || !valid_chars {
+        return Err(AppError::BadRequest(
+            "username: 3-24 characters among letters, digits, '_', '-' and '.'",
+        ));
+    }
+    Ok(name)
+}
+
+fn validate_password(password: &str) -> AppResult<()> {
+    if (PASSWORD_MIN..=PASSWORD_MAX).contains(&password.chars().count()) {
+        Ok(())
+    } else {
+        Err(AppError::BadRequest("password: 8-256 characters"))
+    }
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<RegisterRequest>,
+) -> AppResult<(StatusCode, Json<AuthResponse>)> {
+    throttle(&state, &ext, &headers)?;
+    let username = validate_username(&req.username)?.to_string();
+    validate_password(&req.password)?;
+    let code = normalize_invite(&req.invite_code);
+    // Hash before opening the transaction so the write lock is held briefly.
+    let password_hash = hash_password(req.password).await?;
+
+    let now = now_ms();
+    let mut tx = state.db.begin().await?;
+    let role: Option<String> = sqlx::query_scalar(
+        "UPDATE invite_codes SET used_at = ?1
+         WHERE code = ?2 AND used_at IS NULL AND expires_at > ?1
+         RETURNING role",
+    )
+    .bind(now)
+    .bind(&code)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let role = role
+        .as_deref()
+        .and_then(Role::parse)
+        .ok_or(AppError::BadRequest("invalid, used or expired invite code"))?;
+
+    let inserted = sqlx::query_scalar(
+        "INSERT INTO users (username, friend_code, password_hash, role, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+    )
+    .bind(&username)
+    .bind(format!("{username}#{}", friend_tag()?))
+    .bind(password_hash)
+    .bind(role.as_str())
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await;
+    let user_id: i64 = match inserted {
+        Ok(id) => id,
+        // Dropping `tx` rolls back, so the invite stays usable.
+        Err(err) if is_unique_violation(&err) => {
+            return Err(AppError::Conflict("username already taken"));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    sqlx::query("UPDATE invite_codes SET used_by = ?1 WHERE code = ?2")
+        .bind(user_id)
+        .bind(&code)
+        .execute(&mut *tx)
+        .await?;
+    let tokens = issue_tokens(&mut tx, &state, user_id, role, None).await?;
+    tx.commit().await?;
+
+    tracing::info!(user_id, role = role.as_str(), "account created");
+    let user = load_profile(&state.db, user_id).await?;
+    Ok((StatusCode::CREATED, Json(AuthResponse { tokens, user })))
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> AppResult<Json<AuthResponse>> {
+    throttle(&state, &ext, &headers)?;
+    let row: Option<(i64, String, String)> =
+        sqlx::query_as("SELECT id, password_hash, role FROM users WHERE username = ?1")
+            .bind(req.username.trim())
+            .fetch_optional(&state.db)
+            .await?;
+    let ok = verify_password(req.password, row.as_ref().map(|r| r.1.clone())).await?;
+    let (user_id, role) = match row {
+        Some((id, _, role)) if ok => (id, Role::parse(&role).unwrap_or(Role::User)),
+        _ => return Err(AppError::Unauthorized),
+    };
+
+    let tokens = {
+        let mut conn = state.db.acquire().await?;
+        issue_tokens(&mut conn, &state, user_id, role, None).await?
+    };
+    let user = load_profile(&state.db, user_id).await?;
+    Ok(Json(AuthResponse { tokens, user }))
+}
+
+pub async fn refresh(
+    State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<RefreshRequest>,
+) -> AppResult<Json<TokenPair>> {
+    throttle(&state, &ext, &headers)?;
+    let hash = hash_refresh_token(req.refresh_token.trim());
+    let now = now_ms();
+    let mut tx = state.db.begin().await?;
+
+    // Claim the token atomically: two concurrent refreshes cannot both succeed.
+    let claimed: Option<(i64, String)> = sqlx::query_as(
+        "UPDATE refresh_tokens SET revoked_at = ?1
+         WHERE token_hash = ?2 AND revoked_at IS NULL AND expires_at > ?1
+         RETURNING user_id, family_id",
+    )
+    .bind(now)
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((user_id, family)) = claimed else {
+        let replayed: Option<(i64, String)> = sqlx::query_as(
+            "SELECT user_id, family_id FROM refresh_tokens
+             WHERE token_hash = ?1 AND revoked_at IS NOT NULL",
+        )
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((user_id, family)) = replayed {
+            revoke_family(&mut tx, &family).await?;
+            tx.commit().await?;
+            tracing::warn!(user_id, "refresh token replayed: session revoked");
+        }
+        return Err(AppError::Unauthorized);
+    };
+
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = ?1")
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let role = role
+        .as_deref()
+        .and_then(Role::parse)
+        .ok_or(AppError::Unauthorized)?;
+    let tokens = issue_tokens(&mut tx, &state, user_id, role, Some(family)).await?;
+    tx.commit().await?;
+    Ok(Json(tokens))
+}
+
+/// Ends the session the refresh token belongs to. Always 204, known token or not.
+pub async fn logout(
+    State(state): State<AppState>,
+    Json(req): Json<RefreshRequest>,
+) -> AppResult<StatusCode> {
+    let family: Option<String> =
+        sqlx::query_scalar("SELECT family_id FROM refresh_tokens WHERE token_hash = ?1")
+            .bind(hash_refresh_token(req.refresh_token.trim()))
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(family) = family {
+        let mut conn = state.db.acquire().await?;
+        revoke_family(&mut conn, &family).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn username_and_password_rules() {
+        assert_eq!(validate_username("  Neo_1.x ").unwrap(), "Neo_1.x");
+        for bad in ["ab", "has space", "tag#1234", "é-accent", &"a".repeat(25)] {
+            assert!(validate_username(bad).is_err(), "{bad}");
+        }
+        assert!(validate_password("1234567").is_err());
+        assert!(validate_password("12345678").is_ok());
+        assert!(validate_password(&"p".repeat(257)).is_err());
+    }
+}
