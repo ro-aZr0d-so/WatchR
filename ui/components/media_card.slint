@@ -4,6 +4,7 @@ import { MediaCardData } from "../types.slint";
 export component MediaCard inherits Rectangle {
     in property <MediaCardData> item;
     in property <bool> selected: false;
+    in property <bool> focused: false;
     in property <length> card-width: 164px;
     in property <bool> show-play: false;
     in property <bool> show-dismiss: false;
@@ -24,8 +25,8 @@ export component MediaCard inherits Rectangle {
             height: root.poster-height;
             border-radius: Theme.radius-lg;
             background: Theme.bg-elevated;
-            border-width: root.selected ? 3px : 1.5px;
-            border-color: root.selected || touch.has-hover ? Theme.accent : Theme.border-subtle;
+            border-width: root.selected || root.focused ? 3px : 1.5px;
+            border-color: root.focused ? #ffffff : (root.selected || touch.has-hover ? Theme.accent : Theme.border-subtle);
             drop-shadow-blur: root.selected ? 18px : 0px;
             drop-shadow-color: Theme.accent-glow;
             clip: true;

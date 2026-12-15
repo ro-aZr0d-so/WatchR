@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
-import { MediaCard } from "../components/media_card.slint";
+import { PosterGrid } from "../components/poster_grid.slint";
 import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { PillTabs, PillSelect, PageTitle } from "../components/kit.slint";
 
@@ -192,32 +192,15 @@ export component LibraryView inherits Rectangle {
             }
         }
 
-        if root.items.length > 0: Flickable {
+        if root.items.length > 0: PosterGrid {
             vertical-stretch: 1;
-            content-height: grid.height;
-
-            grid := Rectangle {
-                width: parent.width;
-                property <length> gap: root.phone ? 10px : 14px;
-                property <length> target-cell: root.phone ? 128px : (root.width >= 1800px ? 196px : 168px);
-                property <int> cols: Math.max(2, Math.floor((self.width + self.gap) / self.target-cell));
-                property <length> card-w: Math.max(106px, Math.floor(((self.width - (self.cols - 1) * self.gap) / self.cols) / 1px) * 1px);
-                property <length> row-h: Math.round(self.card-w * 1.48 / 1px) * 1px + 62px;
-                property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
-                height: self.rows * self.row-h + 16px;
-
-                for item[idx] in root.items: MediaCard {
-                    card-width: grid.card-w;
-                    x: Math.mod(idx, grid.cols) * (grid.card-w + grid.gap);
-                    y: Math.floor(idx / grid.cols) * grid.row-h;
-                    item: item;
-                    clicked(m) => {
-                        if root.active-tab == "history" {
-                            root.resume-play(m);
-                        } else {
-                            root.open-detail(m);
-                        }
-                    }
+            items: root.items;
+            phone: root.phone;
+            activated(m) => {
+                if root.active-tab == "history" {
+                    root.resume-play(m);
+                } else {
+                    root.open-detail(m);
                 }
             }
         }

@@ -196,6 +196,13 @@ export component MainWindow inherits Window {
     callback player-switch-stream(int);
     callback player-adjust(string, float);
 
+    // Pages without their own FocusScope (PosterGrid) hand keyboard focus back to main-focus.
+    changed current-page => {
+        if (root.current-page != "explore" && root.current-page != "library") {
+            main-focus.focus();
+        }
+    }
+
     public function restore-focus() {
         main-focus.focus();
     }
@@ -212,6 +219,10 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
+                return accept;
+            }
+            if !root.player-open && event.text == Key.Escape && root.current-page == "detail" {
+                root.detail-back();
                 return accept;
             }
             reject
