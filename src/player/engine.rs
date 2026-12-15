@@ -185,7 +185,6 @@ pub struct EmbeddedMpvPlayer {
     lib: Option<Arc<LibMpv>>,
     load_error: Option<String>,
     gl_error: Mutex<Option<String>>,
-    win32_hwnd: Mutex<Option<isize>>,
     handle: Mutex<Option<HandlePtr>>,
     render_ctx: Mutex<Option<RenderCtxPtr>>,
     state: Arc<Mutex<MpvPlaybackState>>,
@@ -211,7 +210,6 @@ impl EmbeddedMpvPlayer {
             lib,
             load_error,
             gl_error: Mutex::new(None),
-            win32_hwnd: Mutex::new(None),
             handle: Mutex::new(None),
             render_ctx: Mutex::new(None),
             state: Arc::new(Mutex::new(MpvPlaybackState::default())),
@@ -239,21 +237,12 @@ impl EmbeddedMpvPlayer {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn set_win32_hwnd(&self, hwnd: isize) {
-        if let Ok(mut guard) = self.win32_hwnd.lock() {
-            *guard = Some(hwnd);
-        }
-    }
-
-    #[allow(dead_code)]
     pub fn report_gl_error(&self, err: String) {
         if let Ok(mut guard) = self.gl_error.lock() {
             *guard = Some(err);
         }
     }
 
-    #[allow(dead_code)]
     pub fn has_active_playback(&self) -> bool {
         self.active_playback.load(Ordering::Acquire)
     }
@@ -272,19 +261,14 @@ impl EmbeddedMpvPlayer {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// Initializes the in-process libmpv instance once (idle=yes, vo=libmpv on Linux, vo=gpu on Windows).
+    /// Initializes the in-process libmpv instance once (idle=yes, vo=libmpv).
     /// NEVER spawns any external window.
-    pub fn ensure_initialized(self: &Arc<Self>, win32_hwnd: Option<isize>) -> Result<(), String> {
+    pub fn ensure_initialized(self: &Arc<Self>) -> Result<(), String> {
         let lib = self.lib.as_ref().ok_or_else(|| {
             self.load_error
                 .clone()
                 .unwrap_or_else(|| "libmpv introuvable sur ce système.".into())
         })?;
-
-        if let Some(hwnd) = win32_hwnd {
-            self.set_win32_hwnd(hwnd);
-        }
-        let effective_hwnd = win32_hwnd.or_else(|| self.win32_hwnd.lock().ok().and_then(|g| *g));
 
         let mut h_guard = self.handle.lock().map_err(|_| "Verrou libmpv corrompu")?;
         if h_guard.is_some() {
@@ -294,7 +278,6 @@ impl EmbeddedMpvPlayer {
         let raw = lib.create()?;
 
         // Core embedded single-window configuration (hardware decoding + full codecs, zero external window)
-        let _ = effective_hwnd;
         lib.set_option_string(raw, "vo", "libmpv")?;
         let _ = lib.set_option_string(raw, "video-timing-offset", "0");
 
@@ -352,8 +335,7 @@ impl EmbeddedMpvPlayer {
         Ok(())
     }
 
-    /// Initializes the OpenGL render context on the active GL thread (GTK GLArea realize).
-    #[allow(dead_code)]
+    /// Initializes the OpenGL render context on the active GL thread.
     pub unsafe fn init_opengl_context(
         self: &Arc<Self>,
         get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
@@ -361,7 +343,7 @@ impl EmbeddedMpvPlayer {
         wl_display: *mut c_void,
         x11_display: *mut c_void,
     ) -> Result<(), String> {
-        self.ensure_initialized(None)?;
+        self.ensure_initialized()?;
         let lib = self.lib.as_ref().ok_or("libmpv non chargé")?;
         let raw_handle = self
             .handle
@@ -389,8 +371,7 @@ impl EmbeddedMpvPlayer {
         Ok(())
     }
 
-    /// Renders the current libmpv frame directly into the bound OpenGL FBO inside GtkGLArea.
-    #[allow(dead_code)]
+    /// Renders the current libmpv frame directly into the bound OpenGL FBO.
     pub unsafe fn render_opengl(
         &self,
         fbo: c_int,
@@ -912,7 +893,7 @@ impl EmbeddedMpvPlayer {
             }
         }
 
-        if let Err(err) = self.ensure_initialized(None) {
+        if let Err(err) = self.ensure_initialized() {
             let hint = libmpv_install_hint();
             if let Ok(mut s) = self.state.lock() {
                 *s = MpvPlaybackState {
@@ -1164,13 +1145,6 @@ impl EmbeddedMpvPlayer {
         self.with_handle(|lib, h| lib.command(h, &["cycle", "pause"]))
     }
 
-    #[allow(dead_code)]
-    pub fn set_paused(&self, paused: bool) -> MpvActionResult {
-        self.with_handle(|lib, h| {
-            lib.set_property_string(h, "pause", if paused { "yes" } else { "no" })
-        })
-    }
-
     pub fn seek(&self, seconds: f64, mode: &str) -> MpvActionResult {
         if !seconds.is_finite() {
             return MpvActionResult {
@@ -1232,7 +1206,6 @@ impl EmbeddedMpvPlayer {
         res
     }
 
-    #[allow(dead_code)]
     pub fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult {
         let clamped = if delay_secs.is_finite() {
             delay_secs.clamp(-60.0, 60.0)
@@ -1250,25 +1223,6 @@ impl EmbeddedMpvPlayer {
         res
     }
 
-    #[allow(dead_code)]
-    pub fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult {
-        let clamped = if delay_secs.is_finite() {
-            delay_secs.clamp(-10.0, 10.0)
-        } else {
-            0.0
-        };
-        let val = format!("{clamped:.2}");
-        let res = self.with_handle(|lib, h| lib.set_property_string(h, "audio-delay", &val));
-        if res.ok {
-            if let Ok(mut s) = self.state.lock() {
-                s.audio_delay = clamped;
-            }
-            self.emit_state_now();
-        }
-        res
-    }
-
-    #[allow(dead_code)]
     pub fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
         let clamped = clamp_sub_scale(scale);
         let val = format!("{clamped:.2}");
@@ -1280,139 +1234,6 @@ impl EmbeddedMpvPlayer {
             self.emit_state_now();
         }
         res
-    }
-
-    #[allow(dead_code)]
-    pub fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
-        let clamped = pos.clamp(0, 100);
-        let val = clamped.to_string();
-        let res = self.with_handle(|lib, h| lib.set_property_string(h, "sub-pos", &val));
-        if res.ok {
-            if let Ok(mut s) = self.state.lock() {
-                s.sub_pos = clamped;
-            }
-            self.emit_state_now();
-        }
-        res
-    }
-
-    #[allow(dead_code)]
-    pub fn add_external_subtitle(
-        &self,
-        raw_url: &str,
-        title: Option<&str>,
-        lang: Option<&str>,
-        select: bool,
-        api_base: &str,
-    ) -> MpvActionResult {
-        let safe_url = match validate_stream_url(raw_url, api_base) {
-            Ok(u) => u,
-            Err(e) => {
-                return MpvActionResult {
-                    ok: false,
-                    error: Some(e),
-                    install_hint: None,
-                    state: None,
-                };
-            }
-        };
-        let label = format_subtitle_label(lang, title);
-        let flags = if select { "select" } else { "auto" };
-        let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
-        let mut res = self.with_handle(|lib, h| {
-            if let Some(l) = clean_lang {
-                lib.command_async(h, 0, &["sub-add", &safe_url, flags, &label, l])
-            } else {
-                lib.command_async(h, 0, &["sub-add", &safe_url, flags, &label])
-            }
-        });
-        if let Some(err) = res.error.take() {
-            res.error = Some(crate::core::store::scrub_secrets_from_text(&err, &safe_url));
-        }
-        res
-    }
-
-    #[allow(dead_code)]
-    pub fn open_m3u_playlist(
-        &self,
-        raw_url: &str,
-        title: &str,
-        api_base: &str,
-    ) -> MpvActionResult {
-        let safe_url = match validate_stream_url(raw_url, api_base) {
-            Ok(u) => u,
-            Err(e) => {
-                return MpvActionResult {
-                    ok: false,
-                    error: Some(e),
-                    install_hint: None,
-                    state: None,
-                };
-            }
-        };
-        let _ = self.stop();
-        let clean_title: String = title
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
-            .take(60)
-            .collect();
-        let display_title = if clean_title.trim().is_empty() {
-            "WatchR".to_string()
-        } else {
-            clean_title.trim().to_string()
-        };
-        let path = std::env::temp_dir().join("watchr-stream.m3u");
-        let content = format!("#EXTM3U\n#EXTINF:-1,{display_title}\n{safe_url}\n");
-        if let Err(err) = std::fs::write(&path, content) {
-            return MpvActionResult {
-                ok: false,
-                error: Some(format!("Impossible d'écrire la playlist .m3u : {err}")),
-                install_hint: None,
-                state: None,
-            };
-        }
-
-        let path_str = path.to_string_lossy().into_owned();
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "start", "", &path_str]);
-            c
-        } else if cfg!(target_os = "macos") {
-            let mut c = Command::new("open");
-            c.arg(&path);
-            c
-        } else {
-            let mut c = Command::new("xdg-open");
-            c.arg(&path);
-            c
-        };
-
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        match cmd.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                MpvActionResult {
-                    ok: true,
-                    error: None,
-                    install_hint: None,
-                    state: None,
-                }
-            }
-            Err(err) => MpvActionResult {
-                ok: false,
-                error: Some(format!(
-                    "Impossible d'ouvrir la playlist .m3u ({}) : {err}",
-                    path.display()
-                )),
-                install_hint: None,
-                state: None,
-            },
-        }
     }
 
     pub fn stop(&self) -> MpvActionResult {

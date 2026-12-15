@@ -7,22 +7,66 @@ APPDIR="$ROOT_DIR/build/AppDir"
 DIST_DIR="$ROOT_DIR/dist"
 OUT="$DIST_DIR/WatchR-rust-x86_64.AppImage"
 TOOLS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/watchr-appimage"
-APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+
+RUNTIME_VERSION="20251108"
+RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64"
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "Erreur : AppImage uniquement sous Linux." >&2; exit 1; }
 command -v cargo >/dev/null || { echo "Erreur : cargo introuvable." >&2; exit 1; }
+command -v sha256sum >/dev/null || { echo "Erreur : sha256sum introuvable." >&2; exit 1; }
 
-APPIMAGETOOL="$(command -v appimagetool || true)"
-if [[ -z "$APPIMAGETOOL" ]]; then
-  APPIMAGETOOL="$TOOLS_DIR/appimagetool-x86_64.AppImage"
-  if [[ ! -x "$APPIMAGETOOL" ]]; then
-    echo "[WatchR] Téléchargement d'appimagetool..."
-    mkdir -p "$TOOLS_DIR"
-    curl -fsSL -o "$APPIMAGETOOL.part" "$APPIMAGETOOL_URL"
-    chmod +x "$APPIMAGETOOL.part"
-    mv "$APPIMAGETOOL.part" "$APPIMAGETOOL"
+verify_sha256() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  actual="$(sha256sum "$file" | awk '{print $1}')"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Erreur : somme SHA-256 invalide pour $file (attendu $expected, obtenu $actual)." >&2
+    return 1
   fi
-fi
+}
+
+fetch_verified() {
+  local url="$1"
+  local dest="$2"
+  local expected_sha="$3"
+  local executable="${4:-0}"
+
+  if [[ -f "$dest" ]]; then
+    if verify_sha256 "$dest" "$expected_sha"; then
+      if [[ "$executable" == "1" ]]; then
+        chmod +x "$dest"
+      fi
+      return 0
+    fi
+    echo "[WatchR] Cache corrompu pour $(basename "$dest"), re-téléchargement..." >&2
+    rm -f "$dest"
+  fi
+
+  command -v curl >/dev/null || { echo "Erreur : curl introuvable pour télécharger $url." >&2; exit 1; }
+  echo "[WatchR] Téléchargement de $(basename "$dest")..."
+  mkdir -p "$(dirname "$dest")"
+  curl -fsSL -o "${dest}.part" "$url"
+  if ! verify_sha256 "${dest}.part" "$expected_sha"; then
+    rm -f "${dest}.part"
+    exit 1
+  fi
+  if [[ "$executable" == "1" ]]; then
+    chmod +x "${dest}.part"
+  fi
+  mv "${dest}.part" "$dest"
+}
+
+APPIMAGETOOL="$TOOLS_DIR/appimagetool-${APPIMAGETOOL_VERSION}-x86_64.AppImage"
+fetch_verified "$APPIMAGETOOL_URL" "$APPIMAGETOOL" "$APPIMAGETOOL_SHA256" 1
+
+RUNTIME_FILE="$TOOLS_DIR/runtime-${RUNTIME_VERSION}-x86_64"
+fetch_verified "$RUNTIME_URL" "$RUNTIME_FILE" "$RUNTIME_SHA256" 0
 
 echo "[WatchR] Compilation release..."
 cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
@@ -52,6 +96,6 @@ chmod 755 "$APPDIR/AppRun"
 echo "[WatchR] Génération de $OUT..."
 rm -f "$OUT"
 # --appimage-extract-and-run avoids needing FUSE (CI containers, fresh installs).
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"
+ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"

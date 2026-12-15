@@ -201,7 +201,7 @@ pub fn stream_priority_tier(item: &ResolvedStream) -> u8 {
 }
 
 /// Builds a `magnet:?xt=urn:btih:...` URI for raw P2P Stremio streams (`infoHash` + `sources`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_magnet_uri(stream: &StremioStream, display_name: &str) -> Option<String> {
     let hash = stream
         .info_hash

@@ -1034,7 +1034,7 @@ fn read_legacy_json(path: &Path) -> Option<LocalStateFile> {
 }
 
 impl LocalStandaloneStore {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn open(app_data_dir: &Path) -> Self {
         Self::open_at(
             &app_data_dir.join("watchr.db"),
@@ -1638,7 +1638,7 @@ impl LocalStandaloneStore {
         Ok(normalized.into_iter().map(|(_, item)| item).collect())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn remove_progress(&mut self, key: &str) -> bool {
         let before = self.state.progress.len();
         self.state.progress.retain(|existing| {

@@ -19,15 +19,6 @@ pub enum ContentType {
 }
 
 impl ContentType {
-    #[allow(dead_code)]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ContentType::Movie => "movie",
-            ContentType::Series => "series",
-            ContentType::Other => "movie",
-        }
-    }
-
     pub fn from_str_lossy(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "series" | "tv" | "show" => ContentType::Series,
@@ -270,22 +261,16 @@ pub struct ParsedStreamMetadata {
     pub resolution_score: i32,
     pub hdr_formats: Vec<String>,
     pub video_codecs: Vec<String>,
-    #[allow(dead_code)]
-    pub source_type: Option<String>,
     pub audio_formats: Vec<String>,
     pub languages: Vec<String>,
     pub size_label: Option<String>,
     pub size_bytes: u64,
     pub seeders: Option<u32>,
-    #[allow(dead_code)]
-    pub release_group: Option<String>,
     pub clean_title: String,
-    #[allow(dead_code)]
-    pub container: Option<String>,
     pub is_torbox: bool,
     pub is_debrid_cached: Option<bool>,
     pub debrid_label: Option<String>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub filename: Option<String>,
     pub not_web_ready: bool,
 }

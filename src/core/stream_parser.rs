@@ -41,13 +41,6 @@ static RE_480P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b480p\b").u
 static RE_CAM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(cam|hdcam|ts|telesync|hdts)\b").unwrap());
 
-static RE_REMUX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bremux\b").unwrap());
-static RE_BLURAY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(bluray|blu-ray|bdrip|brrip)\b").unwrap());
-static RE_WEBDL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bweb-?dl\b").unwrap());
-static RE_WEBRIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bwebrip\b").unwrap());
-static RE_HDTV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bhdtv\b").unwrap());
-
 static RE_DV: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(dv|dovi|dolby[\s._-]?vision)\b").unwrap());
 static RE_HDR10_PLUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bhdr10\+").unwrap());
@@ -75,15 +68,6 @@ static RE_71: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:\b|ddp?|ac3|aac)7\.1\b").unwrap());
 static RE_51: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:\b|ddp?|ac3|aac)5\.1\b").unwrap());
-
-static RE_CONTAINER_MP4: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.(mp4|m4v)\b").unwrap());
-static RE_CONTAINER_WEBM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.webm\b").unwrap());
-static RE_CONTAINER_MKV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.mkv\b").unwrap());
-static RE_CONTAINER_AVI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.avi\b").unwrap());
-static RE_CONTAINER_TS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.(m2ts|ts)\b").unwrap());
 
 static RE_TRUEFRENCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bTRUEFRENCH\b").unwrap());
 static RE_VFF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bVFF\b").unwrap());
@@ -120,8 +104,6 @@ static RE_SIZE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_SEEDERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:👤|👥|\bseeds?\s*:|\bs\s*:)\s*(\d+)").unwrap());
-static RE_RELEASE_GROUP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:⚙️|🔍|🏴‍☠️)\s*([^\n|•]+)").unwrap());
 
 pub fn format_bytes(bytes: u64) -> String {
     if bytes == 0 {
@@ -273,20 +255,6 @@ pub fn parse_stream_metadata(
         (None, 0)
     };
 
-    let source_type = if RE_REMUX.is_match(&combined) {
-        Some("REMUX".into())
-    } else if RE_BLURAY.is_match(&combined) {
-        Some("BLURAY".into())
-    } else if RE_WEBDL.is_match(&combined) {
-        Some("WEB-DL".into())
-    } else if RE_WEBRIP.is_match(&combined) {
-        Some("WEBRIP".into())
-    } else if RE_HDTV.is_match(&combined) {
-        Some("HDTV".into())
-    } else {
-        None
-    };
-
     let mut hdr_formats = Vec::new();
     if RE_DV.is_match(&combined) {
         hdr_formats.push("DV".into());
@@ -335,24 +303,6 @@ pub fn parse_stream_metadata(
     } else if RE_51.is_match(&combined) {
         audio_formats.push("5.1".into());
     }
-
-    let container_inspect = format!(
-        "{raw_filename} {raw_body} {}",
-        raw_url.split('?').next().unwrap_or("")
-    );
-    let container = if RE_CONTAINER_MP4.is_match(&container_inspect) {
-        Some("mp4".into())
-    } else if RE_CONTAINER_WEBM.is_match(&container_inspect) {
-        Some("webm".into())
-    } else if RE_CONTAINER_MKV.is_match(&container_inspect) {
-        Some("mkv".into())
-    } else if RE_CONTAINER_AVI.is_match(&container_inspect) {
-        Some("avi".into())
-    } else if RE_CONTAINER_TS.is_match(&container_inspect) {
-        Some("ts".into())
-    } else {
-        None
-    };
 
     let mut languages = Vec::new();
     let mut add_lang = |l: &str| {
@@ -423,20 +373,6 @@ pub fn parse_stream_metadata(
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u32>().ok());
 
-    let release_group = RE_RELEASE_GROUP
-        .captures(raw_body)
-        .and_then(|c| c.get(1))
-        .map(|m| {
-            let trimmed = m
-                .as_str()
-                .split(['🇫', '🇬', '🇺', '🇪', '🇩', '🇮', '🇯'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            trimmed.to_string()
-        })
-        .filter(|s| !s.is_empty());
-
     let first_line = raw_body
         .lines()
         .map(str::trim)
@@ -470,18 +406,16 @@ pub fn parse_stream_metadata(
         resolution_score,
         hdr_formats,
         video_codecs,
-        source_type,
         audio_formats,
         languages,
         size_label,
         size_bytes,
         seeders,
-        release_group,
         clean_title,
-        container,
         is_torbox,
         is_debrid_cached,
         debrid_label,
+        #[cfg(test)]
         filename: (!raw_filename.is_empty()).then(|| raw_filename.to_string()),
         not_web_ready,
     }

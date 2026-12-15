@@ -1,0 +1,730 @@
+mod backup;
+mod calendar;
+mod callbacks;
+mod catalog;
+mod deep_link;
+mod detail;
+mod playback;
+mod trakt_sync;
+
+pub use deep_link::{parse_cli_deep_links, DeepLink};
+
+use crate::core::image_cache::ImageCache;
+use crate::core::models::{
+    CatalogMeta, EpisodeVideo, LibraryEntry, MetaDetail, ProgressEntry, ResolvedStream,
+    SubtitleItem, UserSettings,
+};
+use crate::core::store::{scrub_secrets_from_text, LocalInstalledAddon, LocalStandaloneStore};
+use crate::core::stremio::StremioClient;
+use crate::player::engine::{EmbeddedMpvPlayer, MpvOpenRequest};
+use crate::ui_bridge::formatters::{
+    addon_to_item, library_entry_to_card, progress_entry_to_card, settings_to_ui, trakt_to_ui,
+};
+use crate::{AddonItemData, MainWindow, MediaCardData};
+use serde_json::json;
+use slint::winit_030::{winit, WinitWindowAccessor};
+use slint::{ComponentHandle, FilterModel, Image, ModelRc, SortModel, VecModel};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+type StoreJob = Box<dyn FnOnce() + Send>;
+
+pub(super) struct StoreWorker {
+    tx: Mutex<Option<std::sync::mpsc::Sender<StoreJob>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    thread_id: std::thread::ThreadId,
+}
+
+impl StoreWorker {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<StoreJob>();
+        let handle = std::thread::Builder::new()
+            .name("watchr-store-writer".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("Impossible de démarrer le thread d'écriture SQLite");
+        let thread_id = handle.thread().id();
+        Self {
+            tx: Mutex::new(Some(tx)),
+            thread: Mutex::new(Some(handle)),
+            thread_id,
+        }
+    }
+
+    pub(super) fn enqueue(&self, job: impl FnOnce() + Send + 'static) {
+        if std::thread::current().id() == self.thread_id {
+            job();
+            return;
+        }
+        if let Ok(guard) = self.tx.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.send(Box::new(job));
+            }
+        }
+    }
+
+    fn flush(&self) {
+        if std::thread::current().id() == self.thread_id {
+            return;
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
+        let sent = self
+            .tx
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref().map(|tx| {
+                    tx.send(Box::new(move || {
+                        let _ = done_tx.send(());
+                    }))
+                    .is_ok()
+                })
+            })
+            .unwrap_or(false);
+        if sent {
+            let _ = done_rx.recv();
+        }
+    }
+}
+
+impl Drop for StoreWorker {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            guard.take();
+        }
+        if std::thread::current().id() != self.thread_id {
+            if let Ok(mut guard) = self.thread.lock() {
+                if let Some(handle) = guard.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct LibraryToggleInput {
+    id: String,
+    media_type: String,
+    title: String,
+    poster_url: String,
+    backdrop_url: String,
+    year: String,
+    rating: String,
+}
+
+impl LibraryToggleInput {
+    pub(super) fn from_card(media: &MediaCardData) -> Self {
+        Self {
+            id: media.id.to_string(),
+            media_type: media.media_type.to_string(),
+            title: media.title.to_string(),
+            poster_url: media.poster_url.to_string(),
+            backdrop_url: media.backdrop_url.to_string(),
+            year: media.year.to_string(),
+            rating: media.rating.to_string(),
+        }
+    }
+}
+
+pub(super) fn toggle_library_in_store(
+    store: &mut LocalStandaloneStore,
+    input: &LibraryToggleInput,
+) -> bool {
+    if store.is_in_library(&input.media_type, &input.id) {
+        store.remove_library(&input.media_type, &input.id);
+        return false;
+    }
+    let _ = store.upsert_library(json!({
+        "id": input.id,
+        "type": input.media_type,
+        "name": input.title,
+        "poster": input.poster_url,
+        "background": input.backdrop_url,
+        "releaseInfo": input.year,
+        "imdbRating": input.rating,
+    }));
+    true
+}
+
+#[derive(Clone)]
+pub(super) struct ActiveMediaSession {
+    pub media_type: String,
+    pub media_id: String,
+    pub name: String,
+    pub poster: Option<String>,
+    pub background: Option<String>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub episode_title: Option<String>,
+    pub stream_name: String,
+    pub next_episode: Option<EpisodeVideo>,
+    pub last_saved_at: Instant,
+    pub last_scrobble_paused: Option<bool>,
+}
+
+pub(super) struct DetailContext {
+    pub media_type: String,
+    pub media_id: String,
+    pub meta: Option<MetaDetail>,
+    pub all_episodes: Vec<EpisodeVideo>,
+    pub selected_episode_id: String,
+    pub all_streams: Vec<ResolvedStream>,
+    pub last_stream_error: String,
+    pub subtitles: Vec<SubtitleItem>,
+}
+
+/// Pure `Send` snapshot extracted from `MediaCardData` on the UI thread.
+#[derive(Clone, Default)]
+pub(super) struct CardOpenInput {
+    pub id: String,
+    pub media_type: String,
+    pub title: String,
+    pub year: String,
+    pub rating: String,
+    pub poster_url: String,
+    pub backdrop_url: String,
+    pub description: String,
+    pub episode_id: String,
+    pub season: i32,
+    pub resume_seconds: f32,
+}
+
+impl CardOpenInput {
+    pub(super) fn from_card(c: &MediaCardData) -> Self {
+        Self {
+            id: c.id.to_string(),
+            media_type: c.media_type.to_string(),
+            title: c.title.to_string(),
+            year: c.year.to_string(),
+            rating: c.rating.to_string(),
+            poster_url: c.poster_url.to_string(),
+            backdrop_url: c.backdrop_url.to_string(),
+            description: c.description.to_string(),
+            episode_id: c.episode_id.to_string(),
+            season: c.season,
+            resume_seconds: c.resume_seconds,
+        }
+    }
+
+    pub(super) fn to_card(&self) -> MediaCardData {
+        MediaCardData {
+            id: self.id.as_str().into(),
+            media_type: self.media_type.as_str().into(),
+            title: self.title.as_str().into(),
+            year: self.year.as_str().into(),
+            rating: self.rating.as_str().into(),
+            poster_url: self.poster_url.as_str().into(),
+            poster: Image::default(),
+            has_poster: false,
+            backdrop_url: self.backdrop_url.as_str().into(),
+            description: self.description.as_str().into(),
+            progress_ratio: 0.0,
+            progress_label: "".into(),
+            episode_id: self.episode_id.as_str().into(),
+            season: self.season,
+            episode: 0,
+            resume_seconds: self.resume_seconds,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CardTarget {
+    Continue,
+    Watchlist,
+    History,
+    Explore(u64),
+}
+
+pub(super) const HERO_SLIDES: usize = 6;
+
+pub struct AppController {
+    pub(super) store: Arc<Mutex<LocalStandaloneStore>>,
+    pub(super) store_worker: StoreWorker,
+    pub(super) stremio: Arc<StremioClient>,
+    pub(super) player: Arc<EmbeddedMpvPlayer>,
+    pub(super) images: Arc<ImageCache>,
+    pub(super) rt: tokio::runtime::Handle,
+    pub(super) ui_weak: slint::Weak<MainWindow>,
+    pub(super) previous_page: Mutex<String>,
+    pub(super) detail: Mutex<Option<DetailContext>>,
+    pub(super) active_session: Mutex<Option<ActiveMediaSession>>,
+    pub(super) last_open_request: Mutex<Option<MpvOpenRequest>>,
+    pub(super) explore_gen: AtomicU64,
+    pub(super) discover_gen: AtomicU64,
+    pub(super) detail_gen: AtomicU64,
+    pub(super) streams_gen: AtomicU64,
+    pub(super) stream_open_gen: AtomicU64,
+    pub(super) discover_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(super) streams_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(super) stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(super) poster_semaphore: Arc<tokio::sync::Semaphore>,
+    pub(super) trakt_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) toast_gen: AtomicU64,
+    pub(super) hero_items: Mutex<Vec<CatalogMeta>>,
+    pub(super) hero_gen: AtomicU64,
+    pub(super) calendar_gen: AtomicU64,
+}
+
+impl AppController {
+    pub fn init(
+        store: Arc<Mutex<LocalStandaloneStore>>,
+        player: Arc<EmbeddedMpvPlayer>,
+        rt: tokio::runtime::Handle,
+        ui: &MainWindow,
+    ) -> Arc<Self> {
+        let controller = Arc::new(Self {
+            store,
+            store_worker: StoreWorker::new(),
+            stremio: StremioClient::new(),
+            player: Arc::clone(&player),
+            images: ImageCache::new(),
+            rt,
+            ui_weak: ui.as_weak(),
+            previous_page: Mutex::new("discover".into()),
+            detail: Mutex::new(None),
+            active_session: Mutex::new(None),
+            last_open_request: Mutex::new(None),
+            explore_gen: AtomicU64::new(0),
+            discover_gen: AtomicU64::new(0),
+            detail_gen: AtomicU64::new(0),
+            streams_gen: AtomicU64::new(0),
+            stream_open_gen: AtomicU64::new(0),
+            discover_task: Mutex::new(None),
+            streams_task: Mutex::new(None),
+            stream_open_task: Mutex::new(None),
+            poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
+            trakt_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            toast_gen: AtomicU64::new(0),
+            hero_items: Mutex::new(Vec::new()),
+            hero_gen: AtomicU64::new(0),
+            calendar_gen: AtomicU64::new(0),
+        });
+
+        controller.bind_player_events();
+        controller.bind_ui_callbacks(ui);
+        if let Some(warning) = controller
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| s.storage_warning().map(str::to_string))
+        {
+            ui.set_storage_warning(warning.into());
+        }
+        controller.refresh_local_views();
+        controller.load_discover();
+        controller.load_explore("movie", "Tous");
+
+        controller
+    }
+
+    pub fn flush_store(&self) {
+        self.store_worker.flush();
+    }
+
+    pub fn handle_deep_link(self: &Arc<Self>, link: DeepLink) {
+        match link {
+            DeepLink::AddonManifest(url) => {
+                if let Ok(mut prev) = self.previous_page.lock() {
+                    *prev = "addons".into();
+                }
+                let weak = self.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_current_page("addons".into());
+                    }
+                });
+                self.install_addon_from_url(url);
+            }
+            DeepLink::Detail {
+                media_type,
+                media_id,
+                episode_id,
+            } => {
+                let card = CardOpenInput {
+                    id: media_id.clone(),
+                    media_type,
+                    title: media_id,
+                    episode_id: episode_id.unwrap_or_default(),
+                    ..CardOpenInput::default()
+                };
+                self.open_detail_page(card, false);
+            }
+        }
+    }
+
+    pub(super) fn install_addon_from_url(self: &Arc<Self>, raw_url: String) {
+        let url_str = raw_url.trim().to_string();
+        if url_str.is_empty() {
+            return;
+        }
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_addon_installing(true);
+            }
+        });
+        let c = Arc::clone(self);
+        let w = self.ui_weak.clone();
+        self.rt.spawn(async move {
+            let res = c.stremio.fetch_manifest(&url_str).await;
+            let msg = match res {
+                Ok((manifest_url, base_url, manifest)) => {
+                    let name = manifest
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Addon")
+                        .to_string();
+                    let saved = c
+                        .run_store_write(move |store| {
+                            store.upsert_addon(manifest_url, base_url, manifest)
+                        })
+                        .await;
+                    match saved {
+                        Ok(Ok(_)) => {
+                            c.refresh_local_views();
+                            c.load_discover();
+                            format!("Addon « {name} » installé.")
+                        }
+                        Ok(Err(e)) => scrub_secrets_from_text(&e, &url_str),
+                        Err(e) => scrub_secrets_from_text(&e, &url_str),
+                    }
+                }
+                Err(err) => scrub_secrets_from_text(&err, &url_str),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    ui.set_addon_installing(false);
+                }
+            });
+            c.show_toast(msg);
+        });
+    }
+
+    pub(super) async fn run_store_write<F, R>(&self, f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut LocalStandaloneStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let store = Arc::clone(&self.store);
+        self.store_worker.enqueue(move || {
+            let result = {
+                let Ok(mut guard) = store.lock() else {
+                    let _ = tx.send(Err("Erreur de verrouillage store.".to_string()));
+                    return;
+                };
+                f(&mut guard)
+            };
+            let _ = tx.send(Ok(result));
+        });
+        rx.await
+            .map_err(|_| "Tâche d'écriture SQLite interrompue.".to_string())?
+    }
+
+    pub(super) fn show_toast(self: &Arc<Self>, msg: impl Into<String>) {
+        let text = msg.into();
+        let gen = self.toast_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_toast_message(text.into());
+            }
+        });
+
+        let weak_clear = self.ui_weak.clone();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if ctrl.toast_gen.load(Ordering::Acquire) == gen {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_clear.upgrade() {
+                        ui.set_toast_message("".into());
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn current_settings(&self) -> UserSettings {
+        self.store
+            .lock()
+            .map(|s| s.typed_settings())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn enabled_addons(&self) -> Vec<LocalInstalledAddon> {
+        self.store
+            .lock()
+            .map(|s| s.list_addons())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn cancel_streams_task(&self) -> u64 {
+        let gen = self.streams_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.streams_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        gen
+    }
+
+    pub(super) fn cancel_stream_open_task(&self) -> u64 {
+        let gen = self.stream_open_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.stream_open_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        gen
+    }
+
+    /// Per-episode `(progress_ratio, watched)` map for `media_id`.
+    pub(super) fn episode_progress(&self, media_id: &str) -> HashMap<(i64, i64), (f32, bool)> {
+        let Ok(store) = self.store.lock() else {
+            return HashMap::new();
+        };
+        store
+            .list_progress()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
+            .filter(|p| p.media_id == media_id)
+            .filter_map(|p| {
+                let s = p.season?;
+                let e = p.episode?;
+                let ratio = if p.duration > 1.0 {
+                    (p.current_time / p.duration).clamp(0.0, 1.0) as f32
+                } else if p.watched {
+                    1.0
+                } else {
+                    0.0
+                };
+                Some(((s, e), (ratio, p.watched)))
+            })
+            .collect()
+    }
+
+    pub(super) fn resume_seconds_for(
+        &self,
+        media_id: &str,
+        season: Option<i32>,
+        episode: Option<i32>,
+    ) -> Option<f64> {
+        let Ok(store) = self.store.lock() else {
+            return None;
+        };
+        store
+            .list_progress()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
+            .find(|p| {
+                p.media_id == media_id
+                    && !p.watched
+                    && p.current_time > 15.0
+                    && match (season, episode) {
+                        (Some(s), Some(e)) => {
+                            p.season == Some(i64::from(s)) && p.episode == Some(i64::from(e))
+                        }
+                        (Some(s), None) => p.season == Some(i64::from(s)),
+                        (None, None) => p.season.is_none() && p.episode.is_none(),
+                        _ => true,
+                    }
+            })
+            .map(|p| p.current_time)
+    }
+
+    pub(super) fn current_detail_resume_seconds(&self) -> Option<f64> {
+        let (media_id, season, episode) = {
+            let Ok(guard) = self.detail.lock() else {
+                return None;
+            };
+            let ctx = guard.as_ref()?;
+            let cur_ep = ctx
+                .all_episodes
+                .iter()
+                .find(|e| e.id == ctx.selected_episode_id);
+            (
+                ctx.media_id.clone(),
+                cur_ep.and_then(|e| e.season).map(|s| s as i32),
+                cur_ep.and_then(|e| e.episode).map(|e| e as i32),
+            )
+        };
+        self.resume_seconds_for(&media_id, season, episode)
+    }
+
+    pub(super) fn refresh_local_views(self: &Arc<Self>) {
+        let (addons, library, progress, settings, config_path, data_path) = {
+            let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let addons = guard.list_public_addons();
+            let lib: Vec<LibraryEntry> = guard
+                .list_library()
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            let prog: Vec<ProgressEntry> = guard
+                .list_progress()
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            let settings = guard.typed_settings();
+            let config_path = guard.config_dir().to_path_buf();
+            let data_path = if guard.is_in_memory() {
+                PathBuf::from("(mode mémoire — non sauvegardé)")
+            } else {
+                guard.db_path().to_path_buf()
+            };
+            (addons, lib, prog, settings, config_path, data_path)
+        };
+
+        let mpv_info = self.player.check_info();
+
+        let continue_urls: Vec<(usize, String)> = progress
+            .iter()
+            .filter(|p| p.current_time > 5.0 && !p.watched)
+            .take(15)
+            .enumerate()
+            .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+        let watchlist_urls: Vec<(usize, String)> = library
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+        let history_urls: Vec<(usize, String)> = progress
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
+            .collect();
+
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let addon_items: Vec<_> = addons.iter().map(addon_to_item).collect();
+            let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
+            let continue_cards: Vec<_> = progress
+                .iter()
+                .filter(|p| p.current_time > 5.0 && !p.watched)
+                .take(15)
+                .map(progress_entry_to_card)
+                .collect();
+            let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
+
+            let has_cinemeta = addons.iter().any(|a| a.id == "com.linvo.cinemeta");
+            let has_opensubtitles = addons.iter().any(|a| a.id == "org.stremio.opensubtitlesv3");
+            let has_watchhub = addons.iter().any(|a| a.id == "com.stremio.watchhub");
+            ui.set_has_cinemeta(has_cinemeta);
+            ui.set_has_opensubtitles(has_opensubtitles);
+            ui.set_has_watchhub(has_watchhub);
+            ui.set_addons(ModelRc::from(Rc::new(VecModel::from(addon_items))));
+            apply_addons_view(&ui);
+            ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
+            ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
+            ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            apply_library_view(&ui);
+            ui.set_settings(settings_to_ui(&settings, &mpv_info, &config_path, &data_path));
+            ui.set_trakt(trakt_to_ui(&settings, ""));
+        });
+
+        self.hydrate_list_urls(continue_urls, CardTarget::Continue);
+        self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
+        self.hydrate_list_urls(history_urls, CardTarget::History);
+    }
+}
+
+pub(super) fn close_player_ui(ui: &MainWindow) {
+    ui.set_player_open(false);
+    apply_fullscreen(ui, false);
+    ui.invoke_restore_focus();
+}
+
+/// Applies borderless fullscreen reliably on Wayland/KDE, X11, Windows, and macOS.
+pub(super) fn apply_fullscreen(ui: &MainWindow, enabled: bool) {
+    ui.set_is_fullscreen(enabled);
+    if enabled {
+        ui.window().set_maximized(false);
+    }
+    ui.window().set_fullscreen(enabled);
+    ui.window().with_winit_window(|w| {
+        let target = if enabled {
+            Some(winit::window::Fullscreen::Borderless(w.current_monitor()))
+        } else {
+            None
+        };
+        w.set_fullscreen(target);
+        w.request_redraw();
+    });
+    ui.window().request_redraw();
+}
+
+/// Opens `url` in the system browser without blocking the UI.
+pub(super) fn open_in_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(err) = result {
+        tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
+    }
+}
+
+/// Rebuilds the visible Addons list filtered by title/id/description.
+pub(super) fn apply_addons_view(ui: &MainWindow) {
+    let source = ui.get_addons();
+    let query = ui.get_addons_query().trim().to_lowercase();
+    if query.is_empty() {
+        ui.set_addons_visible(source);
+        return;
+    }
+    let filtered = FilterModel::new(source, move |a: &AddonItemData| {
+        a.name.to_lowercase().contains(&query)
+            || a.id.to_lowercase().contains(&query)
+            || a.description.to_lowercase().contains(&query)
+    });
+    ui.set_addons_visible(ModelRc::new(filtered));
+}
+
+/// Rebuilds the visible Library grid (tab, type, title filter, sort) as live views over the
+/// source models, so posters hydrated later still show up.
+pub(super) fn apply_library_view(ui: &MainWindow) {
+    let source = if ui.get_library_tab() == "history" {
+        ui.get_history_items()
+    } else {
+        ui.get_watchlist_items()
+    };
+    let media_type = ui.get_library_type().to_string();
+    let query = ui.get_library_query().trim().to_lowercase();
+    let filtered = FilterModel::new(source, move |m: &MediaCardData| {
+        (media_type == "all" || m.media_type == media_type.as_str())
+            && (query.is_empty() || m.title.to_lowercase().contains(&query))
+    });
+    let view: ModelRc<MediaCardData> = match ui.get_library_sort().as_str() {
+        "title" => ModelRc::new(SortModel::new(
+            filtered,
+            |a: &MediaCardData, b: &MediaCardData| a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+        )),
+        "rating" => ModelRc::new(SortModel::new(
+            filtered,
+            |a: &MediaCardData, b: &MediaCardData| {
+                let r = |m: &MediaCardData| m.rating.parse::<f32>().unwrap_or(0.0);
+                r(b).total_cmp(&r(a))
+            },
+        )),
+        _ => ModelRc::new(filtered),
+    };
+    ui.set_library_view_items(view);
+}

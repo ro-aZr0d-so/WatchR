@@ -83,12 +83,6 @@ impl ImageCache {
         self.disk_dir.join(format!("{h:016x}.img"))
     }
 
-    #[allow(dead_code)]
-    pub async fn get_cached(&self, url: &str, max_w: u32, max_h: u32) -> Option<DecodedImage> {
-        let key = Self::cache_key(url, max_w, max_h);
-        self.mem.lock().await.get(&key).cloned()
-    }
-
     pub async fn fetch_or_load(
         &self,
         url: &str,

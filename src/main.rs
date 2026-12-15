@@ -7,7 +7,7 @@ mod ui_bridge;
 use crate::core::store::{default_legacy_app_data_dir, LocalStandaloneStore};
 use crate::player::engine::EmbeddedMpvPlayer;
 use crate::player::gl_renderer;
-use crate::ui_bridge::controller::AppController;
+use crate::ui_bridge::controller::{parse_cli_deep_links, AppController};
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
@@ -42,7 +42,11 @@ fn main() {
         player.report_gl_error(err);
     }
 
+    let deep_links = parse_cli_deep_links(std::env::args().skip(1));
     let controller = AppController::init(Arc::clone(&store), Arc::clone(&player), rt.handle().clone(), &ui);
+    for link in deep_links {
+        controller.handle_deep_link(link);
+    }
 
     if let Err(err) = ui.run() {
         tracing::error!("Erreur boucle UI Slint : {err}");

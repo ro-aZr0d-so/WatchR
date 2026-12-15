@@ -4,8 +4,6 @@ use std::path::PathBuf;
 use std::ptr;
 
 // Exact libmpv v2 C ABI constants verified against mpv/client.h & mpv/render.h & mpv/render_gl.h
-#[allow(dead_code)]
-pub const MPV_FORMAT_NONE: c_int = 0;
 pub const MPV_FORMAT_STRING: c_int = 1;
 pub const MPV_FORMAT_FLAG: c_int = 3;
 pub const MPV_FORMAT_INT64: c_int = 4;

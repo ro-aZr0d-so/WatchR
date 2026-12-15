@@ -810,12 +810,12 @@ impl StremioClient {
         out
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn clear_cache(&self) {
         self.cache.lock().await.clear();
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn stream_ttl() -> Duration {
         STREAM_TTL
     }
