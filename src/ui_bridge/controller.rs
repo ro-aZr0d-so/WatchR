@@ -16,7 +16,7 @@ use crate::ui_bridge::formatters::{
 };
 use crate::{CatalogRailData, MainWindow, MediaCardData, SettingsData};
 use serde_json::json;
-use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -327,6 +327,7 @@ impl AppController {
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            apply_library_view(&ui);
             ui.set_settings(settings_to_ui(&settings, &mpv_info));
             ui.set_trakt(trakt_to_ui(&settings, ""));
         });
@@ -1472,6 +1473,14 @@ impl AppController {
             ui.on_hero_goto(move |idx| ctrl.show_hero(idx));
         }
         {
+            let weak = ui.as_weak();
+            ui.on_library_filter(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_library_view(&ui);
+                }
+            });
+        }
+        {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_hero_toggle_library(move || {
@@ -1992,4 +2001,31 @@ fn open_in_browser(url: &str) {
     if let Err(err) = result {
         tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
     }
+}
+
+/// Rebuilds the visible Library grid (tab, type, title filter, sort) as live views over the
+/// source models, so posters hydrated later still show up.
+fn apply_library_view(ui: &MainWindow) {
+    let source = if ui.get_library_tab() == "history" {
+        ui.get_history_items()
+    } else {
+        ui.get_watchlist_items()
+    };
+    let media_type = ui.get_library_type().to_string();
+    let query = ui.get_library_query().trim().to_lowercase();
+    let filtered = FilterModel::new(source, move |m: &MediaCardData| {
+        (media_type == "all" || m.media_type == media_type.as_str())
+            && (query.is_empty() || m.title.to_lowercase().contains(&query))
+    });
+    let view: ModelRc<MediaCardData> = match ui.get_library_sort().as_str() {
+        "title" => ModelRc::new(SortModel::new(filtered, |a: &MediaCardData, b: &MediaCardData| {
+            a.title.to_lowercase().cmp(&b.title.to_lowercase())
+        })),
+        "rating" => ModelRc::new(SortModel::new(filtered, |a: &MediaCardData, b: &MediaCardData| {
+            let r = |m: &MediaCardData| m.rating.parse::<f32>().unwrap_or(0.0);
+            r(b).total_cmp(&r(a))
+        })),
+        _ => ModelRc::new(filtered),
+    };
+    ui.set_library_view_items(view);
 }

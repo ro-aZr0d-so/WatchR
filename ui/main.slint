@@ -60,6 +60,12 @@ export component MainWindow inherits Window {
     // Library
     in-out property <[MediaCardData]> watchlist-items;
     in-out property <[MediaCardData]> history-items;
+    in-out property <[MediaCardData]> library-view-items;
+    in-out property <string> library-tab: "watchlist";
+    in-out property <string> library-type: "all";
+    in-out property <string> library-sort: "recent";
+    in-out property <string> library-query;
+    callback library-filter();
 
     // Detail
     in-out property <MediaCardData> detail-media;
@@ -202,6 +208,13 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 watchlist-items: root.watchlist-items;
                 history-items: root.history-items;
+                items: root.library-view-items;
+                active-tab <=> root.library-tab;
+                media-type <=> root.library-type;
+                sort-mode <=> root.library-sort;
+                query <=> root.library-query;
+                filter-changed => { root.library-filter(); }
+                go-discover => { root.navigate("explore"); }
                 open-detail(m) => { root.open-detail(m); }
                 resume-play(m) => { root.resume-play(m); }
                 clear-history => { root.clear-history(); }

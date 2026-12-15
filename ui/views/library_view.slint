@@ -1,36 +1,53 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
 import { MediaCard } from "../components/media_card.slint";
-import { WatchrButton } from "../components/watchr_input.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+import { PillTabs, PillSelect, PageTitle } from "../components/kit.slint";
 
+// Stremio-style Library: list/history tabs, type tabs, sort, title filter.
+// Filtering and sorting happen in Rust (library-filter) and come back as `items`.
 export component LibraryView inherits Rectangle {
     in-out property <string> active-tab: "watchlist";
+    in-out property <string> media-type: "all";
+    in-out property <string> sort-mode: "recent";
+    in-out property <string> query;
     in property <[MediaCardData]> watchlist-items;
     in property <[MediaCardData]> history-items;
+    in property <[MediaCardData]> items;
+    property <[string]> sort-keys: ["recent", "title", "rating"];
 
+    callback filter-changed();
+    callback go-discover();
     callback open-detail(MediaCardData);
     callback resume-play(MediaCardData);
     callback clear-history();
 
     background: transparent;
-
-    property <[MediaCardData]> current-items: root.active-tab == "watchlist" ? root.watchlist-items : root.history-items;
+    init => { root.filter-changed(); }
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding-left: Theme.page-padding;
+        padding-right: Theme.page-padding;
+        padding-top: 28px;
+        spacing: 20px;
 
         HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "Bibliothèque";
-                color: Theme.text-primary;
-                font-size: 24px;
-                font-weight: 800;
-                vertical-alignment: center;
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 4px;
+                PageTitle {
+                    title: "Bibliothèque";
+                    icon: @image-url("../../assets/icons/bookmark.svg");
+                }
+                Text {
+                    text: "Ta liste et ton historique, enregistrés sur cet ordinateur.";
+                    color: Theme.text-secondary;
+                    font-size: 15px;
+                }
             }
             Rectangle { horizontal-stretch: 1; }
             if root.active-tab == "history" && root.history-items.length > 0: WatchrButton {
+                y: (parent.height - self.height) / 2;
                 label: "Vider l'historique";
                 danger: true;
                 clicked => { root.clear-history(); }
@@ -38,42 +55,79 @@ export component LibraryView inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            WatchrButton {
-                label: "Ma liste (" + root.watchlist-items.length + ")";
-                active: root.active-tab == "watchlist";
-                clicked => { root.active-tab = "watchlist"; }
+            spacing: 12px;
+            PillTabs {
+                labels: ["Ma liste (" + root.watchlist-items.length + ")", "Historique (" + root.history-items.length + ")"];
+                current: root.active-tab == "history" ? 1 : 0;
+                changed(i) => {
+                    root.active-tab = i == 1 ? "history" : "watchlist";
+                    root.filter-changed();
+                }
             }
-            WatchrButton {
-                label: "Historique (" + root.history-items.length + ")";
-                active: root.active-tab == "history";
-                clicked => { root.active-tab = "history"; }
+            PillTabs {
+                labels: ["Tout", "Films", "Séries"];
+                current: root.media-type == "movie" ? 1 : (root.media-type == "series" ? 2 : 0);
+                changed(i) => {
+                    root.media-type = i == 1 ? "movie" : (i == 2 ? "series" : "all");
+                    root.filter-changed();
+                }
+            }
+            PillSelect {
+                width: 210px;
+                prefix: "Tri : ";
+                options: ["Récents", "A → Z", "Note"];
+                current: root.sort-mode == "title" ? 1 : (root.sort-mode == "rating" ? 2 : 0);
+                changed(i) => {
+                    root.sort-mode = root.sort-keys[i];
+                    root.filter-changed();
+                }
+            }
+            WatchrInput {
+                min-width: 140px;
+                max-width: 320px;
+                horizontal-stretch: 1;
+                text <=> root.query;
+                placeholder: "Filtrer par titre...";
+                edited(q) => { root.filter-changed(); }
+                accepted(q) => { root.filter-changed(); }
             }
         }
 
-        if root.current-items.length == 0: Rectangle {
+        if root.items.length == 0: Rectangle {
             vertical-stretch: 1;
-            Text {
-                text: root.active-tab == "watchlist" ? "Votre liste de favoris est vide." : "Aucun historique de lecture récent.";
-                color: Theme.text-muted;
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            VerticalLayout {
+                alignment: center;
+                spacing: 16px;
+                Text {
+                    text: root.query != "" || root.media-type != "all"
+                        ? "Aucun titre ne correspond à ces filtres."
+                        : (root.active-tab == "watchlist" ? "Ta liste est vide. Ajoute des titres avec le bouton ✓." : "Tu n'as encore rien regardé.");
+                    color: Theme.text-muted;
+                    font-size: 16px;
+                    horizontal-alignment: center;
+                }
+                if root.query == "" && root.media-type == "all": HorizontalLayout {
+                    alignment: center;
+                    WatchrButton {
+                        label: "Découvrir des titres";
+                        active: true;
+                        clicked => { root.go-discover(); }
+                    }
+                }
             }
         }
 
-        if root.current-items.length > 0: Flickable {
+        if root.items.length > 0: Flickable {
             vertical-stretch: 1;
             content-height: grid.height;
 
             grid := Rectangle {
                 width: parent.width;
                 property <int> cols: Math.max(2, Math.floor((self.width + 16px) / 180px));
-                property <int> rows: Math.ceil((root.current-items.length * 1.0) / self.cols);
+                property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
                 height: self.rows * 310px + 16px;
 
-                for item[idx] in root.current-items: MediaCard {
+                for item[idx] in root.items: MediaCard {
                     x: Math.mod(idx, grid.cols) * 180px;
                     y: Math.floor(idx / grid.cols) * 310px;
                     item: item;
