@@ -1016,21 +1016,22 @@ impl EmbeddedMpvPlayer {
 
         if let Err(err) = lib.command(handle, &["loadfile", &safe_url, "replace"]) {
             self.active_playback.store(false, Ordering::Release);
+            let safe_err = crate::core::store::scrub_secrets_from_text(&err, &safe_url);
             tracing::error!(
                 target: "watchr::player",
                 host = %host_label,
-                error = %crate::core::store::scrub_secrets_from_text(&err, &safe_url),
+                error = %safe_err,
                 "Commande loadfile refusée par libmpv"
             );
             if let Ok(mut s) = self.state.lock() {
                 s.status = "error".into();
                 s.buffering = false;
-                s.error = Some(err.clone());
+                s.error = Some(safe_err.clone());
             }
             self.emit_state_now();
             return MpvActionResult {
                 ok: false,
-                error: Some(err),
+                error: Some(safe_err),
                 install_hint: None,
                 state: Some(self.get_state()),
             };
@@ -1228,13 +1229,17 @@ impl EmbeddedMpvPlayer {
         let label = format_subtitle_label(lang, title);
         let flags = if select { "select" } else { "auto" };
         let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
-        self.with_handle(|lib, h| {
+        let mut res = self.with_handle(|lib, h| {
             if let Some(l) = clean_lang {
                 lib.command_async(h, 0, &["sub-add", &safe_url, flags, &label, l])
             } else {
                 lib.command_async(h, 0, &["sub-add", &safe_url, flags, &label])
             }
-        })
+        });
+        if let Some(err) = res.error.take() {
+            res.error = Some(crate::core::store::scrub_secrets_from_text(&err, &safe_url));
+        }
+        res
     }
 
     #[allow(dead_code)]

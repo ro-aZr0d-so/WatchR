@@ -4,11 +4,10 @@ mod core;
 mod player;
 mod ui_bridge;
 
-use crate::core::store::LocalStandaloneStore;
+use crate::core::store::{default_legacy_app_data_dir, LocalStandaloneStore};
 use crate::player::engine::EmbeddedMpvPlayer;
 use crate::player::gl_renderer;
 use crate::ui_bridge::controller::AppController;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
@@ -19,10 +18,7 @@ fn main() {
         )
         .init();
 
-    let fallback_dir = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".local/share/watchr");
+    let fallback_dir = default_legacy_app_data_dir();
 
     let store = Arc::new(Mutex::new(LocalStandaloneStore::open_xdg(&fallback_dir)));
     apply_interface_zoom(&store);
@@ -46,13 +42,14 @@ fn main() {
         player.report_gl_error(err);
     }
 
-    let _controller = AppController::init(Arc::clone(&store), Arc::clone(&player), rt.handle().clone(), &ui);
+    let controller = AppController::init(Arc::clone(&store), Arc::clone(&player), rt.handle().clone(), &ui);
 
     if let Err(err) = ui.run() {
         tracing::error!("Erreur boucle UI Slint : {err}");
     }
 
     player.shutdown();
+    controller.flush_store();
 }
 
 /// Slint reads SLINT_SCALE_FACTOR when the window is created; set it before any

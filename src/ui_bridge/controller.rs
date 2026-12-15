@@ -21,10 +21,131 @@ use serde_json::json;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+type StoreJob = Box<dyn FnOnce() + Send>;
+
+struct StoreWorker {
+    tx: Mutex<Option<std::sync::mpsc::Sender<StoreJob>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    thread_id: std::thread::ThreadId,
+}
+
+impl StoreWorker {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<StoreJob>();
+        let handle = std::thread::Builder::new()
+            .name("watchr-store-writer".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("Impossible de démarrer le thread d'écriture SQLite");
+        let thread_id = handle.thread().id();
+        Self {
+            tx: Mutex::new(Some(tx)),
+            thread: Mutex::new(Some(handle)),
+            thread_id,
+        }
+    }
+
+    fn enqueue(&self, job: impl FnOnce() + Send + 'static) {
+        if std::thread::current().id() == self.thread_id {
+            job();
+            return;
+        }
+        if let Ok(guard) = self.tx.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.send(Box::new(job));
+            }
+        }
+    }
+
+    fn flush(&self) {
+        if std::thread::current().id() == self.thread_id {
+            return;
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
+        let sent = self
+            .tx
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref().map(|tx| {
+                    tx.send(Box::new(move || {
+                        let _ = done_tx.send(());
+                    }))
+                    .is_ok()
+                })
+            })
+            .unwrap_or(false);
+        if sent {
+            let _ = done_rx.recv();
+        }
+    }
+}
+
+impl Drop for StoreWorker {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            guard.take();
+        }
+        if std::thread::current().id() != self.thread_id {
+            if let Ok(mut guard) = self.thread.lock() {
+                if let Some(handle) = guard.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LibraryToggleInput {
+    id: String,
+    media_type: String,
+    title: String,
+    poster_url: String,
+    backdrop_url: String,
+    year: String,
+    rating: String,
+}
+
+impl LibraryToggleInput {
+    fn from_card(media: &MediaCardData) -> Self {
+        Self {
+            id: media.id.to_string(),
+            media_type: media.media_type.to_string(),
+            title: media.title.to_string(),
+            poster_url: media.poster_url.to_string(),
+            backdrop_url: media.backdrop_url.to_string(),
+            year: media.year.to_string(),
+            rating: media.rating.to_string(),
+        }
+    }
+}
+
+fn toggle_library_in_store(store: &mut LocalStandaloneStore, input: &LibraryToggleInput) -> bool {
+    if store.is_in_library(&input.media_type, &input.id) {
+        store.remove_library(&input.media_type, &input.id);
+        return false;
+    }
+    let _ = store.upsert_library(json!({
+        "id": input.id,
+        "type": input.media_type,
+        "name": input.title,
+        "poster": input.poster_url,
+        "background": input.backdrop_url,
+        "releaseInfo": input.year,
+        "imdbRating": input.rating,
+    }));
+    true
+}
 
 #[derive(Clone)]
 struct ActiveMediaSession {
@@ -36,7 +157,6 @@ struct ActiveMediaSession {
     season: Option<i64>,
     episode: Option<i64>,
     episode_title: Option<String>,
-    stream_url: String,
     stream_name: String,
     next_episode: Option<EpisodeVideo>,
     last_saved_at: Instant,
@@ -111,6 +231,7 @@ impl CardOpenInput {
 
 pub struct AppController {
     store: Arc<Mutex<LocalStandaloneStore>>,
+    store_worker: StoreWorker,
     stremio: Arc<StremioClient>,
     player: Arc<EmbeddedMpvPlayer>,
     images: Arc<ImageCache>,
@@ -141,6 +262,7 @@ impl AppController {
     ) -> Arc<Self> {
         let controller = Arc::new(Self {
             store,
+            store_worker: StoreWorker::new(),
             stremio: StremioClient::new(),
             player: Arc::clone(&player),
             images: ImageCache::new(),
@@ -164,11 +286,44 @@ impl AppController {
 
         controller.bind_player_events();
         controller.bind_ui_callbacks(ui);
+        if let Some(warning) = controller
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| s.storage_warning().map(str::to_string))
+        {
+            ui.set_storage_warning(warning.into());
+        }
         controller.refresh_local_views();
         controller.load_discover();
         controller.load_explore("movie", "Tous");
 
         controller
+    }
+
+    pub fn flush_store(&self) {
+        self.store_worker.flush();
+    }
+
+    async fn run_store_write<F, R>(&self, f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut LocalStandaloneStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let store = Arc::clone(&self.store);
+        self.store_worker.enqueue(move || {
+            let result = {
+                let Ok(mut guard) = store.lock() else {
+                    let _ = tx.send(Err("Erreur de verrouillage store.".to_string()));
+                    return;
+                };
+                f(&mut guard)
+            };
+            let _ = tx.send(Ok(result));
+        });
+        rx.await
+            .map_err(|_| "Tâche d'écriture SQLite interrompue.".to_string())?
     }
 
     fn show_toast(self: &Arc<Self>, msg: impl Into<String>) {
@@ -283,27 +438,6 @@ impl AppController {
         });
     }
 
-    /// Adds or removes `media` from the library; returns the new membership.
-    fn toggle_library(&self, media: &MediaCardData) -> Option<bool> {
-        let mtype = media.media_type.to_string();
-        let mid = media.id.to_string();
-        let mut store = self.store.lock().ok()?;
-        if store.is_in_library(&mtype, &mid) {
-            store.remove_library(&mtype, &mid);
-            return Some(false);
-        }
-        let _ = store.upsert_library(json!({
-            "id": mid,
-            "type": mtype,
-            "name": media.title.to_string(),
-            "poster": media.poster_url.to_string(),
-            "background": media.backdrop_url.to_string(),
-            "releaseInfo": media.year.to_string(),
-            "imdbRating": media.rating.to_string(),
-        }));
-        Some(true)
-    }
-
     /// Per-episode `(progress_ratio, watched)` map for `media_id`.
     fn episode_progress(&self, media_id: &str) -> HashMap<(i64, i64), (f32, bool)> {
         let Ok(store) = self.store.lock() else {
@@ -352,7 +486,7 @@ impl AppController {
     }
 
     fn refresh_local_views(self: &Arc<Self>) {
-        let (addons, library, progress, settings) = {
+        let (addons, library, progress, settings, config_path, data_path) = {
             let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             let addons = guard.list_public_addons();
             let lib: Vec<LibraryEntry> = guard
@@ -366,7 +500,13 @@ impl AppController {
                 .filter_map(|v| serde_json::from_value(v).ok())
                 .collect();
             let settings = guard.typed_settings();
-            (addons, lib, prog, settings)
+            let config_path = guard.config_dir().to_path_buf();
+            let data_path = if guard.is_in_memory() {
+                PathBuf::from("(mode mémoire — non sauvegardé)")
+            } else {
+                guard.db_path().to_path_buf()
+            };
+            (addons, lib, prog, settings, config_path, data_path)
         };
 
         let mpv_info = self.player.check_info();
@@ -416,7 +556,7 @@ impl AppController {
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
             apply_library_view(&ui);
-            ui.set_settings(settings_to_ui(&settings, &mpv_info));
+            ui.set_settings(settings_to_ui(&settings, &mpv_info, &config_path, &data_path));
             ui.set_trakt(trakt_to_ui(&settings, ""));
         });
 
@@ -1276,7 +1416,6 @@ impl AppController {
                         season: current_ep.as_ref().and_then(|e| e.season),
                         episode: current_ep.as_ref().and_then(|e| e.episode),
                         episode_title: current_ep.as_ref().map(|e| e.display_title()),
-                        stream_url: url,
                         stream_name: chosen.parsed.clean_title.clone(),
                         next_episode: next_ep,
                         last_saved_at: Instant::now(),
@@ -1317,7 +1456,6 @@ impl AppController {
                         season: current_ep.as_ref().and_then(|e| e.season),
                         episode: current_ep.as_ref().and_then(|e| e.episode),
                         episode_title: current_ep.as_ref().map(|e| e.display_title()),
-                        stream_url: format!("p2p:{hash}"),
                         stream_name: chosen.parsed.clean_title.clone(),
                         next_episode: next_ep,
                         last_saved_at: Instant::now(),
@@ -1402,7 +1540,7 @@ impl AppController {
             let resolved = match action {
                 StreamAction::Http {
                     mut req,
-                    mut session,
+                    session,
                     addon_name,
                 } => {
                     tracing::info!(
@@ -1424,7 +1562,6 @@ impl AppController {
                             );
                             req.url = res.url.clone();
                             req.headers = (!res.headers.is_empty()).then_some(res.headers);
-                            session.stream_url = res.url;
                             Ok((req, session))
                         }
                         Err(err) => Err((err, req.title)),
@@ -1432,7 +1569,7 @@ impl AppController {
                 }
                 StreamAction::P2p {
                     mut req,
-                    mut session,
+                    session,
                     info_hash,
                     file_idx,
                     sources,
@@ -1443,7 +1580,6 @@ impl AppController {
                 {
                     Ok(url) => {
                         req.url = url.clone();
-                        session.stream_url = url;
                         Ok((req, session))
                     }
                     Err(err) => Err((err, req.title)),
@@ -1547,34 +1683,42 @@ impl AppController {
         }
     }
 
-    fn persist_progress(&self, state: &MpvPlaybackState) {
-        let Ok(mut guard) = self.active_session.lock() else {
-            return;
-        };
-        let Some(session) = guard.as_mut() else {
-            return;
-        };
-        if state.time_pos <= 2.0 {
-            return;
-        }
-        session.last_saved_at = Instant::now();
-        let payload = json!({
-            "mediaId": session.media_id,
-            "type": session.media_type,
-            "name": session.name,
-            "poster": session.poster,
-            "background": session.background,
-            "season": session.season,
-            "episode": session.episode,
-            "episodeTitle": session.episode_title,
-            "currentTime": state.time_pos,
-            "duration": state.duration,
-            "lastStreamUrl": session.stream_url,
-            "lastStreamName": session.stream_name,
+    fn persist_progress(self: &Arc<Self>, state: &MpvPlaybackState, refresh_after: bool) {
+        let payload = self.active_session.lock().ok().and_then(|mut guard| {
+            guard.as_mut().and_then(|session| {
+                if state.time_pos <= 2.0 {
+                    return None;
+                }
+                session.last_saved_at = Instant::now();
+                Some(json!({
+                    "mediaId": session.media_id,
+                    "type": session.media_type,
+                    "name": session.name,
+                    "poster": session.poster,
+                    "background": session.background,
+                    "season": session.season,
+                    "episode": session.episode,
+                    "episodeTitle": session.episode_title,
+                    "currentTime": state.time_pos,
+                    "duration": state.duration,
+                    "lastStreamName": session.stream_name,
+                }))
+            })
         });
-        if let Ok(mut store) = self.store.lock() {
-            let _ = store.upsert_progress(payload);
+        if payload.is_none() && !refresh_after {
+            return;
         }
+        let ctrl = Arc::clone(self);
+        self.store_worker.enqueue(move || {
+            if let Some(p) = payload {
+                if let Ok(mut store) = ctrl.store.lock() {
+                    let _ = store.upsert_progress(p);
+                }
+            }
+            if refresh_after {
+                ctrl.refresh_local_views();
+            }
+        });
     }
 
     fn bind_player_events(self: &Arc<Self>) {
@@ -1627,7 +1771,7 @@ impl AppController {
                 };
 
                 if should_save {
-                    ctrl.persist_progress(&state);
+                    ctrl.persist_progress(&state, false);
                 }
 
                 if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
@@ -1646,8 +1790,6 @@ impl AppController {
                 });
             }
             PlayerEvent::Closed(state) => {
-                ctrl.persist_progress(&state);
-
                 let (next_ep_opt, scrobble_stop) = {
                     let guard = ctrl.active_session.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(session) = guard.as_ref() {
@@ -1667,8 +1809,13 @@ impl AppController {
                     }
                 };
 
+                let settings = ctrl.current_settings();
+                let should_autoplay =
+                    state.eof_reached && settings.auto_play_next_episode && next_ep_opt.is_some();
+
+                ctrl.persist_progress(&state, !should_autoplay);
+
                 if let Some((mtype, mid, s, e, pos, dur)) = scrobble_stop {
-                    let settings = ctrl.current_settings();
                     ctrl.rt.spawn(async move {
                         trakt::scrobble(
                             &settings.trakt,
@@ -1684,8 +1831,7 @@ impl AppController {
                     });
                 }
 
-                let settings = ctrl.current_settings();
-                if state.eof_reached && settings.auto_play_next_episode {
+                if should_autoplay {
                     if let Some(next_ep) = next_ep_opt {
                         ctrl.play_episode_auto(next_ep);
                         return;
@@ -1699,7 +1845,6 @@ impl AppController {
                         apply_fullscreen(&ui, false);
                     }
                 });
-                ctrl.refresh_local_views();
             }
         }));
     }
@@ -1954,11 +2099,14 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_clear_history(move || {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    store.clear_all_progress();
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast("Historique vidé.");
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.clear_all_progress();
+                    }
+                    c.refresh_local_views();
+                    c.show_toast("Historique vidé.");
+                });
             });
         }
 
@@ -1994,15 +2142,30 @@ impl AppController {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
-                let Some(now_in) = ctrl.toggle_library(&ui.get_detail_media()) else {
-                    return;
-                };
-                ui.set_detail_in_library(now_in);
-                ctrl.refresh_local_views();
-                ctrl.show_toast(if now_in {
-                    "Ajouté à ma liste."
-                } else {
-                    "Retiré de ma liste."
+                let input = LibraryToggleInput::from_card(&ui.get_detail_media());
+                let expected_id = input.id.clone();
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let now_in = {
+                        let Ok(mut store) = c.store.lock() else {
+                            return;
+                        };
+                        toggle_library_in_store(&mut store, &input)
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            if ui.get_detail_media().id == expected_id.as_str() {
+                                ui.set_detail_in_library(now_in);
+                            }
+                        }
+                    });
+                    c.refresh_local_views();
+                    c.show_toast(if now_in {
+                        "Ajouté à ma liste."
+                    } else {
+                        "Retiré de ma liste."
+                    });
                 });
             });
         }
@@ -2037,14 +2200,28 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_toggle_library_card(move |card| {
-                let Some(now_in) = ctrl.toggle_library(&card) else {
-                    return;
-                };
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_explore_preview_in_library(now_in);
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast(if now_in { "Ajouté à ma liste." } else { "Retiré de ma liste." });
+                let input = LibraryToggleInput::from_card(&card);
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let now_in = {
+                        let Ok(mut store) = c.store.lock() else {
+                            return;
+                        };
+                        toggle_library_in_store(&mut store, &input)
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            ui.set_explore_preview_in_library(now_in);
+                        }
+                    });
+                    c.refresh_local_views();
+                    c.show_toast(if now_in {
+                        "Ajouté à ma liste."
+                    } else {
+                        "Retiré de ma liste."
+                    });
+                });
             });
         }
         {
@@ -2054,12 +2231,31 @@ impl AppController {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
-                let Some(now_in) = ctrl.toggle_library(&ui.get_hero_item()) else {
-                    return;
-                };
-                ui.set_hero_in_library(now_in);
-                ctrl.refresh_local_views();
-                ctrl.show_toast(if now_in { "Ajouté à ma liste." } else { "Retiré de ma liste." });
+                let input = LibraryToggleInput::from_card(&ui.get_hero_item());
+                let expected_id = input.id.clone();
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let now_in = {
+                        let Ok(mut store) = c.store.lock() else {
+                            return;
+                        };
+                        toggle_library_in_store(&mut store, &input)
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            if ui.get_hero_item().id == expected_id.as_str() {
+                                ui.set_hero_in_library(now_in);
+                            }
+                        }
+                    });
+                    c.refresh_local_views();
+                    c.show_toast(if now_in {
+                        "Ajouté à ma liste."
+                    } else {
+                        "Retiré de ma liste."
+                    });
+                });
             });
         }
         {
@@ -2167,6 +2363,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_detail_mark_season_watched(move |season| {
+                let gen = ctrl.detail_gen.load(Ordering::Acquire);
                 let snapshot = ctrl.detail.lock().ok().and_then(|g| {
                     let ctx = g.as_ref()?;
                     let meta = ctx.meta.as_ref()?;
@@ -2192,9 +2389,10 @@ impl AppController {
                 if eps.is_empty() {
                     return;
                 }
-                if let Ok(mut store) = ctrl.store.lock() {
-                    for ep in &eps {
-                        let _ = store.upsert_progress(json!({
+                let payloads: Vec<_> = eps
+                    .iter()
+                    .map(|ep| {
+                        json!({
                             "mediaId": media_id,
                             "type": mtype,
                             "name": name,
@@ -2205,20 +2403,35 @@ impl AppController {
                             "episodeTitle": ep.display_title(),
                             "currentTime": 100.0,
                             "duration": 100.0,
-                        }));
-                    }
-                }
-                let ep_progress = ctrl.episode_progress(&media_id);
-                let ui_eps: Vec<_> = eps
-                    .iter()
-                    .map(|ep| episode_to_item(ep, &ep_progress))
+                        })
+                    })
                     .collect();
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
-                    ui.set_detail_can_resume(false);
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast(format!("Saison {season} marquée comme vue."));
+
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        let _ = store.upsert_progress_batch(payloads);
+                    }
+                    if c.detail_gen.load(Ordering::Acquire) == gen {
+                        let ep_progress = c.episode_progress(&media_id);
+                        let w2 = w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w2.upgrade() {
+                                if ui.get_detail_selected_season() == season {
+                                    let ui_eps: Vec<_> = eps
+                                        .iter()
+                                        .map(|ep| episode_to_item(ep, &ep_progress))
+                                        .collect();
+                                    ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::from(ui_eps))));
+                                    ui.set_detail_can_resume(false);
+                                }
+                            }
+                        });
+                    }
+                    c.refresh_local_views();
+                    c.show_toast(format!("Saison {season} marquée comme vue."));
+                });
             });
         }
 
@@ -2307,16 +2520,17 @@ impl AppController {
                                 .unwrap_or("Addon")
                                 .to_string();
                             let saved = c
-                                .store
-                                .lock()
-                                .map(|mut s| s.upsert_addon(manifest_url, base_url, manifest));
+                                .run_store_write(move |store| {
+                                    store.upsert_addon(manifest_url, base_url, manifest)
+                                })
+                                .await;
                             match saved {
                                 Ok(Ok(_)) => {
                                     c.refresh_local_views();
                                     format!("Addon « {name} » installé.")
                                 }
                                 Ok(Err(e)) => e,
-                                Err(_) => "Erreur de verrouillage store.".into(),
+                                Err(e) => e,
                             }
                         }
                         Err(err) => err,
@@ -2333,10 +2547,14 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_toggle_addon(move |id, enabled| {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    let _ = store.update_addon(id.as_str(), Some(enabled), None);
-                }
-                ctrl.refresh_local_views();
+                let c = Arc::clone(&ctrl);
+                let id_str = id.to_string();
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        let _ = store.update_addon(&id_str, Some(enabled), None);
+                    }
+                    c.refresh_local_views();
+                });
             });
         }
         {
@@ -2354,9 +2572,12 @@ impl AppController {
                 ctrl.rt.spawn(async move {
                     match c.stremio.fetch_manifest(&addon.manifest_url).await {
                         Ok((_, _, manifest)) => {
-                            if let Ok(mut store) = c.store.lock() {
-                                let _ = store.refresh_addon_manifest(&addon.id, manifest);
-                            }
+                            let id_copy = addon.id.clone();
+                            let _ = c
+                                .run_store_write(move |store| {
+                                    store.refresh_addon_manifest(&id_copy, manifest)
+                                })
+                                .await;
                             c.refresh_local_views();
                             c.show_toast("Manifeste rafraîchi.");
                         }
@@ -2368,42 +2589,54 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_move_addon(move |id, delta| {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    let mut ids: Vec<String> = store
-                        .list_public_addons()
-                        .into_iter()
-                        .map(|a| a.id)
-                        .collect();
-                    if let Some(pos) = ids.iter().position(|x| x == id.as_str()) {
-                        let new_pos = (pos as i32 + delta).clamp(0, ids.len() as i32 - 1) as usize;
-                        if new_pos != pos {
-                            let item = ids.remove(pos);
-                            ids.insert(new_pos, item);
-                            store.reorder_addons(&ids);
+                let c = Arc::clone(&ctrl);
+                let id_str = id.to_string();
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        let mut ids: Vec<String> = store
+                            .list_public_addons()
+                            .into_iter()
+                            .map(|a| a.id)
+                            .collect();
+                        if let Some(pos) = ids.iter().position(|x| x == &id_str) {
+                            let new_pos =
+                                (pos as i32 + delta).clamp(0, ids.len() as i32 - 1) as usize;
+                            if new_pos != pos {
+                                let item = ids.remove(pos);
+                                ids.insert(new_pos, item);
+                                store.reorder_addons(&ids);
+                            }
                         }
                     }
-                }
-                ctrl.refresh_local_views();
+                    c.refresh_local_views();
+                });
             });
         }
         {
             let ctrl = Arc::clone(self);
             ui.on_remove_addon(move |id| {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    store.remove_addon(id.as_str());
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast("Addon supprimé.");
+                let c = Arc::clone(&ctrl);
+                let id_str = id.to_string();
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.remove_addon(&id_str);
+                    }
+                    c.refresh_local_views();
+                    c.show_toast("Addon supprimé.");
+                });
             });
         }
         {
             let ctrl = Arc::clone(self);
             ui.on_restore_cinemeta(move || {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    store.restore_cinemeta_with(None);
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast("Cinemeta restauré.");
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.restore_cinemeta_with(None);
+                    }
+                    c.refresh_local_views();
+                    c.show_toast("Cinemeta restauré.");
+                });
             });
         }
 
@@ -2421,10 +2654,13 @@ impl AppController {
                     "interfaceZoom": s.interface_zoom,
                     "showSpotlight": s.show_spotlight,
                 });
-                if let Ok(mut store) = ctrl.store.lock() {
-                    store.update_settings(patch);
-                }
-                ctrl.show_toast("Préférences enregistrées.");
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.update_settings(patch);
+                    }
+                    c.show_toast("Préférences enregistrées.");
+                });
             });
         }
         {
@@ -2465,18 +2701,22 @@ impl AppController {
                                         let uname = trakt::fetch_username(&cid, &tok.access_token)
                                             .await
                                             .unwrap_or_else(|| "trakt".into());
-                                        if let Ok(mut store) = c.store.lock() {
-                                            store.update_settings(json!({
-                                                "trakt": {
-                                                    "enabled": true,
-                                                    "clientId": cid,
-                                                    "clientSecret": csec,
-                                                    "accessToken": tok.access_token,
-                                                    "refreshToken": tok.refresh_token,
-                                                    "username": uname,
-                                                }
-                                            }));
-                                        }
+                                        let cid_save = cid.clone();
+                                        let csec_save = csec.clone();
+                                        let _ = c
+                                            .run_store_write(move |store| {
+                                                store.update_settings(json!({
+                                                    "trakt": {
+                                                        "enabled": true,
+                                                        "clientId": cid_save,
+                                                        "clientSecret": csec_save,
+                                                        "accessToken": tok.access_token,
+                                                        "refreshToken": tok.refresh_token,
+                                                        "username": uname,
+                                                    }
+                                                }));
+                                            })
+                                            .await;
                                         c.refresh_local_views();
                                         c.show_toast("Compte Trakt connecté !");
                                         return;
@@ -2496,20 +2736,23 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_disconnect_trakt(move || {
-                if let Ok(mut store) = ctrl.store.lock() {
-                    store.update_settings(json!({
-                        "trakt": {
-                            "enabled": false,
-                            "clientId": "",
-                            "clientSecret": "",
-                            "accessToken": "",
-                            "refreshToken": "",
-                            "username": "",
-                        }
-                    }));
-                }
-                ctrl.refresh_local_views();
-                ctrl.show_toast("Trakt déconnecté.");
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.update_settings(json!({
+                            "trakt": {
+                                "enabled": false,
+                                "clientId": "",
+                                "clientSecret": "",
+                                "accessToken": "",
+                                "refreshToken": "",
+                                "username": "",
+                            }
+                        }));
+                    }
+                    c.refresh_local_views();
+                    c.show_toast("Trakt déconnecté.");
+                });
             });
         }
 
@@ -2519,7 +2762,7 @@ impl AppController {
             ui.on_player_close(move || {
                 let _ = ctrl.cancel_stream_open_task();
                 let state = ctrl.player.get_state();
-                ctrl.persist_progress(&state);
+                ctrl.persist_progress(&state, true);
                 let player = Arc::clone(&ctrl.player);
                 ctrl.rt.spawn_blocking(move || {
                     let _ = player.stop();
@@ -2529,7 +2772,6 @@ impl AppController {
                     ui.set_player_open(false);
                     apply_fullscreen(&ui, false);
                 }
-                ctrl.refresh_local_views();
             });
         }
         {

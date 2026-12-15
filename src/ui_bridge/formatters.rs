@@ -3,7 +3,7 @@ use crate::core::models::{
     CatalogMeta, EpisodeVideo, LibraryEntry, ProgressEntry, ResolvedStream, StreamTransportKind,
     UserSettings,
 };
-use crate::core::store::{resolve_watchr_dirs, LocalInstalledAddon};
+use crate::core::store::LocalInstalledAddon;
 use crate::player::engine::{MpvBinaryInfo, MpvPlaybackState};
 use crate::{
     AddonItemData, EpisodeItemData, MediaCardData, PlayerStateData, SettingsData, StreamItemData,
@@ -393,8 +393,12 @@ pub fn playback_state_to_ui(
     }
 }
 
-pub fn settings_to_ui(settings: &UserSettings, mpv_info: &MpvBinaryInfo) -> SettingsData {
-    let (config_dir, data_dir) = resolve_watchr_dirs(Path::new("/tmp"));
+pub fn settings_to_ui(
+    settings: &UserSettings,
+    mpv_info: &MpvBinaryInfo,
+    config_path: &Path,
+    data_path: &Path,
+) -> SettingsData {
     SettingsData {
         preferred_quality: settings.preferred_quality.as_str().into(),
         default_audio_language: settings.default_audio_language.as_str().into(),
@@ -408,8 +412,8 @@ pub fn settings_to_ui(settings: &UserSettings, mpv_info: &MpvBinaryInfo) -> Sett
         libmpv_available: mpv_info.available,
         libmpv_path: mpv_info.binary_path.as_deref().unwrap_or("").into(),
         libmpv_hint: mpv_info.install_hint.as_str().into(),
-        config_path: config_dir.to_string_lossy().as_ref().into(),
-        data_path: data_dir.join("watchr.db").to_string_lossy().as_ref().into(),
+        config_path: config_path.to_string_lossy().as_ref().into(),
+        data_path: data_path.to_string_lossy().as_ref().into(),
     }
 }
 

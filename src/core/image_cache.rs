@@ -23,12 +23,7 @@ pub struct ImageCache {
 
 impl ImageCache {
     pub fn new() -> Arc<Self> {
-        let cache_root = std::env::var_os("XDG_CACHE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir);
-        let disk_dir = cache_root.join("watchr-rust").join("images");
+        let disk_dir = crate::core::store::resolve_watchr_cache_dir().join("images");
         let _ = std::fs::create_dir_all(&disk_dir);
 
         let client = reqwest::Client::builder()

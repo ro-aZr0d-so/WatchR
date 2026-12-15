@@ -38,6 +38,7 @@ export component MainWindow inherits Window {
     in-out property <bool> player-open: false;
     in-out property <bool> is-fullscreen: false;
     in-out property <string> toast-message: "";
+    in-out property <string> storage-warning: "";
 
     // Discover
     in-out property <MediaCardData> hero-item;
@@ -214,6 +215,52 @@ export component MainWindow inherits Window {
                             root.explore-query = q;
                             root.navigate("explore");
                             root.explore-search-changed(q);
+                        }
+                    }
+
+                    if root.storage-warning != "": Rectangle {
+                        min-height: 38px;
+                        background: #422006;
+                        border-width: 1px;
+                        border-color: #f59e0b;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 12px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "⚠ " + root.storage-warning;
+                                color: #fde68a;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: dismiss-warn-ta.has-hover ? #78350f : transparent;
+
+                                dismiss-warn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.storage-warning = ""; }
+                                }
+
+                                Text {
+                                    text: "×";
+                                    color: #fde68a;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
 
