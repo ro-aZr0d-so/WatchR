@@ -1719,6 +1719,8 @@ impl AppController {
                     "autoPlayNextEpisode": s.auto_play_next_episode,
                     "hardwareDecoding": s.hardware_decoding.to_string(),
                     "hdrToneMapping": s.hdr_tone_mapping,
+                    "interfaceZoom": s.interface_zoom,
+                    "showSpotlight": s.show_spotlight,
                 });
                 if let Ok(mut store) = ctrl.store.lock() {
                     store.update_settings(patch);

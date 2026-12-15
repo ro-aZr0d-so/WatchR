@@ -19,17 +19,19 @@ fn main() {
         )
         .init();
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("Impossible de démarrer le runtime Tokio");
-
     let fallback_dir = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join(".local/share/watchr");
 
     let store = Arc::new(Mutex::new(LocalStandaloneStore::open_xdg(&fallback_dir)));
+    apply_interface_zoom(&store);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Impossible de démarrer le runtime Tokio");
+
     let player = EmbeddedMpvPlayer::new();
 
     let ui = MainWindow::new().expect("Impossible de créer la fenêtre WatchR");
@@ -51,4 +53,19 @@ fn main() {
     }
 
     player.shutdown();
+}
+
+/// Slint reads SLINT_SCALE_FACTOR when the window is created; set it before any
+/// thread is spawned. An explicit env value from the user wins.
+fn apply_interface_zoom(store: &Mutex<LocalStandaloneStore>) {
+    if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        return;
+    }
+    let zoom = store
+        .lock()
+        .map(|s| s.typed_settings().interface_zoom)
+        .unwrap_or(100);
+    if zoom != 100 && (50..=200).contains(&zoom) {
+        std::env::set_var("SLINT_SCALE_FACTOR", format!("{}", zoom as f32 / 100.0));
+    }
 }

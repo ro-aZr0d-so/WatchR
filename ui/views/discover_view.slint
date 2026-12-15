@@ -9,6 +9,7 @@ export component DiscoverView inherits Rectangle {
     in property <image> hero-backdrop;
     in property <bool> has-hero-backdrop: false;
     in property <int> hero-count: 0;
+    in property <bool> show-spotlight: true;
     in property <int> hero-index: 0;
     in property <string> hero-details;
     in property <bool> hero-in-library: false;
@@ -35,7 +36,7 @@ export component DiscoverView inherits Rectangle {
             spacing: 28px;
             width: parent.width;
 
-            HeroBanner {
+            if root.show-spotlight: HeroBanner {
                 item: root.hero-item;
                 backdrop: root.hero-backdrop;
                 has-backdrop: root.has-hero-backdrop;

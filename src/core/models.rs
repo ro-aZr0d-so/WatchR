@@ -279,6 +279,8 @@ pub struct TraktSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct UserSettings {
     pub ui_language: String,
+    pub interface_zoom: i64,
+    pub show_spotlight: bool,
     pub preferred_quality: String,
     pub default_audio_language: String,
     pub default_subtitle_language: String,
@@ -294,6 +296,8 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             ui_language: "fr".into(),
+            interface_zoom: 100,
+            show_spotlight: true,
             preferred_quality: "4K".into(),
             default_audio_language: "fr".into(),
             default_subtitle_language: "fr".into(),

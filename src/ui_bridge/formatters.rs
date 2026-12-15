@@ -335,6 +335,8 @@ pub fn settings_to_ui(settings: &UserSettings, mpv_info: &MpvBinaryInfo) -> Sett
         auto_play_next_episode: settings.auto_play_next_episode,
         hardware_decoding: settings.hardware_decoding.as_str().into(),
         hdr_tone_mapping: settings.hdr_tone_mapping,
+        interface_zoom: settings.interface_zoom as i32,
+        show_spotlight: settings.show_spotlight,
         libmpv_available: mpv_info.available,
         libmpv_path: mpv_info.binary_path.as_deref().unwrap_or("").into(),
         libmpv_hint: mpv_info.install_hint.as_str().into(),
