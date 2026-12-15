@@ -272,6 +272,15 @@ pub struct AppController {
     pub(super) hero_items: Mutex<Vec<CatalogMeta>>,
     pub(super) hero_gen: AtomicU64,
     pub(super) calendar_gen: AtomicU64,
+    pub(super) preview_gen: AtomicU64,
+    pub(super) preview: Mutex<ExplorePreview>,
+}
+
+/// Title currently shown in the Discover preview panel, with its full meta once fetched.
+#[derive(Default)]
+pub(super) struct ExplorePreview {
+    pub(super) media_id: String,
+    pub(super) meta: Option<MetaDetail>,
 }
 
 impl AppController {
@@ -307,6 +316,8 @@ impl AppController {
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
             calendar_gen: AtomicU64::new(0),
+            preview_gen: AtomicU64::new(0),
+            preview: Mutex::new(ExplorePreview::default()),
         });
 
         controller.bind_player_events();
@@ -522,6 +533,49 @@ impl AppController {
             .into_iter()
             .filter_map(|v| serde_json::from_value::<ProgressEntry>(v).ok())
             .any(|p| p.media_id == media_id && p.season.is_none() && p.watched)
+    }
+
+    /// Persists a movie as fully watched, then reflects it on the detail page and Discover preview.
+    pub(super) fn mark_movie_watched(self: &Arc<Self>, card: &MediaCardData) {
+        let media_id = card.id.to_string();
+        let payload = json!({
+            "mediaId": media_id,
+            "type": card.media_type.as_str(),
+            "name": card.title.as_str(),
+            "poster": card.poster_url.as_str(),
+            "background": card.backdrop_url.as_str(),
+            "currentTime": 100.0,
+            "duration": 100.0,
+            "watched": true,
+        });
+        let ctrl = Arc::clone(self);
+        self.store_worker.enqueue(move || {
+            let saved = ctrl
+                .store
+                .lock()
+                .ok()
+                .and_then(|mut s| s.upsert_progress(payload).ok())
+                .is_some();
+            if !saved {
+                ctrl.show_toast("Impossible d'enregistrer la progression.");
+                return;
+            }
+            let c = Arc::clone(&ctrl);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = c.ui_weak.upgrade() else {
+                    return;
+                };
+                if ui.get_detail_media().id == media_id.as_str() {
+                    ui.set_detail_watched(true);
+                    ui.set_detail_can_resume(false);
+                }
+                if c.preview.lock().is_ok_and(|p| p.media_id == media_id) {
+                    ui.set_explore_preview_watched(true);
+                }
+            });
+            ctrl.refresh_local_views();
+            ctrl.show_toast("Marqué comme vu.");
+        });
     }
 
     pub(super) fn resume_seconds_for(

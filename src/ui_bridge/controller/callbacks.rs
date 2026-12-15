@@ -231,45 +231,9 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_detail_mark_watched(move || {
-                let Some(ui) = weak.upgrade() else {
-                    return;
-                };
-                let media = ui.get_detail_media();
-                let media_id = media.id.to_string();
-                let payload = json!({
-                    "mediaId": media_id,
-                    "type": media.media_type.as_str(),
-                    "name": media.title.as_str(),
-                    "poster": media.poster_url.as_str(),
-                    "background": media.backdrop_url.as_str(),
-                    "currentTime": 100.0,
-                    "duration": 100.0,
-                    "watched": true,
-                });
-                let c = Arc::clone(&ctrl);
-                let w = weak.clone();
-                ctrl.store_worker.enqueue(move || {
-                    let saved = c
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|mut s| s.upsert_progress(payload).ok())
-                        .is_some();
-                    if !saved {
-                        c.show_toast("Impossible d'enregistrer la progression.");
-                        return;
-                    }
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            if ui.get_detail_media().id == media_id.as_str() {
-                                ui.set_detail_watched(true);
-                                ui.set_detail_can_resume(false);
-                            }
-                        }
-                    });
-                    c.refresh_local_views();
-                    c.show_toast("Marqué comme vu.");
-                });
+                if let Some(ui) = weak.upgrade() {
+                    ctrl.mark_movie_watched(&ui.get_detail_media());
+                }
             });
         }
         {
@@ -295,6 +259,25 @@ impl AppController {
                     .unwrap_or(false);
                 if let Some(ui) = weak.upgrade() {
                     ui.set_explore_preview_in_library(in_lib);
+                }
+                ctrl.load_explore_preview(card.media_type.to_string(), card.id.to_string());
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_explore_mark_watched(move |card| ctrl.mark_movie_watched(&card));
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_explore_preview_trailer(move || {
+                let yt = ctrl
+                    .preview
+                    .lock()
+                    .ok()
+                    .and_then(|p| p.meta.as_ref()?.youtube_trailer_id());
+                match yt {
+                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
         }

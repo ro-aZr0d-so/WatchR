@@ -2,8 +2,8 @@ use super::{AppController, CardTarget, HERO_SLIDES};
 use crate::core::models::CatalogMeta;
 use crate::core::store::scrub_secrets_from_text;
 use crate::core::stremio::catalog_supports_extra;
-use crate::ui_bridge::formatters::{catalog_meta_to_card, decoded_to_slint_image};
-use crate::{CatalogRailData, MediaCardData};
+use crate::ui_bridge::formatters::{catalog_meta_to_card, decoded_to_slint_image, string_model};
+use crate::{CatalogRailData, MainWindow, MediaCardData};
 use serde_json::json;
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
@@ -12,6 +12,122 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl AppController {
+    /// Fills the Discover preview with full meta (logo, backdrop, credits); `fetch_meta` caches
+    /// responses in memory, and loads for a previously selected title are dropped.
+    pub(super) fn load_explore_preview(self: &Arc<Self>, media_type: String, media_id: String) {
+        let gen = self.preview_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut p) = self.preview.lock() {
+            p.media_id = media_id.clone();
+            p.meta = None;
+        }
+        let watched = media_type == "movie" && self.is_movie_watched(&media_id);
+        let _ = slint::invoke_from_event_loop({
+            let weak = self.ui_weak.clone();
+            move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                ui.set_has_explore_preview_logo(false);
+                ui.set_has_explore_preview_backdrop(false);
+                ui.set_explore_preview_runtime("".into());
+                ui.set_explore_preview_description("".into());
+                ui.set_explore_preview_genres(string_model(&[]));
+                ui.set_explore_preview_cast(string_model(&[]));
+                ui.set_explore_preview_directors(string_model(&[]));
+                ui.set_explore_preview_has_trailer(false);
+                ui.set_explore_preview_watched(watched);
+                ui.set_explore_preview_loading(true);
+            }
+        });
+
+        let addons = self.enabled_addons();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let res = ctrl.stremio.fetch_meta(&addons, &media_type, &media_id).await;
+            if ctrl.preview_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let Ok(meta) = res else {
+                let c = Arc::clone(&ctrl);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = c.ui_weak.upgrade() {
+                        ui.set_explore_preview_loading(false);
+                    }
+                });
+                return;
+            };
+
+            let logo_url = meta.logo.clone().unwrap_or_default();
+            let backdrop_url = meta
+                .background
+                .clone()
+                .or_else(|| meta.poster.clone())
+                .unwrap_or_default();
+            let genres: Vec<String> = meta.genres.iter().take(4).cloned().collect();
+            let cast: Vec<String> = meta.cast.iter().take(4).cloned().collect();
+            let directors: Vec<String> = meta.director.iter().take(3).cloned().collect();
+            let runtime = meta.runtime.clone().unwrap_or_default();
+            let description = meta.description.clone().unwrap_or_default();
+            let has_trailer = meta.youtube_trailer_id().is_some();
+            if let Ok(mut p) = ctrl.preview.lock() {
+                p.meta = Some(meta);
+            }
+
+            let c = Arc::clone(&ctrl);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = c.ui_weak.upgrade() else {
+                    return;
+                };
+                if c.preview_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                ui.set_explore_preview_runtime(runtime.into());
+                ui.set_explore_preview_description(description.into());
+                ui.set_explore_preview_genres(string_model(&genres));
+                ui.set_explore_preview_cast(string_model(&cast));
+                ui.set_explore_preview_directors(string_model(&directors));
+                ui.set_explore_preview_has_trailer(has_trailer);
+                ui.set_explore_preview_loading(false);
+            });
+
+            ctrl.load_preview_image(gen, logo_url, (960, 360), |ui, img| {
+                ui.set_explore_preview_logo(img);
+                ui.set_has_explore_preview_logo(true);
+            });
+            ctrl.load_preview_image(gen, backdrop_url, (960, 540), |ui, img| {
+                ui.set_explore_preview_backdrop(img);
+                ui.set_has_explore_preview_backdrop(true);
+            });
+        });
+    }
+
+    fn load_preview_image(
+        self: &Arc<Self>,
+        gen: u64,
+        url: String,
+        (max_w, max_h): (u32, u32),
+        apply: fn(&MainWindow, slint::Image),
+    ) {
+        if url.is_empty() {
+            return;
+        }
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let Some(decoded) = ctrl.images.fetch_or_load(&url, max_w, max_h).await else {
+                return;
+            };
+            let c = Arc::clone(&ctrl);
+            let _ = slint::invoke_from_event_loop(move || {
+                if c.preview_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    apply(&ui, decoded_to_slint_image(&decoded));
+                }
+            });
+        });
+    }
+
     /// Displays hero slide `idx` (wrapping) and loads its backdrop; stale loads are dropped.
     pub(super) fn show_hero(self: &Arc<Self>, idx: i32) {
         let Some((meta, idx)) = self.hero_items.lock().ok().and_then(|h| {

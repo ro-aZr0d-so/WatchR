@@ -62,6 +62,20 @@ export component MainWindow inherits Window {
     in-out property <bool> explore-loading: false;
     in-out property <bool> explore-preview-in-library: false;
     callback explore-preview-selected(MediaCardData);
+    in-out property <image> explore-preview-logo;
+    in-out property <bool> has-explore-preview-logo: false;
+    in-out property <image> explore-preview-backdrop;
+    in-out property <bool> has-explore-preview-backdrop: false;
+    in-out property <string> explore-preview-runtime;
+    in-out property <string> explore-preview-description;
+    in-out property <[string]> explore-preview-genres;
+    in-out property <[string]> explore-preview-cast;
+    in-out property <[string]> explore-preview-directors;
+    in-out property <bool> explore-preview-has-trailer: false;
+    in-out property <bool> explore-preview-watched: false;
+    in-out property <bool> explore-preview-loading: false;
+    callback explore-preview-trailer();
+    callback explore-mark-watched(MediaCardData);
     callback toggle-library-card(MediaCardData);
 
     // Library
@@ -318,6 +332,20 @@ export component MainWindow inherits Window {
                             items: root.explore-items;
                             loading: root.explore-loading;
                             preview-in-library: root.explore-preview-in-library;
+                            preview-logo: root.explore-preview-logo;
+                            preview-has-logo: root.has-explore-preview-logo;
+                            preview-backdrop: root.explore-preview-backdrop;
+                            preview-has-backdrop: root.has-explore-preview-backdrop;
+                            preview-runtime: root.explore-preview-runtime;
+                            preview-description: root.explore-preview-description;
+                            preview-genres: root.explore-preview-genres;
+                            preview-cast: root.explore-preview-cast;
+                            preview-directors: root.explore-preview-directors;
+                            preview-has-trailer: root.explore-preview-has-trailer;
+                            preview-watched: root.explore-preview-watched;
+                            preview-loading: root.explore-preview-loading;
+                            preview-trailer => { root.explore-preview-trailer(); }
+                            mark-watched(m) => { root.explore-mark-watched(m); }
                             search-changed(q) => { root.explore-search-changed(q); }
                             filter-changed(t, g) => { root.explore-filter-changed(t, g); }
                             preview-selected(m) => { root.explore-preview-selected(m); }
