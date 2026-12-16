@@ -103,6 +103,10 @@ pub async fn pull(
 ) -> AppResult<Json<PullResponse>> {
     let since = q.since.unwrap_or(0).max(0);
     let limit = q.limit.unwrap_or(DEFAULT_PULL).clamp(1, MAX_PULL);
+    // One read transaction, so the three tables come from the same snapshot:
+    // otherwise a push committed between two queries could put the cursor past
+    // a change of the table read first, which this device would then never see.
+    let mut tx = state.db.begin().await?;
 
     let history: Vec<HistoryRow> = sqlx::query_as(
         "SELECT item_key, media_id, media_type, season, episode, name, poster, episode_title,
@@ -113,7 +117,7 @@ pub async fn pull(
     .bind(user.id)
     .bind(since)
     .bind(limit + 1)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
     let watchlist: Vec<WatchlistRow> = sqlx::query_as(
         "SELECT item_key, media_id, media_type, name, poster, deleted, updated_at, server_seq
@@ -123,7 +127,7 @@ pub async fn pull(
     .bind(user.id)
     .bind(since)
     .bind(limit + 1)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
     let addons: Option<AddonsRow> = sqlx::query_as(
         "SELECT data, updated_at, server_seq FROM user_addons
@@ -131,8 +135,9 @@ pub async fn pull(
     )
     .bind(user.id)
     .bind(since)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     // Each table returned its `limit + 1` oldest changes, so the global `limit`
     // oldest are all among them: cut at the limit-th sequence number.

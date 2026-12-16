@@ -263,3 +263,51 @@ async fn future_timestamps_are_capped_to_server_time() {
     .await;
     assert_eq!(res["applied"], 1);
 }
+
+/// Device A pushes history and watchlist changes in separate requests while
+/// device B keeps pulling: B must end up with every change, none skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_pushes_never_make_a_pull_skip_a_change() {
+    const ROUNDS: usize = 150;
+    let (app, pool) = setup_on_file("pull-snapshot").await;
+    let token = admin(&app, &pool).await;
+
+    let writer = {
+        let (app, token) = (app.clone(), token.clone());
+        tokio::spawn(async move {
+            for i in 0..ROUNDS {
+                let at = 1_000 + i as i64;
+                let h = movie(&format!("h{i}"), at);
+                let (status, _) = push(&app, &token, json!({"history": [h]})).await;
+                assert_eq!(status, StatusCode::OK);
+                let w = movie(&format!("w{i}"), at);
+                let (status, _) = push(&app, &token, json!({"watchlist": [w]})).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+        })
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = 0;
+    let mut collect = |page: &Value| {
+        for key in ["history", "watchlist"] {
+            for item in page[key].as_array().unwrap() {
+                seen.insert(item["item_key"].as_str().unwrap().to_string());
+            }
+        }
+        page["cursor"].as_i64().unwrap()
+    };
+    while !writer.is_finished() {
+        let page = pull(&app, &token, &format!("since={cursor}&limit=3")).await;
+        cursor = collect(&page);
+    }
+    writer.await.unwrap();
+    loop {
+        let page = pull(&app, &token, &format!("since={cursor}&limit=50")).await;
+        cursor = collect(&page);
+        if !page["has_more"].as_bool().unwrap() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 2 * ROUNDS, "a pull skipped changes");
+}

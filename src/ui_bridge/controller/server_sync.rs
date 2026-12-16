@@ -211,6 +211,7 @@ impl AppController {
         let since = session.last_push_ms;
         let pushes = self
             .run_store_write(move |store| {
+                store.repair_future_timestamps(started);
                 let (progress, library) = store.changes_since(since);
                 build_pushes(&progress, &library, &store.pending_tombstones())
             })

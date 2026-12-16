@@ -1864,12 +1864,55 @@ impl LocalStandaloneStore {
         }
     }
 
-    /// Progress and library items changed after `since_ms`.
+    /// Brings timestamps written while the clock ran ahead back to `now_ms`.
+    /// Left in the future they would win every conflict, and the server, which
+    /// caps them at its own time on each push, would let them overwrite newer
+    /// changes from other devices again and again. Returns how many were fixed.
+    pub fn repair_future_timestamps(&mut self, now_ms: i64) -> usize {
+        const TOLERANCE_MS: i64 = 60_000;
+        let now = crate::core::cloud_sync::ms_to_rfc3339(now_ms);
+        let mut fixed = Vec::new();
+        for (table, items) in [
+            ("progress", &mut self.state.progress),
+            ("library", &mut self.state.library),
+        ] {
+            for item in items.iter_mut() {
+                if item_updated_ms(item) <= now_ms + TOLERANCE_MS {
+                    continue;
+                }
+                let key = if table == "progress" {
+                    progress_item_key(item)
+                } else {
+                    library_item_key(item)
+                };
+                if let (Some(key), Some(obj)) = (key, item.as_object_mut()) {
+                    obj.insert("updatedAt".into(), Value::String(now.clone()));
+                    fixed.push((table, key, to_json(item)));
+                }
+            }
+        }
+        for (table, key, json) in &fixed {
+            let sql = if *table == "progress" {
+                "UPDATE progress SET data = ?2 WHERE key = ?1"
+            } else {
+                "UPDATE library SET data = ?2 WHERE item_key = ?1"
+            };
+            if let Ok(json) = json {
+                if let Err(err) = self.db.execute(sql, params![key, json]) {
+                    self.log_db_err("repair_future_timestamps", err);
+                }
+            }
+        }
+        fixed.len()
+    }
+
+    /// Progress and library items changed at or after `since_ms` (re-sending
+    /// one is harmless, missing one written in the same millisecond is not).
     pub fn changes_since(&self, since_ms: i64) -> (Vec<Value>, Vec<Value>) {
         let newer = |items: &[Value]| {
             items
                 .iter()
-                .filter(|item| item_updated_ms(item) > since_ms)
+                .filter(|item| item_updated_ms(item) >= since_ms)
                 .cloned()
                 .collect()
         };
@@ -2090,6 +2133,30 @@ impl LocalStandaloneStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_timestamps_are_repaired_and_then_lose_to_remote_changes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-clock-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+        let now = Utc::now().timestamp_millis();
+        let hour_ahead = crate::core::cloud_sync::ms_to_rfc3339(now + 3_600_000);
+        let key = "movie:tt1";
+        let item = |at: &str| json!({"key": key, "mediaId": "tt1", "type": "movie", "name": "One", "currentTime": 5.0, "updatedAt": at});
+        assert!(store.merge_remote_progress(key, Some(item(&hour_ahead)), now + 3_600_000));
+        // A clock that ran ahead would otherwise refuse this newer remote write.
+        assert!(!store.merge_remote_progress(key, Some(item("2000-01-01T00:00:00Z")), now + 1_000));
+
+        assert_eq!(store.repair_future_timestamps(now), 1);
+        assert_eq!(store.repair_future_timestamps(now), 0);
+        assert!((now - 1_000..=now).contains(&item_updated_ms(&store.list_progress()[0])));
+        assert!(store.merge_remote_progress(key, Some(item("2000-01-01T00:00:00Z")), now + 1_000));
+        let reopened = LocalStandaloneStore::open(&tmp);
+        assert!(item_updated_ms(&reopened.list_progress()[0]) <= now + 1_000);
+    }
 
     #[test]
     fn server_sync_tombstones_merges_and_backup_exclusion() {

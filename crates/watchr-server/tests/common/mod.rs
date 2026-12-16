@@ -27,6 +27,20 @@ pub async fn state() -> (AppState, SqlitePool) {
     (AppState::new(pool.clone(), cfg).unwrap(), pool)
 }
 
+/// Like `setup`, on a WAL database file with a real connection pool, so that
+/// concurrent requests interleave as in production. The file lives in the temp dir.
+pub async fn setup_on_file(name: &str) -> (Router, SqlitePool) {
+    let path = std::env::temp_dir().join(format!("watchr-{name}-{}.db", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let pool = db::connect(&path).await.unwrap();
+    let secret = "s".repeat(32);
+    let cfg =
+        Config::from_lookup(|key| (key == "WATCHR_JWT_SECRET").then(|| secret.clone())).unwrap();
+    (app(AppState::new(pool.clone(), cfg).unwrap()), pool)
+}
+
 /// Serves the app on a random local port (for WebSocket tests).
 pub async fn serve(state: AppState) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
