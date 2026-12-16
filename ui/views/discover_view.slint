@@ -29,6 +29,8 @@ export component DiscoverView inherits Rectangle {
     callback resume-play(MediaCardData);
     callback dismiss-continue(MediaCardData);
     callback retry();
+    // Top bar floating over the page (the Spotlight runs behind it).
+    in property <length> top-inset: 0px;
 
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 28px : (root.width >= 1800px ? 64px : 48px)));
@@ -37,17 +39,19 @@ export component DiscoverView inherits Rectangle {
 
     background: transparent;
 
-    Flickable {
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
 
         VerticalLayout {
+            padding-top: root.show-spotlight ? 0px : root.top-inset;
             padding-bottom: 32px;
             spacing: root.width < 760px ? 20px : 28px;
             width: parent.width;
 
             if root.show-spotlight: HeroBanner {
                 viewport-height: root.height;
+                top-inset: root.top-inset;
                 item: root.hero-item;
                 backdrop: root.hero-backdrop;
                 has-backdrop: root.has-hero-backdrop;
@@ -204,5 +208,16 @@ export component DiscoverView inherits Rectangle {
                 }
             }
         }
+    }
+
+    // Once scrolled past the Spotlight, the rails slide under a canvas-coloured
+    // band instead of a line, so the floating top bar stays readable.
+    if root.top-inset > 0: Rectangle {
+        y: 0;
+        width: parent.width;
+        height: root.top-inset;
+        background: Theme.bg-primary;
+        opacity: flick.content-y < -120px ? 0.96 : 0;
+        animate opacity { duration: 160ms; }
     }
 }

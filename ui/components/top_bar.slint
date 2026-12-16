@@ -93,14 +93,8 @@ export component TopBar inherits Rectangle {
     property <length> btn: root.phone ? 32px : 36px;
 
     height: root.phone ? 48px : 52px;
+    // No separator: the bar sits on the page canvas (or over the Spotlight).
     background: transparent;
-
-    Rectangle {
-        y: parent.height - 1px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border-subtle;
-    }
 
     HorizontalLayout {
         x: 0;

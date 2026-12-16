@@ -68,15 +68,9 @@ export component Sidebar inherits Rectangle {
 
     width: root.expanded ? (root.compact ? 196px : 230px) : (root.compact ? 68px : 88px);
     animate width { duration: 220ms; easing: ease-in-out; }
-    background: #0b1019;
-    border-width: 0px;
+    // Same canvas as the pages: no background, no separator.
+    background: transparent;
     clip: true;
-
-    Rectangle {
-        x: parent.width - 1px;
-        width: 1px;
-        background: Theme.border-subtle;
-    }
 
     VerticalLayout {
         padding-top: root.compact ? 14px : 18px;
@@ -84,7 +78,7 @@ export component Sidebar inherits Rectangle {
         spacing: root.compact ? 6px : 8px;
         alignment: start;
 
-        // Logo + name; the whole block toggles the menu.
+        // Bare logo (back to home), aligned on the nav icons below.
         HorizontalLayout {
             alignment: center;
             Rectangle {
@@ -92,21 +86,14 @@ export component Sidebar inherits Rectangle {
                 animate width { duration: 220ms; easing: ease-in-out; }
                 height: root.compact ? 44px : 52px;
                 clip: true;
-                Rectangle {
+                Image {
                     x: ((root.compact ? 46px : 58px) - self.width) / 2;
-                    width: root.compact ? 40px : 48px;
+                    source: @image-url("../../assets/icon.png");
+                    width: root.compact ? 32px : 38px;
                     height: self.width;
-                    border-radius: root.compact ? 11px : 14px;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-                    drop-shadow-blur: 18px;
-                    drop-shadow-color: #f2542640;
-                    Image {
-                        source: @image-url("../../assets/icon.png");
-                        width: parent.width * 0.64;
-                        height: self.width;
-                    }
+                    opacity: logo-t.has-hover ? 0.85 : 1;
+                    transform-scale: logo-t.has-hover ? 1.06 : 1;
+                    animate opacity, transform-scale { duration: 140ms; easing: ease-out; }
                 }
                 Text {
                     x: root.compact ? 54px : 66px;
@@ -118,6 +105,12 @@ export component Sidebar inherits Rectangle {
                     opacity: root.expanded ? 1 : 0;
                     animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
                 }
+                logo-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.navigate("discover"); }
+                }
+                accessible-role: button;
+                accessible-label: "Accueil";
             }
         }
 
