@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+use watchr_shared::ws::ClientEvent;
 
 impl AppController {
     pub(super) fn bind_ui_callbacks(self: &Arc<Self>, ui: &MainWindow) {
@@ -903,6 +904,12 @@ impl AppController {
             ui.on_friend_invite(move |id| ctrl.invite_to_party(i64::from(id)));
             let ctrl = Arc::clone(self);
             ui.on_set_invisible(move |on| ctrl.set_invisible(on));
+            let ctrl = Arc::clone(self);
+            ui.on_party_join(move || ctrl.join_party_invite());
+            let ctrl = Arc::clone(self);
+            ui.on_party_decline(move || ctrl.decline_party_invite());
+            let ctrl = Arc::clone(self);
+            ui.on_party_leave(move || ctrl.leave_party());
         }
         {
             let ctrl = Arc::clone(self);
@@ -935,6 +942,7 @@ impl AppController {
                 let _ = ctrl.cancel_stream_open_task();
                 let state = ctrl.player.get_state();
                 ctrl.finish_active_session(&state, true);
+                ctrl.leave_party();
                 let player = Arc::clone(&ctrl.player);
                 ctrl.rt.spawn_blocking(move || {
                     let _ = player.stop();
@@ -956,32 +964,55 @@ impl AppController {
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_toggle_pause(move || {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.toggle_pause();
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let before = c.player.get_state();
+                    if c.player.toggle_pause().ok {
+                        let position_secs = before.time_pos;
+                        c.party_after_local(if before.paused {
+                            ClientEvent::Play { position_secs }
+                        } else {
+                            ClientEvent::Pause { position_secs }
+                        });
+                    }
                 });
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_seek_relative(move |secs| {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.seek(secs as f64, "relative");
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let target = (c.player.get_state().time_pos + secs as f64).max(0.0);
+                    if c.player.seek(secs as f64, "relative").ok {
+                        c.party_after_local(ClientEvent::Seek {
+                            position_secs: target,
+                        });
+                    }
                 });
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_seek_absolute(move |secs| {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.seek(secs as f64, "absolute");
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    if c.player.seek(secs as f64, "absolute").ok {
+                        c.party_after_local(ClientEvent::Seek {
+                            position_secs: secs as f64,
+                        });
+                    }
                 });
             });
         }

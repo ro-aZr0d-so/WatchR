@@ -586,6 +586,7 @@ impl AppController {
                 if should_save {
                     ctrl.persist_progress(&state, false);
                 }
+                ctrl.party_on_player_state(&state);
 
                 if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
                     ctrl.spawn_trakt_scrobble(action, mtype, mid, s, e, pos, dur);
@@ -610,6 +611,9 @@ impl AppController {
                     state.eof_reached && settings.auto_play_next_episode && next_ep_opt.is_some();
 
                 ctrl.finish_active_session(&state, !should_autoplay);
+                if !should_autoplay {
+                    ctrl.leave_party();
+                }
 
                 if should_autoplay {
                     if let Some(next_ep) = next_ep_opt {

@@ -1147,6 +1147,12 @@ impl EmbeddedMpvPlayer {
         self.with_handle(|lib, h| lib.set_property_string(h, "volume", &val))
     }
 
+    pub fn set_paused(&self, paused: bool) -> MpvActionResult {
+        self.with_handle(|lib, h| {
+            lib.set_property_string(h, "pause", if paused { "yes" } else { "no" })
+        })
+    }
+
     pub fn set_muted(&self, muted: bool) -> MpvActionResult {
         self.with_handle(|lib, h| {
             lib.set_property_string(h, "mute", if muted { "yes" } else { "no" })

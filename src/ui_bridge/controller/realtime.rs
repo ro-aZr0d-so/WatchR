@@ -50,6 +50,7 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.show_friends();
+        self.clear_party();
     }
 
     /// Queued while offline is not kept: the full state is resent on reconnect.
@@ -69,7 +70,14 @@ impl AppController {
             .current_activity
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = activity.clone();
+        let playing = activity.is_some();
         self.realtime_send(ClientEvent::PresenceSet { activity });
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_party_can_invite(playing);
+            }
+        });
     }
 
     async fn realtime_loop(

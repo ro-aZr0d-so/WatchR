@@ -23,6 +23,7 @@ import { DetailView } from "views/detail_view.slint";
 import { PlayerView } from "views/player_view.slint";
 import { AddonsView } from "views/addons_view.slint";
 import { SettingsView } from "views/settings_view.slint";
+import { WatchrButton } from "components/watchr_input.slint";
 
 export component MainWindow inherits Window {
     title: "WatchR";
@@ -40,6 +41,11 @@ export component MainWindow inherits Window {
     in-out property <bool> player-open: false;
     in-out property <bool> is-fullscreen: false;
     in-out property <string> toast-message: "";
+    in-out property <string> party-status: "";
+    in-out property <string> party-invite-text: "";
+    callback party-join();
+    callback party-decline();
+    callback party-leave();
     in-out property <string> storage-warning: "";
 
     // Discover
@@ -521,6 +527,8 @@ export component MainWindow inherits Window {
             resolving-stream: root.detail-resolving-stream;
             is-fullscreen: root.is-fullscreen;
             close-player => { root.player-close(); }
+            party-status: root.party-status;
+            leave-party => { root.party-leave(); }
             toggle-pause => { root.player-toggle-pause(); }
             seek-relative(s) => { root.player-seek-relative(s); }
             seek-absolute(s) => { root.player-seek-absolute(s); }
@@ -534,6 +542,34 @@ export component MainWindow inherits Window {
             open-external-mpv => { root.player-open-external(); }
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
+        }
+    }
+
+    if root.party-invite-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        width: Math.min(parent.width - 32px, 560px);
+        height: invite-row.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: #111a2c;
+        border-width: 1px;
+        border-color: Theme.accent;
+
+        invite-row := HorizontalLayout {
+            padding: 12px;
+            padding-left: 18px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.party-invite-text;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            WatchrButton { label: "Rejoindre"; primary: true; clicked => { root.party-join(); } }
+            WatchrButton { label: "Ignorer"; clicked => { root.party-decline(); } }
         }
     }
 
