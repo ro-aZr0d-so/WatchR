@@ -18,7 +18,36 @@ use watchr_shared::ws::{ClientEvent, ServerEvent};
 use watchr_shared::PatchMeRequest;
 
 const PING_EVERY: Duration = Duration::from_secs(30);
+/// No message (pong included) for this long: the link is dead even if TCP has not noticed.
+const IDLE_LIMIT: Duration = Duration::from_secs(75);
+const MIN_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// A session that lasted this long was healthy: the next reconnect starts fast again.
+const STABLE_SESSION: Duration = Duration::from_secs(60);
+
+/// Drops what was queued while offline: replayed after a reconnect, an old
+/// seek or pause would rewind or stop the whole watch party.
+fn drain_stale(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> usize {
+    std::iter::from_fn(|| rx.try_recv().ok()).count()
+}
+
+/// The room we think we are in no longer exists (server restart, expiry).
+fn party_gone(code: &str) -> bool {
+    matches!(code, "room_not_found" | "not_in_room")
+}
+
+/// French text for a realtime error code; the server's own message is English.
+fn ws_error_text(code: &str) -> &'static str {
+    match code {
+        "room_not_found" | "not_in_room" => "La séance n'existe plus.",
+        "room_full" => "Cette séance est complète.",
+        "forbidden" => "Seul l'hôte peut faire cela dans cette séance.",
+        "rate_limited" => "Trop de messages envoyés, ralentis un peu.",
+        "too_many_connections" => "Trop de sessions ouvertes sur ce compte.",
+        "bad_request" | "bad_message" => "Action refusée par le serveur WatchR.",
+        _ => "Erreur du serveur WatchR.",
+    }
+}
 
 enum LinkEnd {
     /// The session was closed on purpose: stop for good.
@@ -85,16 +114,20 @@ impl AppController {
         gen: u64,
         mut rx: mpsc::UnboundedReceiver<ClientEvent>,
     ) {
-        let mut backoff = Duration::from_secs(2);
+        let mut backoff = MIN_BACKOFF;
         while self.realtime_gen.load(Ordering::Acquire) == gen {
             let session = self.server_session();
             let Some(url) = ws_url(&session.url).filter(|_| session.is_connected()) else {
                 return;
             };
-            match self
+            let started = std::time::Instant::now();
+            let end = self
                 .realtime_session(&url, session.access_token, &mut rx)
-                .await
-            {
+                .await;
+            if started.elapsed() >= STABLE_SESSION {
+                backoff = MIN_BACKOFF;
+            }
+            match end {
                 LinkEnd::Stopped => return,
                 LinkEnd::Unauthorized => {
                     let Ok(api) = ServerApi::new(&session.url) else {
@@ -126,9 +159,17 @@ impl AppController {
         token: String,
         rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
     ) -> LinkEnd {
-        let Ok((mut ws, _)) = tokio_tungstenite::connect_async(url).await else {
+        let connect = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio_tungstenite::connect_async(url),
+        );
+        let Ok(Ok((mut ws, _))) = connect.await else {
             return LinkEnd::Lost;
         };
+        let dropped = drain_stale(rx);
+        if dropped > 0 {
+            tracing::debug!(target: "watchr::server", dropped, "Événements hors ligne ignorés");
+        }
         let mut hello = vec![ClientEvent::Auth {
             access_token: token,
         }];
@@ -153,9 +194,11 @@ impl AppController {
 
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
+        let mut last_seen = std::time::Instant::now();
         loop {
             tokio::select! {
                 incoming = ws.next() => {
+                    last_seen = std::time::Instant::now();
                     let text = match incoming {
                         Some(Ok(Message::Text(text))) => text,
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return LinkEnd::Lost,
@@ -179,6 +222,10 @@ impl AppController {
                     }
                 }
                 _ = ping.tick() => {
+                    if last_seen.elapsed() > IDLE_LIMIT {
+                        tracing::info!(target: "watchr::server", "Lien temps réel muet, reconnexion");
+                        return LinkEnd::Lost;
+                    }
                     let event = ClientEvent::Ping { client_ts_ms: chrono::Utc::now().timestamp_millis() };
                     if send_event(&mut ws, &event).await.is_err() {
                         return LinkEnd::Lost;
@@ -225,8 +272,14 @@ impl AppController {
                 self.rt
                     .spawn(async move { ctrl.pull_shared_addons().await });
             }
-            ServerEvent::Error { message, .. } => {
-                self.show_toast(scrub_secrets_from_text(&message, ""));
+            ServerEvent::Error { code, message } => {
+                tracing::debug!(target: "watchr::server", %code, %message, "Erreur temps réel");
+                if party_gone(&code) && self.party_active() {
+                    self.clear_party();
+                } else if party_gone(&code) {
+                    return;
+                }
+                self.show_toast(ws_error_text(&code));
             }
             ServerEvent::AuthOk { .. } | ServerEvent::Pong { .. } => {}
             party => self.on_party_event(party),
@@ -383,5 +436,28 @@ pub(super) fn activity_of(session: &super::ActiveMediaSession) -> Activity {
         season: session.season,
         episode: session.episode,
         name: session.name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_queue_is_dropped_before_reconnecting() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for p in [1.0, 2.0, 3.0] {
+            tx.send(ClientEvent::Seek { position_secs: p }).unwrap();
+        }
+        assert_eq!(drain_stale(&mut rx), 3);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn room_errors_end_the_party_in_french() {
+        assert!(party_gone("room_not_found") && party_gone("not_in_room"));
+        assert!(!party_gone("room_full"));
+        assert_eq!(ws_error_text("not_in_room"), "La séance n'existe plus.");
+        assert!(!ws_error_text("whatever").is_empty());
     }
 }

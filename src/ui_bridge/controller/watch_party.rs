@@ -293,9 +293,10 @@ impl AppController {
                 p.needs_initial_sync = false;
                 initial_sync = true;
             }
-            if p.is_host()
-                && p.last_heartbeat
-                    .is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY)
+            // Every member reports: the host's heartbeat anchors the room, a guest's
+            // lets the server send back a `player:sync` when it drifts.
+            if p.last_heartbeat
+                .is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY)
             {
                 p.last_heartbeat = Some(Instant::now());
                 out.push(ClientEvent::Heartbeat {
@@ -413,6 +414,10 @@ impl AppController {
             self.realtime_send(ClientEvent::RoomLeave);
             self.clear_party();
         }
+    }
+
+    pub(super) fn party_active(&self) -> bool {
+        self.with_party(|_| ()).is_some()
     }
 
     pub(super) fn clear_party(self: &Arc<Self>) {

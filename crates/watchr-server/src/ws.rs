@@ -1,6 +1,6 @@
 //! `/ws`: one socket per client for presence, notifications and watch parties.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -17,6 +17,20 @@ use crate::util::{now_ms, room_code};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// A socket silent this long (no message, no pong) is a dead link: a sleeping
+/// laptop or a dropped Wi-Fi would otherwise stay in its room for many minutes.
+#[cfg(not(test))]
+const PING_EVERY: Duration = Duration::from_secs(30);
+#[cfg(not(test))]
+const IDLE_LIMIT: Duration = Duration::from_secs(75);
+#[cfg(test)]
+const PING_EVERY: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const IDLE_LIMIT: Duration = Duration::from_millis(600);
+/// Chat messages and reactions a connection may send per second; the rest are
+/// refused so a flood cannot fill the other members' queues and drop their
+/// play/pause events.
+const CHATTY_PER_SEC: u32 = 5;
 
 pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.max_message_size(MAX_MESSAGE_BYTES)
@@ -78,21 +92,61 @@ async fn session(mut socket: WebSocket, state: AppState) {
 }
 
 async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppState, me: &Session) {
+    let mut last_seen = Instant::now();
+    let mut ping = tokio::time::interval(PING_EVERY);
+    ping.tick().await;
+    let mut chatty = ChatThrottle::default();
     loop {
         tokio::select! {
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientEvent>(text.as_str()) {
-                    Ok(event) => handle(state, me, event).await,
-                    Err(_) => state.hub.send_to_conn(me.conn, error("bad_message", "unknown or malformed event")),
-                },
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-                Some(Ok(_)) => {}
+            incoming = socket.recv() => {
+                last_seen = Instant::now();
+                match incoming {
+                    Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientEvent>(text.as_str()) {
+                        Ok(ClientEvent::Chat { .. } | ClientEvent::React { .. })
+                            if !chatty.allow(Instant::now()) =>
+                        {
+                            state.hub.send_to_conn(me.conn, error("rate_limited", "too many messages, slow down"));
+                        }
+                        Ok(event) => handle(state, me, event).await,
+                        Err(_) => state.hub.send_to_conn(me.conn, error("bad_message", "unknown or malformed event")),
+                    },
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                    Some(Ok(_)) => {}
+                }
             },
             outgoing = rx.recv() => match outgoing {
                 Some(event) => if send(socket, &event).await.is_err() { return },
                 None => return,
             },
+            _ = ping.tick() => {
+                if last_seen.elapsed() > IDLE_LIMIT
+                    || socket.send(Message::Ping(Vec::new().into())).await.is_err()
+                {
+                    return;
+                }
+            },
         }
+    }
+}
+
+/// Fixed one-second window over chat messages and reactions.
+#[derive(Default)]
+struct ChatThrottle {
+    window: Option<Instant>,
+    count: u32,
+}
+
+impl ChatThrottle {
+    fn allow(&mut self, now: Instant) -> bool {
+        match self.window {
+            Some(start) if now.duration_since(start) < Duration::from_secs(1) => {}
+            _ => {
+                self.window = Some(now);
+                self.count = 0;
+            }
+        }
+        self.count += 1;
+        self.count <= CHATTY_PER_SEC
     }
 }
 
@@ -265,4 +319,60 @@ async fn invite(state: &AppState, me: &Session, friend_id: i64) -> Result<Outbox
         },
     );
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as Msg;
+
+    #[test]
+    fn chat_is_throttled_per_second() {
+        let mut t = ChatThrottle::default();
+        let start = Instant::now();
+        assert!((0..CHATTY_PER_SEC).all(|_| t.allow(start)));
+        assert!(!t.allow(start));
+        assert!(t.allow(start + Duration::from_millis(1001)));
+    }
+
+    #[tokio::test]
+    async fn silent_connections_are_dropped() {
+        let pool = crate::db::connect_in_memory().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, friend_code, password_hash, role, created_at)
+             VALUES (1, 'neo', 'WR-AAAAA', 'x', 'user', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let secret = "s".repeat(32);
+        let cfg =
+            crate::Config::from_lookup(|k| (k == "WATCHR_JWT_SECRET").then(|| secret.clone()))
+                .unwrap();
+        let state = AppState::new(pool, cfg).unwrap();
+        let token = state
+            .jwt
+            .issue_access(1, watchr_shared::Role::User, 60)
+            .unwrap();
+        let hub = state.hub.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, crate::app(state)).await.unwrap() });
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let auth = serde_json::json!({"type": "auth", "data": {"access_token": token}});
+        ws.send(Msg::Text(auth.to_string().into())).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Msg::Text(_)))));
+        assert!(hub.is_online(1));
+
+        // Not reading means not answering pings, like a frozen client.
+        tokio::time::sleep(IDLE_LIMIT + PING_EVERY * 3).await;
+        assert!(
+            !hub.is_online(1),
+            "the server must drop a silent connection"
+        );
+    }
 }
