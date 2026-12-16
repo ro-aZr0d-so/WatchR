@@ -16,6 +16,13 @@ pub(in crate::ui_bridge) struct CatalogRef {
     pub genres: Vec<String>,
 }
 
+impl CatalogRef {
+    /// Stable identifier stored in settings: `addon_id|type|catalog_id`.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.addon_id, self.media_type, self.id)
+    }
+}
+
 fn type_label(media_type: &str) -> &str {
     match media_type {
         "movie" => "Films",

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use watchr_shared::friends::{Recommendation, SendRecommendation};
 use watchr_shared::ws::ClientEvent;
 use watchr_shared::{PatchMeRequest, UserProfile};
@@ -80,6 +80,8 @@ impl AppController {
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
+                ui.global::<crate::SettingsExtras>()
+                    .set_avatar_color(data.color);
                 ui.set_social_profile(SocialProfileData {
                     genres: string_model(&genres),
                     ..data

@@ -11,6 +11,7 @@ mod playback;
 mod realtime;
 mod self_update;
 mod server_sync;
+mod settings_search;
 mod social;
 mod trakt_sync;
 mod watch_party;

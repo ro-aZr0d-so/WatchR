@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { SettingsExtras } from "../types.slint";
 
 component RoundButton inherits Rectangle {
     in property <image> icon;
@@ -226,7 +227,7 @@ export component TopBar inherits Rectangle {
                 width: root.btn;
                 height: root.btn;
                 border-radius: self.height / 2;
-                background: root.account-name != "" ? Theme.accent : Theme.bg-surface;
+                background: root.account-name != "" ? SettingsExtras.avatar-color : Theme.bg-surface;
                 border-width: 2px;
                 border-color: av-touch.has-hover ? Theme.accent-hover : Theme.border-strong;
                 Text {

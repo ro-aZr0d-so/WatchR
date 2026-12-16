@@ -5,6 +5,7 @@ use crate::core::store::scrub_secrets_from_text;
 use crate::ui_bridge::formatters::{catalog_meta_to_card, decoded_to_slint_image, string_model};
 use crate::{CatalogRailData, MainWindow, MediaCardData};
 use serde_json::json;
+use slint::ComponentHandle;
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -155,6 +156,8 @@ impl AppController {
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
+                ui.global::<crate::SettingsExtras>()
+                    .set_spotlight_preview_title(card_meta.name.as_str().into());
                 ui.set_hero_item(catalog_meta_to_card(&card_meta));
                 ui.set_hero_index(idx);
                 ui.set_hero_extra(crate::HeroExtraData {
@@ -201,7 +204,11 @@ impl AppController {
             let weak = ctrl.ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_hero_backdrop(decoded_to_slint_image(&decoded));
+                    let image = decoded_to_slint_image(&decoded);
+                    let extras = ui.global::<crate::SettingsExtras>();
+                    extras.set_spotlight_preview(image.clone());
+                    extras.set_has_spotlight_preview(true);
+                    ui.set_hero_backdrop(image);
                     ui.set_has_hero_backdrop(true);
                 }
             });
@@ -216,6 +223,14 @@ impl AppController {
             }
         }
         let addons = self.enabled_addons();
+        let spotlight_key = self.current_settings().spotlight_catalog;
+        let spotlight = (!spotlight_key.is_empty())
+            .then(|| {
+                catalogs_for(&addons, "all")
+                    .into_iter()
+                    .find(|c| c.key() == spotlight_key)
+            })
+            .flatten();
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
@@ -328,6 +343,28 @@ impl AppController {
                 rails_data.push((title.to_string(), sub.to_string(), batch));
             }
 
+            if let Some(cat) = &spotlight {
+                if let Some(addon) = addons.iter().find(|a| a.id == cat.addon_id) {
+                    if let Ok(items) = ctrl
+                        .stremio
+                        .fetch_catalog(addon, &cat.media_type, &cat.id, None)
+                        .await
+                    {
+                        let picked: Vec<CatalogMeta> = items
+                            .iter()
+                            .filter(|m| m.background.is_some() && m.description.is_some())
+                            .take(HERO_SLIDES)
+                            .cloned()
+                            .collect();
+                        if !picked.is_empty() {
+                            hero_candidates = picked;
+                        }
+                    }
+                }
+            }
+            if ctrl.discover_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
             let hero_count = hero_candidates.len();
             if let Ok(mut h) = ctrl.hero_items.lock() {
                 *h = hero_candidates;
@@ -500,6 +537,26 @@ impl AppController {
                 });
             });
         }
+    }
+
+    /// Fills the Spotlight catalog selector of the settings page (UI thread).
+    pub(super) fn refresh_spotlight_options(&self, ui: &MainWindow) {
+        let current = self.current_settings().spotlight_catalog;
+        let refs: Vec<CatalogRef> = catalogs_for(&self.enabled_addons(), "all")
+            .into_iter()
+            .filter(|c| c.media_type == "movie" || c.media_type == "series")
+            .collect();
+        let mut labels = vec!["Par défaut (premier catalogue)".to_string()];
+        let mut keys = vec![String::new()];
+        for c in &refs {
+            labels.push(c.label.clone());
+            keys.push(c.key());
+        }
+        let index = keys.iter().position(|k| *k == current).unwrap_or(0);
+        let extras = ui.global::<crate::SettingsExtras>();
+        extras.set_spotlight_labels(string_model(&labels));
+        extras.set_spotlight_keys(string_model(&keys));
+        extras.set_spotlight_index(i32::try_from(index).unwrap_or(0));
     }
 
     /// Fills the catalog and genre selectors of Discover for `media_type`.

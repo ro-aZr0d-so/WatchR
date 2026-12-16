@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
-import { FriendItemData, ServerStateData, SettingsData, TraktStateData } from "../types.slint";
+import { FriendItemData, ServerStateData, SettingsData, SettingsExtras, TraktStateData } from "../types.slint";
 import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
-import { PillTabs, Toggle } from "../components/kit.slint";
+import { PillSelect, PillTabs, Toggle } from "../components/kit.slint";
 
 component MenuHeader inherits Text {
     color: Theme.text-muted;
@@ -138,7 +138,7 @@ component SettingsContentPane inherits Flickable {
                     : root.section == "player" ? "Lecteur"
                     : root.section == "device" ? "Lecture et application"
                     : root.section == "trakt" ? "Trakt"
-                    : root.section == "server" ? "Serveur WatchR"
+                    : root.section == "server" ? "Gérer le compte"
                     : root.section == "shortcuts" ? "Raccourcis" : "Aide et à propos";
                 color: Theme.text-primary;
                 font-size: root.compact ? 24px : 30px;
@@ -153,7 +153,13 @@ component SettingsContentPane inherits Flickable {
                 title: "Langue et affichage";
                 SettingRow {
                     label: "Langue de l'interface";
-                    Text { text: "Français"; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
+                    hint: "D'autres langues arriveront plus tard";
+                    PillSelect {
+                        y: (parent.height - self.height) / 2;
+                        width: 180px;
+                        options: ["Français"];
+                        current: 0;
+                    }
                 }
                 VerticalLayout {
                     spacing: 10px;
@@ -189,6 +195,48 @@ component SettingsContentPane inherits Flickable {
                         toggled(v) => {
                             root.settings.show-spotlight = v;
                             root.save-settings(root.settings);
+                        }
+                    }
+                }
+                if root.settings.show-spotlight: VerticalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "Catalogue du Spotlight"; color: Theme.text-primary; font-size: 16px; }
+                        Text { text: "Les titres à la une viennent de ce catalogue"; color: Theme.text-muted; font-size: 12px; }
+                    }
+                    PillSelect {
+                        options: SettingsExtras.spotlight-labels;
+                        current: SettingsExtras.spotlight-index;
+                        changed(i) => {
+                            SettingsExtras.spotlight-index = i;
+                            root.settings.spotlight-catalog = SettingsExtras.spotlight-keys[i];
+                            root.save-settings(root.settings);
+                        }
+                    }
+                    Rectangle {
+                        height: Math.min(200px, self.width * 9 / 16);
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-elevated;
+                        clip: true;
+                        if SettingsExtras.has-spotlight-preview: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: SettingsExtras.spotlight-preview;
+                            image-fit: cover;
+                        }
+                        Rectangle {
+                            background: @linear-gradient(0deg, #000000cc 0%, #00000000 60%);
+                        }
+                        Text {
+                            x: 16px;
+                            y: parent.height - self.height - 12px;
+                            width: parent.width - 32px;
+                            text: SettingsExtras.has-spotlight-preview ? "Aperçu · " + SettingsExtras.spotlight-preview-title : "Aperçu disponible après le chargement de l'accueil";
+                            color: #ffffff;
+                            font-size: 14px;
+                            font-weight: 600;
+                            overflow: elide;
                         }
                     }
                 }
@@ -627,6 +675,11 @@ export component SettingsView inherits Rectangle {
     callback import-backup(string);
 
     property <bool> stacked: root.width < 880px;
+    property <string> query;
+
+    pure function show(section: string) -> bool {
+        SettingsExtras.matches(section, root.query)
+    }
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 820px ? 18px : (root.width < 1200px ? 28px : Math.max(44px, (root.width - 1200px) / 2)));
 
@@ -651,7 +704,7 @@ export component SettingsView inherits Rectangle {
                     width: 46px;
                     height: 46px;
                     border-radius: 23px;
-                    background: Theme.accent;
+                    background: root.server.connected ? SettingsExtras.avatar-color : Theme.accent;
                     drop-shadow-blur: 14px;
                     drop-shadow-color: Theme.accent-glow;
                     Text { text: root.server.connected ? root.server.initial : "W"; color: #ffffff; font-size: 19px; font-weight: 800; }
@@ -663,20 +716,40 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
-            MenuHeader { text: "PRÉFÉRENCES"; }
-            MenuItem { label: "Interface"; icon: @image-url("../../assets/icons/home.svg"); active: root.section == "interface"; clicked => { root.section = "interface"; } }
-            MenuItem { label: "Lecteur"; icon: @image-url("../../assets/icons/video.svg"); active: root.section == "player"; clicked => { root.section = "player"; } }
-            Rectangle { height: 10px; }
-            MenuHeader { text: "CET APPAREIL"; }
-            MenuItem { label: "Lecture et application"; icon: @image-url("../../assets/icons/play.svg"); active: root.section == "device"; clicked => { root.section = "device"; } }
-            Rectangle { height: 10px; }
-            MenuHeader { text: "COMPTE"; }
-            MenuItem { label: "Serveur WatchR"; icon: @image-url("../../assets/icons/refresh-cw.svg"); active: root.section == "server"; clicked => { root.section = "server"; } }
-            MenuItem { label: "Trakt"; icon: @image-url("../../assets/icons/check.svg"); active: root.section == "trakt"; clicked => { root.section = "trakt"; } }
-            Rectangle { height: 10px; }
-            MenuHeader { text: "AIDE"; }
-            MenuItem { label: "Raccourcis"; icon: @image-url("../../assets/icons/clock.svg"); active: root.section == "shortcuts"; clicked => { root.section = "shortcuts"; } }
-            MenuItem { label: "Aide et à propos"; icon: @image-url("../../assets/icons/info.svg"); active: root.section == "about"; clicked => { root.section = "about"; } }
+            WatchrInput {
+                height: 42px;
+                text <=> root.query;
+                placeholder: "Rechercher un réglage...";
+                accepted(q) => {
+                    if SettingsExtras.matches("interface", q) { root.section = "interface"; }
+                    else if SettingsExtras.matches("player", q) { root.section = "player"; }
+                    else if SettingsExtras.matches("device", q) { root.section = "device"; }
+                    else if SettingsExtras.matches("server", q) { root.section = "server"; }
+                    else if SettingsExtras.matches("trakt", q) { root.section = "trakt"; }
+                    else if SettingsExtras.matches("shortcuts", q) { root.section = "shortcuts"; }
+                    else if SettingsExtras.matches("about", q) { root.section = "about"; }
+                }
+            }
+            Rectangle { height: 8px; }
+            if root.show("interface") || root.show("player"): MenuHeader { text: "PRÉFÉRENCES"; }
+            if root.show("interface"): MenuItem { label: "Interface"; icon: @image-url("../../assets/icons/home.svg"); active: root.section == "interface"; clicked => { root.section = "interface"; } }
+            if root.show("player"): MenuItem { label: "Lecteur"; icon: @image-url("../../assets/icons/video.svg"); active: root.section == "player"; clicked => { root.section = "player"; } }
+            if root.show("device"): Rectangle { height: 10px; }
+            if root.show("device"): MenuHeader { text: "CET APPAREIL"; }
+            if root.show("device"): MenuItem { label: "Lecture et application"; icon: @image-url("../../assets/icons/play.svg"); active: root.section == "device"; clicked => { root.section = "device"; } }
+            if root.show("server") || root.show("trakt"): Rectangle { height: 10px; }
+            if root.show("server") || root.show("trakt"): MenuHeader { text: "COMPTE"; }
+            if root.show("server"): MenuItem { label: "Gérer le compte"; icon: @image-url("../../assets/icons/users.svg"); active: root.section == "server"; clicked => { root.section = "server"; } }
+            if root.show("trakt"): MenuItem { label: "Trakt"; icon: @image-url("../../assets/icons/check.svg"); active: root.section == "trakt"; clicked => { root.section = "trakt"; } }
+            if root.show("shortcuts") || root.show("about"): Rectangle { height: 10px; }
+            if root.show("shortcuts") || root.show("about"): MenuHeader { text: "AIDE"; }
+            if root.show("shortcuts"): MenuItem { label: "Raccourcis"; icon: @image-url("../../assets/icons/clock.svg"); active: root.section == "shortcuts"; clicked => { root.section = "shortcuts"; } }
+            if root.show("about"): MenuItem { label: "Aide et à propos"; icon: @image-url("../../assets/icons/info.svg"); active: root.section == "about"; clicked => { root.section = "about"; } }
+            if !root.show("interface") && !root.show("player") && !root.show("device") && !root.show("server") && !root.show("trakt") && !root.show("shortcuts") && !root.show("about"): Text {
+                text: "Aucun réglage ne correspond.";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
         }
 
         SettingsContentPane {
@@ -724,7 +797,7 @@ export component SettingsView inherits Rectangle {
                 alignment: start;
                 PillTabs {
                     compact: root.phone;
-                    labels: ["Interface", "Lecteur", "Appareil", "Serveur", "Trakt", "Raccourcis", "À propos"];
+                    labels: ["Interface", "Lecteur", "Appareil", "Compte", "Trakt", "Raccourcis", "À propos"];
                     current: root.section == "player" ? 1
                         : root.section == "device" ? 2
                         : root.section == "server" ? 3

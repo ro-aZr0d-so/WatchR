@@ -133,6 +133,7 @@ export struct SettingsData {
     hdr-tone-mapping: bool,
     interface-zoom: int,
     show-spotlight: bool,
+    spotlight-catalog: string,
     libmpv-available: bool,
     libmpv-path: string,
     libmpv-hint: string,
@@ -219,4 +220,18 @@ export struct TraktStateData {
     user-code: string,
     verification-url: string,
     status-message: string,
+}
+
+// Settings page data that only the settings view needs.
+export global SettingsExtras {
+    // Index 0 is "Par défaut"; keys[i] is the setting value of labels[i].
+    in-out property <[string]> spotlight-labels: ["Par défaut"];
+    in-out property <[string]> spotlight-keys: [""];
+    in-out property <int> spotlight-index: 0;
+    in-out property <image> spotlight-preview;
+    in-out property <bool> has-spotlight-preview: false;
+    in-out property <string> spotlight-preview-title;
+    in-out property <color> avatar-color: #f25426;
+    // True when settings section `section` matches the search `query`.
+    pure callback matches(string, string) -> bool;
 }

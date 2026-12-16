@@ -181,6 +181,11 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_page_changed(move |page| {
+                if page == "settings" {
+                    if let Some(ui) = weak.upgrade() {
+                        ctrl.refresh_spotlight_options(&ui);
+                    }
+                }
                 let mut nav = ctrl.nav.lock().unwrap_or_else(|e| e.into_inner());
                 nav.visit(page.as_str());
                 if let Some(ui) = weak.upgrade() {
@@ -818,6 +823,8 @@ impl AppController {
             });
         }
 
+        ui.global::<crate::SettingsExtras>()
+            .on_matches(|section, query| super::settings_search::matches(&section, &query));
         {
             let ctrl = Arc::clone(self);
             ui.on_save_settings(move |s: SettingsData| {
@@ -832,13 +839,19 @@ impl AppController {
                     "hdrToneMapping": s.hdr_tone_mapping,
                     "interfaceZoom": s.interface_zoom,
                     "showSpotlight": s.show_spotlight,
+                    "spotlightCatalog": s.spotlight_catalog.to_string(),
                 });
+                let spotlight_changed =
+                    ctrl.current_settings().spotlight_catalog != s.spotlight_catalog.as_str();
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {
                     if let Ok(mut store) = c.store.lock() {
                         store.update_settings(patch);
                     }
                     c.show_toast("Préférences enregistrées.");
+                    if spotlight_changed {
+                        c.load_discover();
+                    }
                 });
             });
         }

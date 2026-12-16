@@ -313,6 +313,8 @@ pub struct UserSettings {
     pub ui_language: String,
     pub interface_zoom: i64,
     pub show_spotlight: bool,
+    /// `addon_id|type|catalog_id` feeding the Spotlight; empty = first catalog.
+    pub spotlight_catalog: String,
     pub preferred_quality: String,
     pub default_audio_language: String,
     pub default_subtitle_language: String,
@@ -359,6 +361,7 @@ impl Default for UserSettings {
             ui_language: "fr".into(),
             interface_zoom: 100,
             show_spotlight: true,
+            spotlight_catalog: String::new(),
             preferred_quality: "4K".into(),
             default_audio_language: "fr".into(),
             default_subtitle_language: "fr".into(),
