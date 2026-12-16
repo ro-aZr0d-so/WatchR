@@ -80,7 +80,7 @@ pub struct MpvExternalSubtitle {
     pub lang: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvOpenRequest {
     pub url: String,
@@ -591,218 +591,202 @@ impl EmbeddedMpvPlayer {
                         if !prop.name.is_null() {
                             let name = unsafe { CStr::from_ptr(prop.name).to_string_lossy() };
                             match name.as_ref() {
-                                    "time-pos"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.time_pos = val.max(0.0);
-                                                if val > 0.05
-                                                    && !s.video_ready
-                                                    && player.active_playback.load(Ordering::Acquire)
-                                                {
-                                                    s.video_ready = true;
-                                                    s.buffering = false;
-                                                    s.status = compute_status(&s);
-                                                    should_emit = true;
-                                                }
-                                            }
-                                            if last_time_emit.elapsed()
-                                                >= Duration::from_millis(250)
+                                "time-pos"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.time_pos = val.max(0.0);
+                                            if val > 0.05
+                                                && !s.video_ready
+                                                && player.active_playback.load(Ordering::Acquire)
                                             {
-                                                last_time_emit = Instant::now();
+                                                s.video_ready = true;
+                                                s.buffering = false;
+                                                s.status = compute_status(&s);
+                                                should_emit = true;
+                                            }
+                                        }
+                                        if last_time_emit.elapsed() >= Duration::from_millis(250) {
+                                            last_time_emit = Instant::now();
+                                            should_emit = true;
+                                        }
+                                    }
+                                }
+                                "duration"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() && val > 0.0 {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.duration = val;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                "pause"
+                                    if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const c_int) } != 0;
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.paused = val;
+                                        s.status = compute_status(&s);
+                                    }
+                                    should_emit = true;
+                                }
+                                "volume"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.volume = val.round().clamp(0.0, 130.0) as i64;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                "mute"
+                                    if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const c_int) } != 0;
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.muted = val;
+                                    }
+                                    should_emit = true;
+                                }
+                                "track-list/count" => {
+                                    let (audio_tracks, subtitle_tracks, aid, sid) =
+                                        read_track_list(lib, handle);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.audio_tracks = audio_tracks;
+                                        s.subtitle_tracks = subtitle_tracks;
+                                        s.active_audio_id = aid;
+                                        s.active_subtitle_id = sid;
+                                    }
+                                    should_emit = true;
+                                }
+                                "aid" => {
+                                    let parsed_id = parse_observed_track_id(prop);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.active_audio_id = parsed_id;
+                                        for t in &mut s.audio_tracks {
+                                            t.selected = parsed_id == Some(t.id);
+                                        }
+                                    }
+                                    should_emit = true;
+                                }
+                                "sid" => {
+                                    let parsed_id = parse_observed_track_id(prop);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.active_subtitle_id = parsed_id;
+                                        for t in &mut s.subtitle_tracks {
+                                            t.selected = parsed_id == Some(t.id);
+                                        }
+                                    }
+                                    should_emit = true;
+                                }
+                                "eof-reached"
+                                    if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const c_int) } != 0;
+                                    if let Ok(mut s) = player.state.lock() {
+                                        if player.active_playback.load(Ordering::Acquire) {
+                                            s.eof_reached = val;
+                                            s.status = compute_status(&s);
+                                        }
+                                    }
+                                    should_emit = true;
+                                }
+                                "paused-for-cache"
+                                    if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const c_int) } != 0;
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.buffering = val;
+                                        s.status = compute_status(&s);
+                                    }
+                                    should_emit = true;
+                                }
+                                "cache-buffering-state" => {
+                                    let pct = if prop.format == MPV_FORMAT_INT64
+                                        && !prop.data.is_null()
+                                    {
+                                        Some(unsafe { *(prop.data as *const i64) })
+                                    } else {
+                                        None
+                                    };
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.cache_percent = pct;
+                                    }
+                                    should_emit = true;
+                                }
+                                "core-idle"
+                                    if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                                {
+                                    let is_idle = unsafe { *(prop.data as *const c_int) } != 0;
+                                    if !is_idle && player.active_playback.load(Ordering::Acquire) {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            if !s.video_ready {
+                                                s.video_ready = true;
+                                                s.buffering = false;
+                                                s.status = compute_status(&s);
                                                 should_emit = true;
                                             }
                                         }
                                     }
-                                    "duration"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() && val > 0.0 {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.duration = val;
-                                            }
-                                            should_emit = true;
-                                        }
-                                    }
-                                    "pause"
-                                        if prop.format == MPV_FORMAT_FLAG
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const c_int) } != 0;
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.paused = val;
-                                            s.status = compute_status(&s);
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "volume"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.volume = val.round().clamp(0.0, 130.0) as i64;
-                                            }
-                                            should_emit = true;
-                                        }
-                                    }
-                                    "mute"
-                                        if prop.format == MPV_FORMAT_FLAG
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const c_int) } != 0;
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.muted = val;
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "track-list/count" => {
-                                        let (audio_tracks, subtitle_tracks, aid, sid) =
-                                            read_track_list(lib, handle);
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.audio_tracks = audio_tracks;
-                                            s.subtitle_tracks = subtitle_tracks;
-                                            s.active_audio_id = aid;
-                                            s.active_subtitle_id = sid;
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "aid" => {
-                                        let parsed_id = parse_observed_track_id(prop);
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.active_audio_id = parsed_id;
-                                            for t in &mut s.audio_tracks {
-                                                t.selected = parsed_id == Some(t.id);
-                                            }
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "sid" => {
-                                        let parsed_id = parse_observed_track_id(prop);
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.active_subtitle_id = parsed_id;
-                                            for t in &mut s.subtitle_tracks {
-                                                t.selected = parsed_id == Some(t.id);
-                                            }
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "eof-reached"
-                                        if prop.format == MPV_FORMAT_FLAG
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const c_int) } != 0;
-                                        if let Ok(mut s) = player.state.lock() {
-                                            if player.active_playback.load(Ordering::Acquire) {
-                                                s.eof_reached = val;
-                                                s.status = compute_status(&s);
-                                            }
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "paused-for-cache"
-                                        if prop.format == MPV_FORMAT_FLAG
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const c_int) } != 0;
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.buffering = val;
-                                            s.status = compute_status(&s);
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "cache-buffering-state" => {
-                                        let pct = if prop.format == MPV_FORMAT_INT64
-                                            && !prop.data.is_null()
-                                        {
-                                            Some(unsafe { *(prop.data as *const i64) })
-                                        } else {
-                                            None
-                                        };
-                                        if let Ok(mut s) = player.state.lock() {
-                                            s.cache_percent = pct;
-                                        }
-                                        should_emit = true;
-                                    }
-                                    "core-idle"
-                                        if prop.format == MPV_FORMAT_FLAG
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let is_idle = unsafe { *(prop.data as *const c_int) } != 0;
-                                        if !is_idle
-                                            && player.active_playback.load(Ordering::Acquire)
-                                        {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                if !s.video_ready {
-                                                    s.video_ready = true;
-                                                    s.buffering = false;
-                                                    s.status = compute_status(&s);
-                                                    should_emit = true;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    "video-params/w"
-                                        if prop.format == MPV_FORMAT_INT64
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let w = unsafe { *(prop.data as *const i64) };
-                                        if w > 0 && player.active_playback.load(Ordering::Acquire) {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                if !s.video_ready {
-                                                    s.video_ready = true;
-                                                    s.buffering = false;
-                                                    s.status = compute_status(&s);
-                                                    should_emit = true;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    "speed"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() && val > 0.0 {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.speed = (val * 100.0).round() / 100.0;
-                                            }
-                                            should_emit = true;
-                                        }
-                                    }
-                                    "sub-delay"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.sub_delay = (val * 100.0).round() / 100.0;
-                                            }
-                                            should_emit = true;
-                                        }
-                                    }
-                                    "sub-scale"
-                                        if prop.format == MPV_FORMAT_DOUBLE
-                                            && !prop.data.is_null() =>
-                                    {
-                                        let val = unsafe { *(prop.data as *const f64) };
-                                        if val.is_finite() {
-                                            if let Ok(mut s) = player.state.lock() {
-                                                s.sub_scale =
-                                                    (clamp_sub_scale(val) * 100.0).round() / 100.0;
-                                            }
-                                            should_emit = true;
-                                        }
-                                    }
-                                    _ => {}
                                 }
+                                "video-params/w"
+                                    if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() =>
+                                {
+                                    let w = unsafe { *(prop.data as *const i64) };
+                                    if w > 0 && player.active_playback.load(Ordering::Acquire) {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            if !s.video_ready {
+                                                s.video_ready = true;
+                                                s.buffering = false;
+                                                s.status = compute_status(&s);
+                                                should_emit = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                "speed"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() && val > 0.0 {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.speed = (val * 100.0).round() / 100.0;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                "sub-delay"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.sub_delay = (val * 100.0).round() / 100.0;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                "sub-scale"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.sub_scale =
+                                                (clamp_sub_scale(val) * 100.0).round() / 100.0;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     _ => {}
@@ -816,12 +800,9 @@ impl EmbeddedMpvPlayer {
                         .map(|g| g.clone())
                         .unwrap_or_default();
                     for sub in queued.iter().take(6) {
-                        let label = format_subtitle_label(sub.lang.as_deref(), sub.title.as_deref());
-                        let lang = sub
-                            .lang
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
+                        let label =
+                            format_subtitle_label(sub.lang.as_deref(), sub.title.as_deref());
+                        let lang = sub.lang.as_deref().map(str::trim).filter(|s| !s.is_empty());
                         if let Some(l) = lang {
                             let _ = lib.command_async(
                                 handle,
@@ -1022,11 +1003,8 @@ impl EmbeddedMpvPlayer {
 
         let start_secs = req.start_time.unwrap_or(0.0);
         if start_secs.is_finite() && start_secs > 2.0 {
-            let _ = lib.set_property_string(
-                handle,
-                "start",
-                &format!("{}", start_secs.floor() as i64),
-            );
+            let _ =
+                lib.set_property_string(handle, "start", &format!("{}", start_secs.floor() as i64));
         } else {
             let _ = lib.set_property_string(handle, "start", "none");
         }
@@ -1381,7 +1359,12 @@ fn compute_status(s: &MpvPlaybackState) -> String {
 fn read_track_list(
     lib: &LibMpv,
     handle: *mut MpvHandle,
-) -> (Vec<MpvTrackInfo>, Vec<MpvTrackInfo>, Option<i64>, Option<i64>) {
+) -> (
+    Vec<MpvTrackInfo>,
+    Vec<MpvTrackInfo>,
+    Option<i64>,
+    Option<i64>,
+) {
     let mut audio_tracks = Vec::new();
     let mut subtitle_tracks = Vec::new();
     let mut active_audio_id = None;

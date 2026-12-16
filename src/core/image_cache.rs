@@ -83,12 +83,7 @@ impl ImageCache {
         self.disk_dir.join(format!("{h:016x}.img"))
     }
 
-    pub async fn fetch_or_load(
-        &self,
-        url: &str,
-        max_w: u32,
-        max_h: u32,
-    ) -> Option<DecodedImage> {
+    pub async fn fetch_or_load(&self, url: &str, max_w: u32, max_h: u32) -> Option<DecodedImage> {
         let trimmed = url.trim();
         if trimmed.is_empty()
             || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
@@ -108,7 +103,10 @@ impl ImageCache {
             }
 
             let role = {
-                let mut flight = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut flight = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some(existing_tx) = flight.get(&key) {
                     FlightRole::Follower(existing_tx.subscribe())
                 } else {
@@ -267,7 +265,11 @@ mod tests {
         // Cancelled leader: Drop removes key and closes broadcast channel so follower wakes up.
         let mut rx = {
             let (tx, rx) = broadcast::channel(1);
-            cache.in_flight.lock().unwrap().insert(key.clone(), tx.clone());
+            cache
+                .in_flight
+                .lock()
+                .unwrap()
+                .insert(key.clone(), tx.clone());
             let _guard = InFlightGuard {
                 map: Arc::clone(&cache.in_flight),
                 key: key.clone(),
@@ -282,7 +284,11 @@ mod tests {
         // Completed leader: follower receives broadcast DecodedImage and guard cleans up on drop.
         let mut rx2 = {
             let (tx, rx) = broadcast::channel(1);
-            cache.in_flight.lock().unwrap().insert(key.clone(), tx.clone());
+            cache
+                .in_flight
+                .lock()
+                .unwrap()
+                .insert(key.clone(), tx.clone());
             let guard = InFlightGuard {
                 map: Arc::clone(&cache.in_flight),
                 key: key.clone(),
@@ -315,7 +321,10 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
 
         let base_time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        for (idx, name) in ["oldest.img", "middle.img", "newest.img"].iter().enumerate() {
+        for (idx, name) in ["oldest.img", "middle.img", "newest.img"]
+            .iter()
+            .enumerate()
+        {
             let p = tmp.join(name);
             let f = std::fs::File::create(&p).unwrap();
             use std::io::Write;

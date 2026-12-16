@@ -2,7 +2,7 @@ use super::calendar::apply_calendar_view;
 use super::detail::pick_best_stream_index;
 use super::playback::next_track_id;
 use super::{
-    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui, open_in_browser,
+    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui,
     toggle_library_in_store, AppController, CardOpenInput, LibraryToggleInput,
 };
 use crate::core::models::EpisodeVideo;
@@ -14,7 +14,7 @@ use crate::{MainWindow, SettingsData};
 use chrono::Utc;
 use serde_json::json;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -230,9 +230,9 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
-            ui.on_detail_mark_watched(move || {
+            ui.on_detail_toggle_watched(move || {
                 if let Some(ui) = weak.upgrade() {
-                    ctrl.mark_movie_watched(&ui.get_detail_media());
+                    ctrl.set_movie_watched(&ui.get_detail_media(), !ui.get_detail_watched());
                 }
             });
         }
@@ -265,18 +265,26 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
-            ui.on_explore_mark_watched(move |card| ctrl.mark_movie_watched(&card));
+            ui.on_dismiss_continue(move |card| ctrl.dismiss_continue(&card));
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_explore_toggle_watched(move |card| {
+                if let Some(ui) = weak.upgrade() {
+                    ctrl.set_movie_watched(&card, !ui.get_explore_preview_watched());
+                }
+            });
         }
         {
             let ctrl = Arc::clone(self);
             ui.on_explore_preview_trailer(move || {
-                let yt = ctrl
-                    .preview
-                    .lock()
-                    .ok()
-                    .and_then(|p| p.meta.as_ref()?.youtube_trailer_id());
+                let yt = ctrl.preview.lock().ok().and_then(|p| {
+                    let meta = p.meta.as_ref()?;
+                    Some((meta.youtube_trailer_id()?, meta.name.clone()))
+                });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -347,11 +355,13 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_hero_trailer(move |idx| {
                 let yt = ctrl.hero_items.lock().ok().and_then(|h| {
-                    h.get(idx.max(0) as usize)
-                        .and_then(|m| m.trailer_streams.iter().find_map(|t| t.yt_id.clone()))
+                    h.get(idx.max(0) as usize).and_then(|m| {
+                        let id = m.trailer_streams.iter().find_map(|t| t.yt_id.clone())?;
+                        Some((id, m.name.clone()))
+                    })
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -421,10 +431,11 @@ impl AppController {
             ui.on_detail_trailer(move || {
                 let yt = ctrl.detail.lock().ok().and_then(|g| {
                     g.as_ref()
-                        .and_then(|c| c.meta.as_ref()?.youtube_trailer_id())
+                        .and_then(|c| c.meta.as_ref())
+                        .and_then(|m| Some((m.youtube_trailer_id()?, m.name.clone())))
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -441,6 +452,75 @@ impl AppController {
                 if !video_id.is_empty() {
                     ctrl.reload_streams_for_video(video_id, true);
                 }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_toggle_episode_watched(move |ep| {
+                let snapshot = ctrl.detail.lock().ok().and_then(|g| {
+                    let ctx = g.as_ref()?;
+                    let meta = ctx.meta.as_ref()?;
+                    Some((
+                        ctx.media_type.clone(),
+                        ctx.media_id.clone(),
+                        meta.name.clone(),
+                        meta.poster.clone(),
+                        meta.background.clone(),
+                    ))
+                });
+                let Some((mtype, media_id, name, poster, background)) = snapshot else {
+                    return;
+                };
+                let watched = !ep.watched;
+                let key = format!("{mtype}:{media_id}:{}:{}", ep.season, ep.episode);
+                let payload = json!({
+                    "mediaId": media_id,
+                    "type": mtype,
+                    "name": name,
+                    "poster": poster,
+                    "background": background,
+                    "season": ep.season,
+                    "episode": ep.episode,
+                    "episodeTitle": ep.title.as_str(),
+                    "currentTime": 100.0,
+                    "duration": 100.0,
+                    "watched": true,
+                });
+                let ep_id = ep.id.to_string();
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let saved = c.store.lock().ok().is_some_and(|mut s| {
+                        if watched {
+                            s.upsert_progress(payload).is_ok()
+                        } else {
+                            s.remove_progress(&key);
+                            true
+                        }
+                    });
+                    if !saved {
+                        c.show_toast("Impossible d'enregistrer la progression.");
+                        return;
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w.upgrade() else {
+                            return;
+                        };
+                        let model = ui.get_detail_episodes();
+                        for i in 0..model.row_count() {
+                            let Some(mut row) = model.row_data(i) else {
+                                continue;
+                            };
+                            if row.id == ep_id.as_str() {
+                                row.watched = watched;
+                                row.progress_ratio = if watched { 1.0 } else { 0.0 };
+                                model.set_row_data(i, row);
+                            }
+                        }
+                    });
+                    c.refresh_local_views();
+                });
             });
         }
         {

@@ -43,7 +43,10 @@ impl AppController {
         let addons = self.enabled_addons();
         let ctrl = Arc::clone(self);
         self.rt.spawn(async move {
-            let res = ctrl.stremio.fetch_meta(&addons, &media_type, &media_id).await;
+            let res = ctrl
+                .stremio
+                .fetch_meta(&addons, &media_type, &media_id)
+                .await;
             if ctrl.preview_gen.load(Ordering::Acquire) != gen {
                 return;
             }
@@ -317,7 +320,10 @@ impl AppController {
                 if total_specs == 0 {
                     "Aucun catalogue actif. Vérifiez vos addons dans l'onglet Addons.".to_string()
                 } else if !errors.is_empty() {
-                    format!("Impossible de charger les catalogues : {}", errors.join(" · "))
+                    format!(
+                        "Impossible de charger les catalogues : {}",
+                        errors.join(" · ")
+                    )
                 } else if error_count > 0 {
                     "Impossible de charger les catalogues.".to_string()
                 } else {
@@ -580,7 +586,10 @@ impl AppController {
                 }
             });
 
-            let items = ctrl.stremio.search_all_addons(&addons, &trimmed, None).await;
+            let items = ctrl
+                .stremio
+                .search_all_addons(&addons, &trimmed, None)
+                .await;
             if ctrl.explore_gen.load(Ordering::Acquire) != gen {
                 return;
             }

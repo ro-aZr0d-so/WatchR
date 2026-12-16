@@ -103,9 +103,7 @@ pub fn score_stream_recommendation(item: &ResolvedStream, settings: &UserSetting
         } else if langs.iter().any(|l| l == "VOSTFR") {
             score += 45;
         }
-    } else if pref_lang == "en"
-        && langs.iter().any(|l| matches!(l.as_str(), "EN" | "MULTI"))
-    {
+    } else if pref_lang == "en" && langs.iter().any(|l| matches!(l.as_str(), "EN" | "MULTI")) {
         score += 65;
     }
 
@@ -211,7 +209,8 @@ pub fn build_magnet_uri(stream: &StremioStream, display_name: &str) -> Option<St
     let mut uri = format!("magnet:?xt=urn:btih:{hash}");
     let clean_dn = display_name.trim();
     if !clean_dn.is_empty() {
-        let encoded_dn: String = url::form_urlencoded::byte_serialize(clean_dn.as_bytes()).collect();
+        let encoded_dn: String =
+            url::form_urlencoded::byte_serialize(clean_dn.as_bytes()).collect();
         uri.push_str(&format!("&dn={encoded_dn}"));
     }
     for src in &stream.sources {
@@ -219,7 +218,8 @@ pub fn build_magnet_uri(stream: &StremioStream, display_name: &str) -> Option<St
         if let Some(tracker) = trimmed.strip_prefix("tracker:") {
             let t = tracker.trim();
             if !t.is_empty() {
-                let encoded_tr: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
+                let encoded_tr: String =
+                    url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
                 uri.push_str(&format!("&tr={encoded_tr}"));
             }
         }
@@ -357,7 +357,13 @@ mod tests {
         assert_eq!(hints.not_web_ready, Some(true));
         assert_eq!(hints.filename.as_deref(), Some("Dune.2024.2160p.mkv"));
         assert_eq!(
-            hints.proxy_headers.as_ref().unwrap().request.get("Referer").map(String::as_str),
+            hints
+                .proxy_headers
+                .as_ref()
+                .unwrap()
+                .request
+                .get("Referer")
+                .map(String::as_str),
             Some("https://example.com/")
         );
 

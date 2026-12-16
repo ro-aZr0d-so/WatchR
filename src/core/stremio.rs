@@ -202,7 +202,11 @@ impl StremioClient {
                 let http = self.http.clone();
                 let addon_id = addon.id.clone();
                 join_set.spawn(async move {
-                    let Ok(res) = http.get(&url).header("Accept", "application/json").send().await
+                    let Ok(res) = http
+                        .get(&url)
+                        .header("Accept", "application/json")
+                        .send()
+                        .await
                     else {
                         return Vec::new();
                     };
@@ -254,13 +258,8 @@ impl StremioClient {
         {
             let mut guard = self.cache.lock().await;
             for (idx, addon) in candidates.iter().enumerate() {
-                let url = build_stremio_resource_url(
-                    &addon.base_url,
-                    "meta",
-                    media_type,
-                    media_id,
-                    None,
-                );
+                let url =
+                    build_stremio_resource_url(&addon.base_url, "meta", media_type, media_id, None);
                 if let Some((fetched_at, item_ttl, val)) = guard.get(&url) {
                     if fetched_at.elapsed() < *item_ttl {
                         if let Some(meta_val) = val.get("meta").filter(|v| v.is_object()) {
@@ -282,7 +281,11 @@ impl StremioClient {
         for (idx, url) in pending {
             let http = self.http.clone();
             join_set.spawn(async move {
-                let Ok(res) = http.get(&url).header("Accept", "application/json").send().await
+                let Ok(res) = http
+                    .get(&url)
+                    .header("Accept", "application/json")
+                    .send()
+                    .await
                 else {
                     return (idx, url, None);
                 };
@@ -521,10 +524,13 @@ impl StremioClient {
         raw_url: &str,
         headers: Option<&HashMap<String, String>>,
     ) -> Result<ResolvedPlayableUrl, String> {
-        let mut current = Url::parse(raw_url.trim())
-            .map_err(|_| "URL de flux invalide.".to_string())?;
+        let mut current =
+            Url::parse(raw_url.trim()).map_err(|_| "URL de flux invalide.".to_string())?;
         if !matches!(current.scheme(), "http" | "https") {
-            return Err(format!("Protocole de flux non supporté : {}", current.scheme()));
+            return Err(format!(
+                "Protocole de flux non supporté : {}",
+                current.scheme()
+            ));
         }
 
         let mut forward_headers = sanitize_proxy_headers(headers);
@@ -560,7 +566,8 @@ impl StremioClient {
 
             let head_status = head_res.status();
             if is_redirect_status(head_status) {
-                match resolve_redirect_hop(head_res.headers(), &current, &mut forward_headers, hop)? {
+                match resolve_redirect_hop(head_res.headers(), &current, &mut forward_headers, hop)?
+                {
                     Some(next) => {
                         current = next;
                         continue;
@@ -635,7 +642,8 @@ impl StremioClient {
 
             let status = get_res.status();
             if is_redirect_status(status) {
-                match resolve_redirect_hop(get_res.headers(), &current, &mut forward_headers, hop)? {
+                match resolve_redirect_hop(get_res.headers(), &current, &mut forward_headers, hop)?
+                {
                     Some(next) => {
                         current = next;
                         continue;
@@ -864,8 +872,8 @@ pub fn addon_supports_resource(
         if let Some(s) = res.as_str() {
             if s == resource_name {
                 let type_ok = root_types.is_empty() || root_types.contains(&media_type);
-                let prefix_ok =
-                    root_prefixes.is_empty() || root_prefixes.iter().any(|p| media_id.starts_with(p));
+                let prefix_ok = root_prefixes.is_empty()
+                    || root_prefixes.iter().any(|p| media_id.starts_with(p));
                 if type_ok && prefix_ok {
                     return true;
                 }
@@ -886,8 +894,7 @@ pub fn addon_supports_resource(
                 .unwrap_or_else(|| root_prefixes.clone());
 
             let type_ok = types.is_empty() || types.contains(&media_type);
-            let prefix_ok =
-                prefixes.is_empty() || prefixes.iter().any(|p| media_id.starts_with(p));
+            let prefix_ok = prefixes.is_empty() || prefixes.iter().any(|p| media_id.starts_with(p));
             if type_ok && prefix_ok {
                 return true;
             }
@@ -953,7 +960,10 @@ pub(crate) fn build_p2p_server_url(
     format!("{path}?{}", ser.finish())
 }
 
-fn build_probe_headers(forward_headers: &HashMap<String, String>, include_range: bool) -> HeaderMap {
+fn build_probe_headers(
+    forward_headers: &HashMap<String, String>,
+    include_range: bool,
+) -> HeaderMap {
     let mut header_map = HeaderMap::new();
     let mut has_ua = false;
     for (k, v) in forward_headers {
@@ -973,7 +983,10 @@ fn build_probe_headers(forward_headers: &HashMap<String, String>, include_range:
         }
     }
     if include_range {
-        header_map.insert(reqwest::header::RANGE, HeaderValue::from_static("bytes=0-0"));
+        header_map.insert(
+            reqwest::header::RANGE,
+            HeaderValue::from_static("bytes=0-0"),
+        );
     }
     header_map
 }
@@ -983,7 +996,10 @@ fn map_resolve_error(e: &reqwest::Error, url: &str, hop: usize) -> String {
         "Délai dépassé lors de la connexion au flux (timeout). Essayez une autre source."
             .to_string()
     } else {
-        scrub_secrets_from_text(&format!("Erreur réseau lors de l'ouverture du flux : {e}"), url)
+        scrub_secrets_from_text(
+            &format!("Erreur réseau lors de l'ouverture du flux : {e}"),
+            url,
+        )
     };
     tracing::warn!(target: "watchr::resolve", hop, error = %msg, "Échec connexion flux");
     msg
@@ -1157,7 +1173,11 @@ fn extract_json_error_message(val: &Value) -> Option<String> {
             if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 return Some(s.to_string());
             }
-            if let Some(nested) = v.as_object().and_then(|o| o.get("message")).and_then(|m| m.as_str()) {
+            if let Some(nested) = v
+                .as_object()
+                .and_then(|o| o.get("message"))
+                .and_then(|m| m.as_str())
+            {
                 let t = nested.trim();
                 if !t.is_empty() {
                     return Some(t.to_string());
@@ -1174,7 +1194,9 @@ pub fn format_http_stream_error(status: StatusCode) -> String {
         401 => "Authentification requise (HTTP 401) — vérifiez la clé API de votre addon.".into(),
         403 => "Accès refusé par le serveur (HTTP 403) — headers manquants ou lien expiré.".into(),
         404 | 410 => format!("Flux introuvable ou expiré (HTTP {code}). Essayez une autre source."),
-        429 => "Limite de requêtes atteinte (HTTP 429). Patientez ou essayez une autre source.".into(),
+        429 => {
+            "Limite de requêtes atteinte (HTTP 429). Patientez ou essayez une autre source.".into()
+        }
         500..=599 => format!("Erreur du serveur source (HTTP {code}). Essayez une autre source."),
         _ => format!("Le serveur source a répondu HTTP {code}. Essayez une autre source."),
     }
@@ -1209,9 +1231,24 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         };
-        assert!(addon_supports_resource(&addon, "stream", "movie", "tt0133093"));
-        assert!(!addon_supports_resource(&addon, "stream", "series", "tt0944947:1:1"));
-        assert!(!addon_supports_resource(&addon, "stream", "movie", "kitsu:123"));
+        assert!(addon_supports_resource(
+            &addon,
+            "stream",
+            "movie",
+            "tt0133093"
+        ));
+        assert!(!addon_supports_resource(
+            &addon,
+            "stream",
+            "series",
+            "tt0944947:1:1"
+        ));
+        assert!(!addon_supports_resource(
+            &addon,
+            "stream",
+            "movie",
+            "kitsu:123"
+        ));
     }
 
     #[test]
@@ -1249,8 +1286,14 @@ mod tests {
         strip_sensitive_cross_origin_headers(&mut clean);
         assert!(!clean.contains_key("Authorization"));
         assert!(!clean.contains_key("Cookie"));
-        assert_eq!(clean.get("User-Agent").map(String::as_str), Some("WatchR/1.0"));
-        assert_eq!(clean.get("Referer").map(String::as_str), Some("https://origin.example/"));
+        assert_eq!(
+            clean.get("User-Agent").map(String::as_str),
+            Some("WatchR/1.0")
+        );
+        assert_eq!(
+            clean.get("Referer").map(String::as_str),
+            Some("https://origin.example/")
+        );
     }
 
     #[test]
@@ -1306,7 +1349,12 @@ mod tests {
         });
         {
             let mut guard = client.cache.lock().await;
-            insert_cache_entry(&mut guard, key.clone(), StremioClient::stream_ttl(), payload);
+            insert_cache_entry(
+                &mut guard,
+                key.clone(),
+                StremioClient::stream_ttl(),
+                payload,
+            );
         }
         {
             let guard = client.cache.lock().await;

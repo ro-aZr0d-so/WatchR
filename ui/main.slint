@@ -75,7 +75,7 @@ export component MainWindow inherits Window {
     in-out property <bool> explore-preview-watched: false;
     in-out property <bool> explore-preview-loading: false;
     callback explore-preview-trailer();
-    callback explore-mark-watched(MediaCardData);
+    callback explore-toggle-watched(MediaCardData);
     callback toggle-library-card(MediaCardData);
 
     // Library
@@ -152,16 +152,18 @@ export component MainWindow inherits Window {
     callback hero-toggle-library();
     callback hero-trailer(int);
     callback resume-play(MediaCardData);
+    callback dismiss-continue(MediaCardData);
     callback explore-search-changed(string);
     callback explore-filter-changed(string, string);
     callback clear-history();
     callback detail-back();
     callback detail-toggle-library();
-    callback detail-mark-watched();
+    callback detail-toggle-watched();
     callback detail-trailer();
     callback detail-select-season(int);
     callback detail-select-episode(EpisodeItemData);
     callback detail-mark-season-watched(int);
+    callback detail-toggle-episode-watched(EpisodeItemData);
     callback detail-play-best();
     callback detail-play-stream(int);
     callback detail-refresh-streams();
@@ -194,6 +196,13 @@ export component MainWindow inherits Window {
     callback player-switch-stream(int);
     callback player-adjust(string, float);
 
+    // Pages without their own FocusScope (PosterGrid) hand keyboard focus back to main-focus.
+    changed current-page => {
+        if (root.current-page != "explore" && root.current-page != "library") {
+            main-focus.focus();
+        }
+    }
+
     public function restore-focus() {
         main-focus.focus();
     }
@@ -210,6 +219,10 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
+                return accept;
+            }
+            if !root.player-open && event.text == Key.Escape && root.current-page == "detail" {
+                root.detail-back();
                 return accept;
             }
             reject
@@ -319,6 +332,7 @@ export component MainWindow inherits Window {
                             open-detail(m) => { root.open-detail(m); }
                             quick-play(m) => { root.quick-play(m); }
                             resume-play(m) => { root.resume-play(m); }
+                            dismiss-continue(m) => { root.dismiss-continue(m); }
                             retry => { root.retry-discover(); }
                         }
 
@@ -345,7 +359,7 @@ export component MainWindow inherits Window {
                             preview-watched: root.explore-preview-watched;
                             preview-loading: root.explore-preview-loading;
                             preview-trailer => { root.explore-preview-trailer(); }
-                            mark-watched(m) => { root.explore-mark-watched(m); }
+                            toggle-watched(m) => { root.explore-toggle-watched(m); }
                             search-changed(q) => { root.explore-search-changed(q); }
                             filter-changed(t, g) => { root.explore-filter-changed(t, g); }
                             preview-selected(m) => { root.explore-preview-selected(m); }
@@ -413,11 +427,12 @@ export component MainWindow inherits Window {
                             sort-mode <=> root.detail-sort-mode;
                             go-back => { root.detail-back(); }
                             toggle-library => { root.detail-toggle-library(); }
-                            mark-watched => { root.detail-mark-watched(); }
+                            toggle-watched => { root.detail-toggle-watched(); }
                             open-trailer => { root.detail-trailer(); }
                             select-season(s) => { root.detail-select-season(s); }
                             select-episode(ep) => { root.detail-select-episode(ep); }
                             mark-season-watched(s) => { root.detail-mark-season-watched(s); }
+                            toggle-episode-watched(ep) => { root.detail-toggle-episode-watched(ep); }
                             play-best-stream => { root.detail-play-best(); }
                             play-stream(idx) => { root.detail-play-stream(idx); }
                             refresh-streams => { root.detail-refresh-streams(); }

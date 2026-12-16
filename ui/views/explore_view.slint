@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
-import { MediaCard } from "../components/media_card.slint";
+import { PosterGrid } from "../components/poster_grid.slint";
 import { WatchrInput } from "../components/watchr_input.slint";
 import { ChipSection, IconButton, ImdbBadge, PageTitle, PillSelect, PillTabs, Skeleton } from "../components/kit.slint";
 
@@ -37,7 +37,7 @@ export component ExploreView inherits Rectangle {
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
     callback preview-trailer();
-    callback mark-watched(MediaCardData);
+    callback toggle-watched(MediaCardData);
 
     property <bool> split-preview: root.width >= 980px;
     property <bool> compact: root.width < 760px;
@@ -182,35 +182,18 @@ export component ExploreView inherits Rectangle {
                 }
             }
 
-            if root.items.length > 0: Flickable {
+            if root.items.length > 0: PosterGrid {
                 vertical-stretch: 1;
-                content-height: grid.height;
-
-                grid := Rectangle {
-                    width: parent.width;
-                    property <length> gap: root.phone ? 10px : 14px;
-                    property <length> target-cell: root.phone ? 128px : (root.width >= 1800px ? 196px : 168px);
-                    property <int> cols: Math.max(2, Math.floor((self.width + self.gap) / self.target-cell));
-                    property <length> card-w: Math.max(106px, Math.floor(((self.width - (self.cols - 1) * self.gap) / self.cols) / 1px) * 1px);
-                    property <length> row-h: Math.round(self.card-w * 1.48 / 1px) * 1px + 62px;
-                    property <int> rows: Math.ceil((root.items.length * 1.0) / self.cols);
-                    height: self.rows * self.row-h + 16px;
-
-                    for item[idx] in root.items: MediaCard {
-                        card-width: grid.card-w;
-                        x: Math.mod(idx, grid.cols) * (grid.card-w + grid.gap);
-                        y: Math.floor(idx / grid.cols) * grid.row-h;
-                        item: item;
-                        selected: root.has-preview && root.preview.id == item.id;
-                        clicked(m) => {
-                            if (root.has-preview && root.preview.id == m.id) {
-                                root.open-detail(m);
-                            } else {
-                                root.preview = m;
-                                root.has-preview = true;
-                                root.preview-selected(m);
-                            }
-                        }
+                items: root.items;
+                phone: root.phone;
+                selected-id: root.has-preview ? root.preview.id : "";
+                activated(m) => {
+                    if (root.has-preview && root.preview.id == m.id) {
+                        root.open-detail(m);
+                    } else {
+                        root.preview = m;
+                        root.has-preview = true;
+                        root.preview-selected(m);
                     }
                 }
             }
@@ -412,13 +395,9 @@ export component ExploreView inherits Rectangle {
                     if root.preview.media-type == "movie": IconButton {
                         size: 44px;
                         icon: @image-url("../../assets/icons/eye.svg");
-                        label: root.preview-watched ? "Déjà vu" : "Marquer comme vu";
+                        label: root.preview-watched ? "Marquer comme non vu" : "Marquer comme vu";
                         active: root.preview-watched;
-                        clicked => {
-                            if (!root.preview-watched) {
-                                root.mark-watched(root.preview);
-                            }
-                        }
+                        clicked => { root.toggle-watched(root.preview); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {

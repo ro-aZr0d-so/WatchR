@@ -255,21 +255,30 @@ pub async fn scrobble(
     current_time: f64,
     duration: f64,
 ) -> ScrobbleResult {
-    if !trakt.enabled || trakt.client_id.trim().is_empty() || trakt.access_token.trim().is_empty()
-    {
+    if !trakt.enabled || trakt.client_id.trim().is_empty() || trakt.access_token.trim().is_empty() {
         return ScrobbleResult::Skipped;
     }
     if !media_id.starts_with("tt") || duration <= 0.0 {
         return ScrobbleResult::Skipped;
     }
-    let body = build_scrobble_body(media_type, media_id, season, episode, current_time, duration);
+    let body = build_scrobble_body(
+        media_type,
+        media_id,
+        season,
+        episode,
+        current_time,
+        duration,
+    );
 
     let res = match trakt_client()
         .post(format!("{TRAKT_API_BASE}/scrobble/{}", action.as_str()))
         .header("Content-Type", "application/json")
         .header("trakt-api-version", "2")
         .header("trakt-api-key", trakt.client_id.trim())
-        .header("Authorization", format!("Bearer {}", trakt.access_token.trim()))
+        .header(
+            "Authorization",
+            format!("Bearer {}", trakt.access_token.trim()),
+        )
         .json(&body)
         .send()
         .await
@@ -354,7 +363,14 @@ mod tests {
         assert_eq!(refresh["client_secret"], "sec");
         assert_eq!(refresh["refresh_token"], "rtok");
 
-        let ep = build_scrobble_body(ContentType::Series, "tt0944947", Some(1), Some(2), 450.0, 1800.0);
+        let ep = build_scrobble_body(
+            ContentType::Series,
+            "tt0944947",
+            Some(1),
+            Some(2),
+            450.0,
+            1800.0,
+        );
         assert_eq!(ep["show"]["ids"]["imdb"], "tt0944947");
         assert_eq!(ep["episode"]["season"], 1);
         assert_eq!(ep["episode"]["number"], 2);
