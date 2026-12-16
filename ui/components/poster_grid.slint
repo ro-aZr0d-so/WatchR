@@ -1,5 +1,6 @@
 import { MediaCardData } from "../types.slint";
 import { MediaCard } from "media_card.slint";
+import { WatchrButton } from "watchr_input.slint";
 
 // Scrollable poster grid with arrow-key navigation; Enter/Space activates the focused poster.
 // Unhandled keys bubble to the parent FocusScope (F11, Escape).
@@ -8,13 +9,19 @@ export component PosterGrid inherits FocusScope {
     in property <string> selected-id;
     in property <bool> phone: false;
     in-out property <int> focused: -1;
+    // Shows a "Charger plus" button after the last row.
+    in property <bool> can-load-more: false;
+    in property <bool> loading: false;
     callback activated(MediaCardData);
+    callback load-more();
 
     property <length> gap: root.phone ? 10px : 14px;
-    property <length> target-cell: root.phone ? 128px : (root.width >= 1800px ? 196px : 168px);
+    // Minimum column width (gap included): posters are 205–230px wide on desktop.
+    property <length> target-cell: root.phone ? 150px : (root.width >= 1800px ? 244px : 219px);
     property <int> cols: Math.max(2, Math.floor((root.width + root.gap) / root.target-cell));
-    property <length> card-w: Math.max(106px, Math.floor(((root.width - (root.cols - 1) * root.gap) / root.cols) / 1px) * 1px);
-    property <length> row-h: Math.round(root.card-w * 1.48 / 1px) * 1px + 62px;
+    property <length> card-w: Math.max(120px, Math.floor(((root.width - (root.cols - 1) * root.gap) / root.cols) / 1px) * 1px);
+    property <length> row-h: Math.round(root.card-w * 1.5 / 1px) * 1px + 70px;
+    property <length> more-h: root.can-load-more ? 64px : 0px;
     property <int> rows: Math.ceil((root.items.length * 1.0) / root.cols);
 
     init => { self.focus(); }
@@ -48,7 +55,7 @@ export component PosterGrid inherits FocusScope {
     }
 
     flick := Flickable {
-        content-height: root.rows * root.row-h + 16px;
+        content-height: root.rows * root.row-h + root.more-h + 16px;
 
         for item[idx] in root.items: MediaCard {
             card-width: root.card-w;
@@ -61,6 +68,17 @@ export component PosterGrid inherits FocusScope {
                 root.focused = idx;
                 root.focus();
                 root.activated(m);
+            }
+        }
+
+        if root.can-load-more: WatchrButton {
+            x: (root.width - self.width) / 2;
+            y: root.rows * root.row-h + 8px;
+            label: root.loading ? "Chargement…" : "Charger plus";
+            clicked => {
+                if !root.loading {
+                    root.load-more();
+                }
             }
         }
     }

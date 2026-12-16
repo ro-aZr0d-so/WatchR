@@ -155,6 +155,8 @@ impl AppController {
                 ctrl.refresh_explore_selectors(&ui, mtype.as_str(), catalog);
                 ctrl.load_explore(mtype.as_str(), genre.as_str(), catalog);
             });
+            let more = Arc::clone(self);
+            ui.on_explore_load_more(move || more.load_more_explore());
             let weak = ui.as_weak();
             ui.on_explore_view_changed(move || {
                 if let Some(ui) = weak.upgrade() {

@@ -1,10 +1,15 @@
-use super::explore_catalogs::{catalogs_for, compare, CatalogRef};
+use super::explore_catalogs::{
+    all_catalogs, catalog_types, catalogs_for, compare, home_catalogs, interleave, type_label,
+    CatalogRef,
+};
 use super::{AppController, CardTarget, HERO_SLIDES};
+
+/// Rails on the home page, spread across addons.
+const HOME_RAILS: usize = 12;
 use crate::core::models::CatalogMeta;
-use crate::core::store::scrub_secrets_from_text;
+use crate::core::store::{scrub_secrets_from_text, LocalInstalledAddon};
 use crate::ui_bridge::formatters::{catalog_meta_to_card, decoded_to_slint_image, string_model};
 use crate::{CatalogRailData, MainWindow, MediaCardData};
-use serde_json::json;
 use slint::ComponentHandle;
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
@@ -241,54 +246,35 @@ impl AppController {
 
         let ctrl = Arc::clone(self);
         let task_handle = self.rt.spawn(async move {
-            let mut catalog_specs = Vec::new();
-            for addon in addons.iter().filter(|a| a.enabled) {
-                let addon_name = addon
-                    .manifest
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&addon.id)
-                    .to_string();
-                let Some(catalogs) = addon.manifest.get("catalogs").and_then(|v| v.as_array())
-                else {
-                    continue;
-                };
-                for cat in catalogs {
-                    let ctype = cat.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    let cid = cat.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let cname = cat.get("name").and_then(|v| v.as_str()).unwrap_or(cid);
-                    if ctype.is_empty() || cid.is_empty() {
-                        continue;
-                    }
-                    let label = match ctype {
-                        "movie" => format!("Films · {cname}"),
-                        "series" => format!("Séries · {cname}"),
-                        _ => cname.to_string(),
-                    };
-                    catalog_specs.push((
-                        addon.clone(),
-                        ctype.to_string(),
-                        cid.to_string(),
-                        format!("{label}|{addon_name}"),
-                    ));
-                    if catalog_specs.len() >= 6 {
-                        break;
-                    }
-                }
-                if catalog_specs.len() >= 6 {
-                    break;
-                }
-            }
+            let catalog_specs: Vec<(LocalInstalledAddon, CatalogRef, String)> =
+                home_catalogs(&addons, HOME_RAILS)
+                    .into_iter()
+                    .filter_map(|cat| {
+                        let addon = addons.iter().find(|a| a.id == cat.addon_id)?.clone();
+                        let label = format!(
+                            "{} · {}|{}",
+                            type_label(&cat.media_type),
+                            cat.name,
+                            cat.addon_name
+                        );
+                        Some((addon, cat, label))
+                    })
+                    .collect();
 
             let total_specs = catalog_specs.len();
             let mut join_set = tokio::task::JoinSet::new();
-            for (spec_idx, (addon, ctype, cid, combined_label)) in
-                catalog_specs.into_iter().enumerate()
-            {
+            for (spec_idx, (addon, cat, combined_label)) in catalog_specs.into_iter().enumerate() {
                 let stremio = Arc::clone(&ctrl.stremio);
                 let manifest_url = addon.manifest_url.clone();
                 join_set.spawn(async move {
-                    let res = stremio.fetch_catalog(&addon, &ctype, &cid, None).await;
+                    let res = stremio
+                        .fetch_catalog(
+                            &addon,
+                            &cat.media_type,
+                            &cat.id,
+                            cat.extra(None, 0).as_ref(),
+                        )
+                        .await;
                     (spec_idx, combined_label, manifest_url, res)
                 });
             }
@@ -347,7 +333,7 @@ impl AppController {
                 if let Some(addon) = addons.iter().find(|a| a.id == cat.addon_id) {
                     if let Ok(items) = ctrl
                         .stremio
-                        .fetch_catalog(addon, &cat.media_type, &cat.id, None)
+                        .fetch_catalog(addon, &cat.media_type, &cat.id, cat.extra(None, 0).as_ref())
                         .await
                     {
                         let picked: Vec<CatalogMeta> = items
@@ -542,10 +528,7 @@ impl AppController {
     /// Fills the Spotlight catalog selector of the settings page (UI thread).
     pub(super) fn refresh_spotlight_options(&self, ui: &MainWindow) {
         let current = self.current_settings().spotlight_catalog;
-        let refs: Vec<CatalogRef> = catalogs_for(&self.enabled_addons(), "all")
-            .into_iter()
-            .filter(|c| c.media_type == "movie" || c.media_type == "series")
-            .collect();
+        let refs = all_catalogs(&self.enabled_addons());
         let mut labels = vec!["Par défaut (premier catalogue)".to_string()];
         let mut keys = vec![String::new()];
         for c in &refs {
@@ -567,7 +550,24 @@ impl AppController {
         media_type: &str,
         catalog_index: i32,
     ) {
-        let refs = catalogs_for(&self.enabled_addons(), media_type);
+        let addons = self.enabled_addons();
+        let mut type_keys = vec!["all".to_string()];
+        type_keys.extend(catalog_types(&addons));
+        let type_labels: Vec<String> = type_keys
+            .iter()
+            .map(|t| {
+                if t == "all" {
+                    "Tout".into()
+                } else {
+                    type_label(t).to_string()
+                }
+            })
+            .collect();
+        let type_index = type_keys.iter().position(|t| t == media_type).unwrap_or(0);
+        ui.set_explore_type_keys(string_model(&type_keys));
+        ui.set_explore_type_labels(string_model(&type_labels));
+        ui.set_explore_type_index(i32::try_from(type_index).unwrap_or(0));
+        let refs = catalogs_for(&addons, media_type);
         let mut labels = vec!["Par défaut".to_string()];
         labels.extend(refs.iter().map(|c| c.label.clone()));
         let genres = usize::try_from(catalog_index - 1)
@@ -618,42 +618,122 @@ impl AppController {
                     .collect()
             }
         };
+        if let Ok(mut pages) = self.explore_pages.lock() {
+            *pages = ExplorePages {
+                genre,
+                pages: chosen
+                    .into_iter()
+                    .map(|cat| ExplorePage {
+                        cat,
+                        fetched: 0,
+                        done: false,
+                    })
+                    .collect(),
+                shown: 0,
+            };
+        }
+        self.fetch_explore_page(gen);
+    }
+
+    /// Next page (`skip`) of the catalogs Discover shows; appends to the grid.
+    pub(super) fn load_more_explore(self: &Arc<Self>) {
+        self.fetch_explore_page(self.explore_gen.load(Ordering::Acquire));
+    }
+
+    /// Fetches the pending page of every catalog of `explore_pages`, each addon
+    /// independently: one failing or slow addon only adds an error line.
+    fn fetch_explore_page(self: &Arc<Self>, gen: u64) {
+        let Ok(state) = self.explore_pages.lock().map(|s| s.clone()) else {
+            return;
+        };
+        let addons = self.enabled_addons();
+        let append = state.shown > 0;
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_explore_loading(true);
+                ui.set_explore_error("".into());
             }
         });
 
         let ctrl = Arc::clone(self);
         self.rt.spawn(async move {
-            let mut lists = Vec::new();
-            for cat in &chosen {
-                let Some(addon) = addons.iter().find(|a| a.id == cat.addon_id) else {
+            let mut join_set = tokio::task::JoinSet::new();
+            for (idx, page) in state.pages.iter().enumerate().filter(|(_, p)| !p.done) {
+                let Some(addon) = addons.iter().find(|a| a.id == page.cat.addon_id).cloned() else {
                     continue;
                 };
-                let extra = genre
-                    .as_ref()
-                    .filter(|_| cat.supports_genre)
-                    .map(|g| json!({ "genre": g }));
-                if let Ok(items) = ctrl
-                    .stremio
-                    .fetch_catalog(addon, &cat.media_type, &cat.id, extra.as_ref())
-                    .await
-                {
-                    lists.push(items);
+                let stremio = Arc::clone(&ctrl.stremio);
+                let cat = page.cat.clone();
+                let extra = cat.extra(state.genre.as_deref(), page.fetched);
+                join_set.spawn(async move {
+                    let res = stremio
+                        .fetch_catalog(&addon, &cat.media_type, &cat.id, extra.as_ref())
+                        .await
+                        .map_err(|e| {
+                            let e = scrub_secrets_from_text(&e, &addon.manifest_url);
+                            format!("{} : {e}", cat.addon_name)
+                        });
+                    (idx, res)
+                });
+            }
+            let mut results: Vec<(usize, Result<Vec<CatalogMeta>, String>)> = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                results.extend(res.ok());
+            }
+            results.sort_by_key(|(idx, _)| *idx);
+
+            let mut pages = state.pages;
+            let mut lists = Vec::new();
+            let mut errors = Vec::new();
+            for (idx, res) in results {
+                let page = &mut pages[idx];
+                match res {
+                    Ok(items) => {
+                        page.fetched += items.len();
+                        page.done = items.is_empty() || !page.cat.supports_skip;
+                        lists.push(items);
+                    }
+                    Err(e) => {
+                        page.done = true;
+                        if !errors.contains(&e) {
+                            errors.push(e);
+                        }
+                    }
                 }
             }
-            if ctrl.explore_gen.load(Ordering::Acquire) != gen {
-                return;
+            let batch: Vec<CatalogMeta> = interleave(lists);
+            let offset = state.shown;
+            let can_more = pages.iter().any(|p| !p.done);
+            {
+                let Ok(mut guard) = ctrl.explore_pages.lock() else {
+                    return;
+                };
+                if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                guard.pages = pages;
+                guard.shown = offset + batch.len();
             }
-            let batch: Vec<CatalogMeta> = interleave(lists).into_iter().take(60).collect();
-            ctrl.show_explore_batch(gen, batch);
+            let error = if errors.is_empty() {
+                String::new()
+            } else {
+                format!("Catalogue indisponible — {}", errors.join(" · "))
+            };
+            ctrl.show_explore_batch(gen, batch, append.then_some(offset), can_more, error);
         });
     }
 
-    /// Sets Discover's source model and loads its posters.
-    fn show_explore_batch(self: &Arc<Self>, gen: u64, batch: Vec<CatalogMeta>) {
+    /// Sets (or, with `append_at`, extends) Discover's source model and loads its posters.
+    fn show_explore_batch(
+        self: &Arc<Self>,
+        gen: u64,
+        batch: Vec<CatalogMeta>,
+        append_at: Option<usize>,
+        can_load_more: bool,
+        error: String,
+    ) {
+        let offset = append_at.unwrap_or(0);
         let poster_jobs: Vec<(usize, String)> = batch
             .iter()
             .enumerate()
@@ -661,7 +741,7 @@ impl AppController {
                 m.poster
                     .as_ref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| (i, u.clone()))
+                    .map(|u| (offset + i, u.clone()))
             })
             .collect();
         let weak_ui = self.ui_weak.clone();
@@ -669,8 +749,19 @@ impl AppController {
             if let Some(ui) = weak_ui.upgrade() {
                 let cards: Vec<MediaCardData> = batch.iter().map(catalog_meta_to_card).collect();
                 ui.set_explore_loading(false);
-                ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
-                apply_explore_view(&ui);
+                ui.set_explore_can_load_more(can_load_more);
+                ui.set_explore_error(error.into());
+                let current = ui.get_explore_items();
+                match (
+                    append_at,
+                    current.as_any().downcast_ref::<VecModel<MediaCardData>>(),
+                ) {
+                    (Some(_), Some(model)) => model.extend(cards),
+                    _ => {
+                        ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
+                        apply_explore_view(&ui);
+                    }
+                }
             }
         });
         self.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
@@ -710,10 +801,29 @@ impl AppController {
             if ctrl.explore_gen.load(Ordering::Acquire) != gen {
                 return;
             }
-            let batch: Vec<CatalogMeta> = items.into_iter().take(60).collect();
-            ctrl.show_explore_batch(gen, batch);
+            if let Ok(mut pages) = ctrl.explore_pages.lock() {
+                *pages = ExplorePages::default();
+            }
+            let batch: Vec<CatalogMeta> = items.into_iter().take(80).collect();
+            ctrl.show_explore_batch(gen, batch, None, false, String::new());
         });
     }
+}
+
+/// Discover's current catalogs and how far each has been paged.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ExplorePages {
+    genre: Option<String>,
+    pages: Vec<ExplorePage>,
+    /// Cards already in the grid, i.e. the row index of the next page.
+    shown: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ExplorePage {
+    cat: CatalogRef,
+    fetched: usize,
+    done: bool,
 }
 
 const DEFAULT_GENRES: [&str; 14] = [
@@ -733,21 +843,6 @@ const DEFAULT_GENRES: [&str; 14] = [
     "Thriller",
 ];
 
-/// Round-robin merge, so "Tout" alternates films and series.
-fn interleave<T>(lists: Vec<Vec<T>>) -> Vec<T> {
-    let mut iters: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
-    let mut out = Vec::new();
-    loop {
-        let before = out.len();
-        for it in &mut iters {
-            out.extend(it.next());
-        }
-        if out.len() == before {
-            return out;
-        }
-    }
-}
-
 /// Grid shown by Discover: the source model filtered by title and sorted, as
 /// adapters so poster loading keeps updating the source rows.
 pub(super) fn apply_explore_view(ui: &MainWindow) {
@@ -763,15 +858,4 @@ pub(super) fn apply_explore_view(ui: &MainWindow) {
         ModelRc::new(SortModel::new(filtered, move |a, b| compare(sort, a, b)))
     };
     ui.set_explore_view_items(view);
-}
-
-#[cfg(test)]
-mod interleave_tests {
-    #[test]
-    fn alternates_and_keeps_leftovers() {
-        assert_eq!(
-            super::interleave(vec![vec![1, 3, 5, 6], vec![2, 4]]),
-            vec![1, 2, 3, 4, 5, 6]
-        );
-    }
 }

@@ -9,6 +9,13 @@ import { ChipSection, IconButton, ImdbBadge, PageTitle, PillSelect, PillTabs, Sk
 export component ExploreView inherits Rectangle {
     in-out property <string> search-query: "";
     in-out property <string> selected-type: "all";
+    // Type tabs, filled from the installed addons' catalogs ("all" first).
+    in property <[string]> type-keys: ["all", "movie", "series"];
+    in property <[string]> type-labels: ["Tout", "Films", "Séries"];
+    in-out property <int> type-index: 0;
+    in property <string> error;
+    in property <bool> can-load-more: false;
+    callback load-more();
     // Labels of the catalog selector; index 0 is "Par défaut".
     in property <[string]> catalogs: ["Par défaut"];
     in-out property <int> catalog-index: 0;
@@ -48,9 +55,9 @@ export component ExploreView inherits Rectangle {
     callback preview-trailer();
     callback toggle-watched(MediaCardData);
 
-    property <[string]> type-keys: ["all", "movie", "series", "channel"];
 
     function set-type(i: int) {
+        root.type-index = i;
         root.selected-type = root.type-keys[i];
         root.reset-catalog();
     }
@@ -94,8 +101,8 @@ export component ExploreView inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 if !root.phone: PillTabs {
                     compact: root.compact;
-                    labels: ["Tout", "Films", "Séries", "Chaînes"];
-                    current: root.selected-type == "movie" ? 1 : root.selected-type == "series" ? 2 : root.selected-type == "channel" ? 3 : 0;
+                    labels: root.type-labels;
+                    current: root.type-index;
                     changed(i) => { root.set-type(i); }
                 }
             }
@@ -105,8 +112,8 @@ export component ExploreView inherits Rectangle {
                     alignment: start;
                     PillTabs {
                         compact: true;
-                        labels: ["Tout", "Films", "Séries", "Chaînes"];
-                        current: root.selected-type == "movie" ? 1 : root.selected-type == "series" ? 2 : root.selected-type == "channel" ? 3 : 0;
+                        labels: root.type-labels;
+                        current: root.type-index;
                         changed(i) => { root.set-type(i); }
                     }
                 }
@@ -237,12 +244,19 @@ export component ExploreView inherits Rectangle {
                 for i in 4: Skeleton { width: 148px; height: 220px; }
             }
 
+            if root.error != "" && root.items.length > 0: Text {
+                text: root.error;
+                color: #f87171;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
             if !root.loading && root.items.length == 0: Rectangle {
                 vertical-stretch: 1;
                 Text {
                     width: parent.width - 24px;
-                    text: root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »." : "Aucun titre dans ce catalogue.";
-                    color: Theme.text-muted;
+                    color: root.error != "" ? #f87171 : Theme.text-muted;
+                    text: root.error != "" ? root.error : root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »." : "Aucun titre dans ce catalogue.";
                     font-size: 15px;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -254,6 +268,9 @@ export component ExploreView inherits Rectangle {
                 vertical-stretch: 1;
                 items: root.items;
                 phone: root.phone;
+                can-load-more: root.can-load-more && root.search-query == "";
+                loading: root.loading;
+                load-more => { root.load-more(); }
                 selected-id: root.has-preview ? root.preview.id : "";
                 activated(m) => {
                     if (root.has-preview && root.preview.id == m.id) {

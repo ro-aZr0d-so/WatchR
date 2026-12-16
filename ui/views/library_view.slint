@@ -31,9 +31,9 @@ export component LibraryView inherits Rectangle {
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 24px : (root.width >= 1800px ? 60px : 44px)));
     property <bool> history: root.active-tab == "history";
-    property <length> card-w: root.phone ? 112px : (root.compact ? 130px : 148px);
+    property <length> card-w: root.phone ? 150px : (root.compact ? 176px : 212px);
     // Leaves the grid at least ~one row when the window is short.
-    property <bool> show-continue: !root.history && root.continue-items.length > 0 && root.height >= 620px;
+    property <bool> show-continue: !root.history && root.continue-items.length > 0 && root.height >= 760px;
 
     background: transparent;
     init => { root.filter-changed(); }
@@ -156,7 +156,7 @@ export component LibraryView inherits Rectangle {
             }
             Flickable {
                 vertical-stretch: 0;
-                height: Math.round(root.card-w * 1.48 / 1px) * 1px + 54px;
+                height: Math.round(root.card-w * 1.5 / 1px) * 1px + 64px;
                 content-height: self.height;
                 HorizontalLayout {
                     spacing: 12px;
@@ -166,7 +166,8 @@ export component LibraryView inherits Rectangle {
                         item: item;
                         show-play: true;
                         status: "En cours";
-                        clicked(m) => { root.resume-play(m); }
+                        clicked(m) => { root.open-detail(m); }
+                        play-clicked(m) => { root.resume-play(m); }
                     }
                 }
             }

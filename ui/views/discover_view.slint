@@ -32,8 +32,8 @@ export component DiscoverView inherits Rectangle {
 
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 28px : (root.width >= 1800px ? 64px : 48px)));
-    property <length> card-w: root.width < 560px ? 122px : (root.width < 760px ? 140px : (root.width >= 1800px ? 184px : 164px));
-    property <length> rail-h: Math.round(root.card-w * 1.48 / 1px) * 1px + 54px;
+    property <length> card-w: root.width < 560px ? 150px : (root.width < 760px ? 176px : (root.width >= 1800px ? 236px : 212px));
+    property <length> rail-h: Math.round(root.card-w * 1.5 / 1px) * 1px + 64px;
 
     background: transparent;
 
@@ -71,7 +71,7 @@ export component DiscoverView inherits Rectangle {
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
-                    for i in 5: Skeleton { width: root.card-w; height: root.rail-h - 46px; }
+                    for i in 5: Skeleton { width: root.card-w; height: root.rail-h - 64px; }
                 }
             }
 
@@ -159,7 +159,8 @@ export component DiscoverView inherits Rectangle {
                             item: item;
                             show-play: true;
                             show-dismiss: true;
-                            clicked(m) => { root.resume-play(m); }
+                            clicked(m) => { root.open-detail(m); }
+                            play-clicked(m) => { root.resume-play(m); }
                             dismissed(m) => { root.dismiss-continue(m); }
                         }
                     }

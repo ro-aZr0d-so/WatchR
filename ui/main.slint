@@ -102,6 +102,12 @@ export component MainWindow inherits Window {
     // Explore
     in-out property <string> explore-query: "";
     in-out property <string> explore-type: "all";
+    in-out property <[string]> explore-type-keys: ["all", "movie", "series"];
+    in-out property <[string]> explore-type-labels: ["Tout", "Films", "Séries"];
+    in-out property <int> explore-type-index: 0;
+    in-out property <string> explore-error;
+    in-out property <bool> explore-can-load-more: false;
+    callback explore-load-more();
     in-out property <[string]> explore-catalogs: ["Par défaut"];
     in-out property <int> explore-catalog-index: 0;
     in-out property <[string]> explore-genres: ["Tous"];
@@ -479,6 +485,12 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             search-query <=> root.explore-query;
                             selected-type <=> root.explore-type;
+                            type-keys: root.explore-type-keys;
+                            type-labels: root.explore-type-labels;
+                            type-index <=> root.explore-type-index;
+                            error: root.explore-error;
+                            can-load-more: root.explore-can-load-more;
+                            load-more => { root.explore-load-more(); }
                             selected-genre <=> root.explore-genre;
                             genre-index <=> root.explore-genre-index;
                             catalogs: root.explore-catalogs;

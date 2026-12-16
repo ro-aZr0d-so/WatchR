@@ -10,13 +10,19 @@ export component MediaCard inherits Rectangle {
     // Replaces the Film/Série badge, e.g. "En cours".
     in property <string> status;
     in property <bool> show-dismiss: false;
+    // Poster/title click (opens the detail page when show-play is set).
     callback clicked(MediaCardData);
+    // Click on the ▶ button only: resumes playback.
+    callback play-clicked(MediaCardData);
     callback dismissed(MediaCardData);
 
-    property <length> poster-height: Math.round(root.card-width * 1.48 / 1px) * 1px;
+    // Strict 2:3 poster; text and badges scale with the card.
+    property <length> poster-height: Math.round(root.card-width * 1.5 / 1px) * 1px;
+    property <bool> large: root.card-width >= 190px;
+    property <length> badge-font: root.large ? 11px : 10px;
 
     width: root.card-width;
-    height: root.poster-height + 50px;
+    height: root.poster-height + (root.large ? 58px : 50px);
     background: transparent;
 
     VerticalLayout {
@@ -60,7 +66,7 @@ export component MediaCard inherits Rectangle {
                 x: parent.width - self.width - 8px;
                 y: 8px;
                 width: rating-txt.preferred-width + 12px;
-                height: 20px;
+                height: root.large ? 22px : 20px;
                 border-radius: 5px;
                 background: #0e131dcc;
                 border-width: 1px;
@@ -69,7 +75,7 @@ export component MediaCard inherits Rectangle {
                 rating-txt := Text {
                     text: "★ " + root.item.rating;
                     color: #fbbf24;
-                    font-size: 10px;
+                    font-size: root.badge-font;
                     font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -81,7 +87,7 @@ export component MediaCard inherits Rectangle {
                 x: 8px;
                 y: 8px;
                 width: type-txt.preferred-width + 10px;
-                height: 20px;
+                height: root.large ? 22px : 20px;
                 border-radius: 5px;
                 background: root.status != "" ? Theme.accent : #0e131dcc;
                 border-width: 1px;
@@ -90,7 +96,7 @@ export component MediaCard inherits Rectangle {
                 type-txt := Text {
                     text: root.status != "" ? root.status : root.item.badge != "" ? root.item.badge : root.item.media-type == "series" ? "Série" : "Film";
                     color: root.status != "" ? #ffffff : Theme.text-secondary;
-                    font-size: 10px;
+                    font-size: root.badge-font;
                     font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -114,15 +120,24 @@ export component MediaCard inherits Rectangle {
                 }
             }
 
-            // Resume affordance; the whole poster stays clickable.
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked(root.item);
+                }
+            }
+
+            // Resume button: declared after the poster TouchArea so it sits on top and
+            // takes the click alone (Slint delivers it to the topmost TouchArea only).
             if root.show-play: Rectangle {
-                width: touch.has-hover ? 54px : 46px;
-                height: self.width;
+                width: 52px;
+                height: 52px;
                 border-radius: self.width / 2;
-                background: touch.has-hover ? Theme.accent-hover : #f25426e6;
-                drop-shadow-blur: 16px;
-                drop-shadow-color: #00000099;
-                animate width, background { duration: 120ms; }
+                background: play-t.has-hover ? Theme.play-hover : #f25426e6;
+                transform-scale: play-t.has-hover ? 1.15 : 1.0;
+                drop-shadow-blur: play-t.has-hover ? 22px : 14px;
+                drop-shadow-color: play-t.has-hover ? #ff5a1f99 : #00000099;
+                animate transform-scale, background, drop-shadow-blur { duration: 120ms; easing: ease-out; }
                 Image {
                     x: (parent.width - self.width) / 2 + 2px;
                     source: @image-url("../../assets/icons/play.svg");
@@ -130,12 +145,9 @@ export component MediaCard inherits Rectangle {
                     height: self.width;
                     colorize: #ffffff;
                 }
-            }
-
-            touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.clicked(root.item);
+                play-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.play-clicked(root.item); }
                 }
             }
 
@@ -167,14 +179,14 @@ export component MediaCard inherits Rectangle {
             Text {
                 text: root.item.title;
                 color: touch.has-hover ? Theme.accent-hover : Theme.text-primary;
-                font-size: 13px;
+                font-size: root.large ? 15px : 13px;
                 font-weight: 600;
                 overflow: elide;
             }
             Text {
                 text: root.item.progress-label != "" ? root.item.progress-label : root.item.year;
                 color: root.item.progress-label != "" ? Theme.accent-hover : Theme.text-muted;
-                font-size: 11px;
+                font-size: root.large ? 12px : 11px;
                 overflow: elide;
             }
         }

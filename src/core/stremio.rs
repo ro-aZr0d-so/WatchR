@@ -156,7 +156,8 @@ impl StremioClient {
             catalog_id,
             extra_str.as_deref(),
         );
-        let json = self.fetch_json_cached(&url, CATALOG_TTL, false).await?;
+        let mut json = self.fetch_json_cached(&url, CATALOG_TTL, false).await?;
+        fill_missing_meta_type(&mut json, media_type);
         Ok(parse_catalog_metas(&json, &addon.id))
     }
 
@@ -1067,6 +1068,18 @@ async fn check_json_stream_error(res: reqwest::Response) -> Result<(), String> {
     Ok(())
 }
 
+/// Some community addons omit `type` on their metas: it is the catalog's type.
+fn fill_missing_meta_type(root: &mut Value, media_type: &str) {
+    let Some(metas) = root.get_mut("metas").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for meta in metas.iter_mut().filter_map(Value::as_object_mut) {
+        if !meta.get("type").is_some_and(Value::is_string) {
+            meta.insert("type".into(), Value::String(media_type.to_string()));
+        }
+    }
+}
+
 fn parse_catalog_metas(root: &Value, source_label: &str) -> Vec<CatalogMeta> {
     let Some(arr) = root.get("metas").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -1294,6 +1307,15 @@ mod tests {
             clean.get("Referer").map(String::as_str),
             Some("https://origin.example/")
         );
+    }
+
+    #[test]
+    fn missing_meta_type_falls_back_to_catalog_type() {
+        let mut payload = serde_json::json!({ "metas": [{ "id": "tt1", "name": "A" }] });
+        fill_missing_meta_type(&mut payload, "anime");
+        let metas = parse_catalog_metas(&payload, "x");
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].media_type, "anime");
     }
 
     #[test]
