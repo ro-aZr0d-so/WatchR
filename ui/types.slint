@@ -131,6 +131,28 @@ export struct SettingsData {
     data-path: string,
 }
 
+export struct FriendItemData {
+    user-id: int,
+    username: string,
+    friend-code: string,
+    // accepted | pending_incoming | pending_outgoing
+    status: string,
+    online: bool,
+    activity: string,
+}
+
+export struct ServerStateData {
+    connected: bool,
+    busy: bool,
+    url: string,
+    username: string,
+    password: string,
+    invite-code: string,
+    friend-code: string,
+    last-sync: string,
+    status-message: string,
+}
+
 export struct TraktStateData {
     enabled: bool,
     connected: bool,

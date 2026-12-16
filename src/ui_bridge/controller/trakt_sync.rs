@@ -108,14 +108,7 @@ impl AppController {
                 let failed = trakt_cfg.access_token.clone();
                 if let Some(refreshed) = ctrl.refresh_trakt_token_if_needed(Some(&failed)).await {
                     let _ = trakt::scrobble(
-                        &refreshed,
-                        action,
-                        media_type,
-                        &media_id,
-                        season,
-                        episode,
-                        pos,
-                        dur,
+                        &refreshed, action, media_type, &media_id, season, episode, pos, dur,
                     )
                     .await;
                 }

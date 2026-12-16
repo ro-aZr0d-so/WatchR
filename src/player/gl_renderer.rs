@@ -290,7 +290,8 @@ pub fn attach_mpv_renderer(
 
             match state {
                 RenderingState::RenderingSetup => unsafe {
-                    let gl = glow::Context::from_loader_function_cstr(|name| get_proc_address(name));
+                    let gl =
+                        glow::Context::from_loader_function_cstr(|name| get_proc_address(name));
                     let fn_ptr_ref: &dyn Fn(&CStr) -> *const c_void = get_proc_address;
                     let stack_addr =
                         (&fn_ptr_ref as *const &dyn Fn(&CStr) -> *const c_void) as *const ();
@@ -316,9 +317,8 @@ pub fn attach_mpv_renderer(
                     ) {
                         Ok(()) => match GlFboTarget::new(gl) {
                             Ok(t) => target = Some(t),
-                            Err(err) => player.report_gl_error(format!(
-                                "Création FBO OpenGL impossible : {err}"
-                            )),
+                            Err(err) => player
+                                .report_gl_error(format!("Création FBO OpenGL impossible : {err}")),
                         },
                         Err(err) => {
                             player.report_gl_error(err);

@@ -6,6 +6,8 @@ import {
     EpisodeItemData,
     MediaCardData,
     PlayerStateData,
+    FriendItemData,
+    ServerStateData,
     SettingsData,
     StreamItemData,
     TraktStateData,
@@ -21,6 +23,7 @@ import { DetailView } from "views/detail_view.slint";
 import { PlayerView } from "views/player_view.slint";
 import { AddonsView } from "views/addons_view.slint";
 import { SettingsView } from "views/settings_view.slint";
+import { WatchrButton } from "components/watchr_input.slint";
 
 export component MainWindow inherits Window {
     title: "WatchR";
@@ -38,6 +41,11 @@ export component MainWindow inherits Window {
     in-out property <bool> player-open: false;
     in-out property <bool> is-fullscreen: false;
     in-out property <string> toast-message: "";
+    in-out property <string> party-status: "";
+    in-out property <string> party-invite-text: "";
+    callback party-join();
+    callback party-decline();
+    callback party-leave();
     in-out property <string> storage-warning: "";
 
     // Discover
@@ -75,7 +83,7 @@ export component MainWindow inherits Window {
     in-out property <bool> explore-preview-watched: false;
     in-out property <bool> explore-preview-loading: false;
     callback explore-preview-trailer();
-    callback explore-mark-watched(MediaCardData);
+    callback explore-toggle-watched(MediaCardData);
     callback toggle-library-card(MediaCardData);
 
     // Library
@@ -135,6 +143,10 @@ export component MainWindow inherits Window {
     callback filter-addons();
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
+    in-out property <ServerStateData> server;
+    in-out property <[FriendItemData]> friends;
+    in-out property <bool> server-invisible;
+    in-out property <bool> party-can-invite;
     in-out property <string> backup-path: "";
     in-out property <string> backup-status: "";
     in-out property <bool> backup-busy: false;
@@ -152,16 +164,18 @@ export component MainWindow inherits Window {
     callback hero-toggle-library();
     callback hero-trailer(int);
     callback resume-play(MediaCardData);
+    callback dismiss-continue(MediaCardData);
     callback explore-search-changed(string);
     callback explore-filter-changed(string, string);
     callback clear-history();
     callback detail-back();
     callback detail-toggle-library();
-    callback detail-mark-watched();
+    callback detail-toggle-watched();
     callback detail-trailer();
     callback detail-select-season(int);
     callback detail-select-episode(EpisodeItemData);
     callback detail-mark-season-watched(int);
+    callback detail-toggle-episode-watched(EpisodeItemData);
     callback detail-play-best();
     callback detail-play-stream(int);
     callback detail-refresh-streams();
@@ -176,6 +190,15 @@ export component MainWindow inherits Window {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback server-connect(string, string, string, string);
+    callback server-disconnect();
+    callback server-sync();
+    callback friend-add(string);
+    callback friend-accept(int);
+    callback friend-remove(int);
+    callback friend-block(int);
+    callback friend-invite(int);
+    callback set-invisible(bool);
     callback export-backup(string);
     callback import-backup(string);
     callback retry-discover();
@@ -194,6 +217,13 @@ export component MainWindow inherits Window {
     callback player-switch-stream(int);
     callback player-adjust(string, float);
 
+    // Pages without their own FocusScope (PosterGrid) hand keyboard focus back to main-focus.
+    changed current-page => {
+        if (root.current-page != "explore" && root.current-page != "library") {
+            main-focus.focus();
+        }
+    }
+
     public function restore-focus() {
         main-focus.focus();
     }
@@ -210,6 +240,10 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
+                return accept;
+            }
+            if !root.player-open && event.text == Key.Escape && root.current-page == "detail" {
+                root.detail-back();
                 return accept;
             }
             reject
@@ -319,6 +353,7 @@ export component MainWindow inherits Window {
                             open-detail(m) => { root.open-detail(m); }
                             quick-play(m) => { root.quick-play(m); }
                             resume-play(m) => { root.resume-play(m); }
+                            dismiss-continue(m) => { root.dismiss-continue(m); }
                             retry => { root.retry-discover(); }
                         }
 
@@ -345,7 +380,7 @@ export component MainWindow inherits Window {
                             preview-watched: root.explore-preview-watched;
                             preview-loading: root.explore-preview-loading;
                             preview-trailer => { root.explore-preview-trailer(); }
-                            mark-watched(m) => { root.explore-mark-watched(m); }
+                            toggle-watched(m) => { root.explore-toggle-watched(m); }
                             search-changed(q) => { root.explore-search-changed(q); }
                             filter-changed(t, g) => { root.explore-filter-changed(t, g); }
                             preview-selected(m) => { root.explore-preview-selected(m); }
@@ -413,11 +448,12 @@ export component MainWindow inherits Window {
                             sort-mode <=> root.detail-sort-mode;
                             go-back => { root.detail-back(); }
                             toggle-library => { root.detail-toggle-library(); }
-                            mark-watched => { root.detail-mark-watched(); }
+                            toggle-watched => { root.detail-toggle-watched(); }
                             open-trailer => { root.detail-trailer(); }
                             select-season(s) => { root.detail-select-season(s); }
                             select-episode(ep) => { root.detail-select-episode(ep); }
                             mark-season-watched(s) => { root.detail-mark-season-watched(s); }
+                            toggle-episode-watched(ep) => { root.detail-toggle-episode-watched(ep); }
                             play-best-stream => { root.detail-play-best(); }
                             play-stream(idx) => { root.detail-play-stream(idx); }
                             refresh-streams => { root.detail-refresh-streams(); }
@@ -449,12 +485,25 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             settings <=> root.settings;
                             trakt <=> root.trakt;
+                            server <=> root.server;
+                            friends: root.friends;
+                            server-invisible: root.server-invisible;
+                            party-can-invite: root.party-can-invite;
                             backup-path <=> root.backup-path;
                             backup-status: root.backup-status;
                             backup-busy: root.backup-busy;
                             save-settings(s) => { root.save-settings(s); }
                             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                             disconnect-trakt => { root.disconnect-trakt(); }
+                            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+                            server-disconnect => { root.server-disconnect(); }
+                            server-sync => { root.server-sync(); }
+                            friend-add(c) => { root.friend-add(c); }
+                            friend-accept(id) => { root.friend-accept(id); }
+                            friend-remove(id) => { root.friend-remove(id); }
+                            friend-block(id) => { root.friend-block(id); }
+                            friend-invite(id) => { root.friend-invite(id); }
+                            set-invisible(on) => { root.set-invisible(on); }
                             export-backup(p) => { root.export-backup(p); }
                             import-backup(p) => { root.import-backup(p); }
                         }
@@ -478,6 +527,8 @@ export component MainWindow inherits Window {
             resolving-stream: root.detail-resolving-stream;
             is-fullscreen: root.is-fullscreen;
             close-player => { root.player-close(); }
+            party-status: root.party-status;
+            leave-party => { root.party-leave(); }
             toggle-pause => { root.player-toggle-pause(); }
             seek-relative(s) => { root.player-seek-relative(s); }
             seek-absolute(s) => { root.player-seek-absolute(s); }
@@ -491,6 +542,34 @@ export component MainWindow inherits Window {
             open-external-mpv => { root.player-open-external(); }
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
+        }
+    }
+
+    if root.party-invite-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        width: Math.min(parent.width - 32px, 560px);
+        height: invite-row.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: #111a2c;
+        border-width: 1px;
+        border-color: Theme.accent;
+
+        invite-row := HorizontalLayout {
+            padding: 12px;
+            padding-left: 18px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.party-invite-text;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            WatchrButton { label: "Rejoindre"; primary: true; clicked => { root.party-join(); } }
+            WatchrButton { label: "Ignorer"; clicked => { root.party-decline(); } }
         }
     }
 

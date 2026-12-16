@@ -2,7 +2,7 @@ use super::calendar::apply_calendar_view;
 use super::detail::pick_best_stream_index;
 use super::playback::next_track_id;
 use super::{
-    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui, open_in_browser,
+    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui,
     toggle_library_in_store, AppController, CardOpenInput, LibraryToggleInput,
 };
 use crate::core::models::EpisodeVideo;
@@ -14,11 +14,12 @@ use crate::{MainWindow, SettingsData};
 use chrono::Utc;
 use serde_json::json;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+use watchr_shared::ws::ClientEvent;
 
 impl AppController {
     pub(super) fn bind_ui_callbacks(self: &Arc<Self>, ui: &MainWindow) {
@@ -230,9 +231,9 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
-            ui.on_detail_mark_watched(move || {
+            ui.on_detail_toggle_watched(move || {
                 if let Some(ui) = weak.upgrade() {
-                    ctrl.mark_movie_watched(&ui.get_detail_media());
+                    ctrl.set_movie_watched(&ui.get_detail_media(), !ui.get_detail_watched());
                 }
             });
         }
@@ -265,18 +266,26 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
-            ui.on_explore_mark_watched(move |card| ctrl.mark_movie_watched(&card));
+            ui.on_dismiss_continue(move |card| ctrl.dismiss_continue(&card));
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_explore_toggle_watched(move |card| {
+                if let Some(ui) = weak.upgrade() {
+                    ctrl.set_movie_watched(&card, !ui.get_explore_preview_watched());
+                }
+            });
         }
         {
             let ctrl = Arc::clone(self);
             ui.on_explore_preview_trailer(move || {
-                let yt = ctrl
-                    .preview
-                    .lock()
-                    .ok()
-                    .and_then(|p| p.meta.as_ref()?.youtube_trailer_id());
+                let yt = ctrl.preview.lock().ok().and_then(|p| {
+                    let meta = p.meta.as_ref()?;
+                    Some((meta.youtube_trailer_id()?, meta.name.clone()))
+                });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -347,11 +356,13 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_hero_trailer(move |idx| {
                 let yt = ctrl.hero_items.lock().ok().and_then(|h| {
-                    h.get(idx.max(0) as usize)
-                        .and_then(|m| m.trailer_streams.iter().find_map(|t| t.yt_id.clone()))
+                    h.get(idx.max(0) as usize).and_then(|m| {
+                        let id = m.trailer_streams.iter().find_map(|t| t.yt_id.clone())?;
+                        Some((id, m.name.clone()))
+                    })
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -421,10 +432,11 @@ impl AppController {
             ui.on_detail_trailer(move || {
                 let yt = ctrl.detail.lock().ok().and_then(|g| {
                     g.as_ref()
-                        .and_then(|c| c.meta.as_ref()?.youtube_trailer_id())
+                        .and_then(|c| c.meta.as_ref())
+                        .and_then(|m| Some((m.youtube_trailer_id()?, m.name.clone())))
                 });
                 match yt {
-                    Some(id) => open_in_browser(&format!("https://www.youtube.com/watch?v={id}")),
+                    Some((id, title)) => ctrl.open_trailer(&id, &title),
                     None => ctrl.show_toast("Aucune bande-annonce disponible."),
                 }
             });
@@ -441,6 +453,75 @@ impl AppController {
                 if !video_id.is_empty() {
                     ctrl.reload_streams_for_video(video_id, true);
                 }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
+            ui.on_detail_toggle_episode_watched(move |ep| {
+                let snapshot = ctrl.detail.lock().ok().and_then(|g| {
+                    let ctx = g.as_ref()?;
+                    let meta = ctx.meta.as_ref()?;
+                    Some((
+                        ctx.media_type.clone(),
+                        ctx.media_id.clone(),
+                        meta.name.clone(),
+                        meta.poster.clone(),
+                        meta.background.clone(),
+                    ))
+                });
+                let Some((mtype, media_id, name, poster, background)) = snapshot else {
+                    return;
+                };
+                let watched = !ep.watched;
+                let key = format!("{mtype}:{media_id}:{}:{}", ep.season, ep.episode);
+                let payload = json!({
+                    "mediaId": media_id,
+                    "type": mtype,
+                    "name": name,
+                    "poster": poster,
+                    "background": background,
+                    "season": ep.season,
+                    "episode": ep.episode,
+                    "episodeTitle": ep.title.as_str(),
+                    "currentTime": 100.0,
+                    "duration": 100.0,
+                    "watched": true,
+                });
+                let ep_id = ep.id.to_string();
+                let c = Arc::clone(&ctrl);
+                let w = weak.clone();
+                ctrl.store_worker.enqueue(move || {
+                    let saved = c.store.lock().ok().is_some_and(|mut s| {
+                        if watched {
+                            s.upsert_progress(payload).is_ok()
+                        } else {
+                            s.remove_progress(&key);
+                            true
+                        }
+                    });
+                    if !saved {
+                        c.show_toast("Impossible d'enregistrer la progression.");
+                        return;
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w.upgrade() else {
+                            return;
+                        };
+                        let model = ui.get_detail_episodes();
+                        for i in 0..model.row_count() {
+                            let Some(mut row) = model.row_data(i) else {
+                                continue;
+                            };
+                            if row.id == ep_id.as_str() {
+                                row.watched = watched;
+                                row.progress_ratio = if watched { 1.0 } else { 0.0 };
+                                model.set_row_data(i, row);
+                            }
+                        }
+                    });
+                    c.refresh_local_views();
+                });
             });
         }
         {
@@ -792,6 +873,46 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_server_connect(move |url, username, password, invite| {
+                ctrl.connect_server(url.into(), username.into(), password.into(), invite.into());
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_server_disconnect(move || ctrl.disconnect_server());
+            let ctrl = Arc::clone(self);
+            ui.on_server_sync(move || ctrl.spawn_server_sync(true));
+            let ctrl = Arc::clone(self);
+            ui.on_friend_add(move |input| ctrl.add_friend(input.into()));
+            let ctrl = Arc::clone(self);
+            ui.on_friend_accept(move |id| {
+                ctrl.friend_action("", move |api, token| async move {
+                    api.friend_accept(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_remove(move |id| {
+                ctrl.friend_action("", move |api, token| async move {
+                    api.friend_remove(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_block(move |id| {
+                ctrl.friend_action("Utilisateur bloqué.", move |api, token| async move {
+                    api.friend_block(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_invite(move |id| ctrl.invite_to_party(i64::from(id)));
+            let ctrl = Arc::clone(self);
+            ui.on_set_invisible(move |on| ctrl.set_invisible(on));
+            let ctrl = Arc::clone(self);
+            ui.on_party_join(move || ctrl.join_party_invite());
+            let ctrl = Arc::clone(self);
+            ui.on_party_decline(move || ctrl.decline_party_invite());
+            let ctrl = Arc::clone(self);
+            ui.on_party_leave(move || ctrl.leave_party());
+        }
+        {
+            let ctrl = Arc::clone(self);
             ui.on_disconnect_trakt(move || {
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {
@@ -821,6 +942,7 @@ impl AppController {
                 let _ = ctrl.cancel_stream_open_task();
                 let state = ctrl.player.get_state();
                 ctrl.finish_active_session(&state, true);
+                ctrl.leave_party();
                 let player = Arc::clone(&ctrl.player);
                 ctrl.rt.spawn_blocking(move || {
                     let _ = player.stop();
@@ -842,32 +964,55 @@ impl AppController {
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_toggle_pause(move || {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.toggle_pause();
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let before = c.player.get_state();
+                    if c.player.toggle_pause().ok {
+                        let position_secs = before.time_pos;
+                        c.party_after_local(if before.paused {
+                            ClientEvent::Play { position_secs }
+                        } else {
+                            ClientEvent::Pause { position_secs }
+                        });
+                    }
                 });
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_seek_relative(move |secs| {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.seek(secs as f64, "relative");
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let target = (c.player.get_state().time_pos + secs as f64).max(0.0);
+                    if c.player.seek(secs as f64, "relative").ok {
+                        c.party_after_local(ClientEvent::Seek {
+                            position_secs: target,
+                        });
+                    }
                 });
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_seek_absolute(move |secs| {
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
-                    let _ = p2.seek(secs as f64, "absolute");
+                if !ctrl.party_allows_local_control() {
+                    return;
+                }
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    if c.player.seek(secs as f64, "absolute").ok {
+                        c.party_after_local(ClientEvent::Seek {
+                            position_secs: secs as f64,
+                        });
+                    }
                 });
             });
         }

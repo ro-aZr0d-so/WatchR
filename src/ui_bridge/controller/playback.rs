@@ -348,6 +348,7 @@ impl AppController {
                     ctrl.show_toast(err);
                 }
                 Ok((req, session)) => {
+                    ctrl.set_activity(Some(super::realtime::activity_of(&session)));
                     if let Ok(mut guard) = ctrl.active_session.lock() {
                         *guard = Some(session.clone());
                     }
@@ -418,6 +419,49 @@ impl AppController {
         }
     }
 
+    /// Plays a YouTube trailer in the embedded player when yt-dlp is installed (mpv's ytdl
+    /// hook needs it), otherwise in the browser. No session: trailers never record progress.
+    pub(super) fn open_trailer(self: &Arc<Self>, yt_id: &str, title: &str) {
+        let url = format!("https://www.youtube.com/watch?v={yt_id}");
+        if !self.player.check_info().available || !ytdlp_available() {
+            open_in_browser(&url);
+            return;
+        }
+        let state = self.player.get_state();
+        self.finish_active_session(&state, false);
+        self.stream_open_gen.fetch_add(1, Ordering::AcqRel);
+        let req = MpvOpenRequest {
+            url,
+            title: format!("Bande-annonce · {title}"),
+            ..Default::default()
+        };
+        let initial_title = req.title.clone();
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_player_active_stream_index(-1);
+                ui.set_player_open(true);
+                ui.set_player_state(playback_state_to_ui(
+                    &MpvPlaybackState {
+                        status: "starting".into(),
+                        title: initial_title,
+                        buffering: true,
+                        ..Default::default()
+                    },
+                    false,
+                    "",
+                ));
+            }
+        });
+        let ctrl = Arc::clone(self);
+        self.rt.spawn_blocking(move || {
+            let res = ctrl.player.open(req, "");
+            if let (false, Some(err)) = (res.ok, res.error) {
+                ctrl.show_toast(err);
+            }
+        });
+    }
+
     pub(super) fn persist_progress(
         self: &Arc<Self>,
         state: &MpvPlaybackState,
@@ -466,6 +510,8 @@ impl AppController {
         refresh_views: bool,
     ) {
         self.persist_progress(state, refresh_views);
+        self.spawn_server_sync(false);
+        self.set_activity(None);
         let closed_session = self
             .active_session
             .lock()
@@ -540,6 +586,7 @@ impl AppController {
                 if should_save {
                     ctrl.persist_progress(&state, false);
                 }
+                ctrl.party_on_player_state(&state);
 
                 if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
                     ctrl.spawn_trakt_scrobble(action, mtype, mid, s, e, pos, dur);
@@ -564,6 +611,9 @@ impl AppController {
                     state.eof_reached && settings.auto_play_next_episode && next_ep_opt.is_some();
 
                 ctrl.finish_active_session(&state, !should_autoplay);
+                if !should_autoplay {
+                    ctrl.leave_party();
+                }
 
                 if should_autoplay {
                     if let Some(next_ep) = next_ep_opt {
@@ -644,15 +694,9 @@ impl AppController {
         let ctrl = Arc::clone(self);
         let task_handle = self.rt.spawn(async move {
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio.fetch_streams_detailed(
-                    &addons,
-                    &media_type,
-                    &ep_id,
-                    &settings,
-                    false
-                ),
                 ctrl.stremio
-                    .fetch_subtitles(&addons, &media_type, &ep_id)
+                    .fetch_streams_detailed(&addons, &media_type, &ep_id, &settings, false),
+                ctrl.stremio.fetch_subtitles(&addons, &media_type, &ep_id)
             );
             if ctrl.detail_gen.load(Ordering::Acquire) != gen
                 || ctrl.streams_gen.load(Ordering::Acquire) != sgen
@@ -703,6 +747,19 @@ impl AppController {
 
 /// Next track after the selected one, wrapping around. With `allow_off`, the cycle passes through
 /// "disabled" (`None`) after the last track.
+fn ytdlp_available() -> bool {
+    let exe = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
+    std::env::var_os("PATH").is_some_and(|path| in_path(exe, &path))
+}
+
+fn in_path(exe: &str, path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path).any(|dir| dir.join(exe).is_file())
+}
+
 pub(super) fn next_track_id(tracks: &[MpvTrackInfo], allow_off: bool) -> Option<i64> {
     let current = tracks.iter().position(|t| t.selected);
     match current {
@@ -731,6 +788,17 @@ mod track_cycle_tests {
                 forced: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn finds_executables_in_path_only() {
+        let dir = std::env::temp_dir().join(format!("watchr-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("yt-dlp"), "").unwrap();
+        let path = std::env::join_paths([std::path::Path::new("/nonexistent"), &dir]).unwrap();
+        assert!(in_path("yt-dlp", &path));
+        assert!(!in_path("mpv-missing", &path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

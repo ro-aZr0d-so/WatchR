@@ -274,10 +274,16 @@ pub fn normalize_and_validate_manifest(raw: Value) -> Result<Value, String> {
             .filter_map(|v| v.as_str().map(|s| s.trim()).filter(|s| !s.is_empty()))
             .map(|s| Value::String(s.to_string()))
             .collect(),
-        _ => vec![Value::String("movie".into()), Value::String("series".into())],
+        _ => vec![
+            Value::String("movie".into()),
+            Value::String("series".into()),
+        ],
     };
     let effective_types = if types.is_empty() {
-        vec![Value::String("movie".into()), Value::String("series".into())]
+        vec![
+            Value::String("movie".into()),
+            Value::String("series".into()),
+        ]
     } else {
         types
     };
@@ -314,11 +320,7 @@ pub fn normalize_and_validate_manifest(raw: Value) -> Result<Value, String> {
     obj.insert("resources".into(), Value::Array(resources));
 
     let catalogs: Vec<Value> = match obj.get("catalogs") {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter(|c| c.is_object())
-            .cloned()
-            .collect(),
+        Some(Value::Array(arr)) => arr.iter().filter(|c| c.is_object()).cloned().collect(),
         _ => Vec::new(),
     };
     obj.insert("catalogs".into(), Value::Array(catalogs));
@@ -351,7 +353,8 @@ pub fn normalize_stremio_manifest_url(raw_input: &str) -> Result<(String, String
         }
     }
 
-    let parsed = Url::parse(&trimmed).map_err(|_| "Syntaxe d'URL manifest invalide.".to_string())?;
+    let parsed =
+        Url::parse(&trimmed).map_err(|_| "Syntaxe d'URL manifest invalide.".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("Seuls http:// et https:// sont supportés.".into());
     }
@@ -387,7 +390,9 @@ pub fn build_stremio_resource_url(
     extra_json: Option<&str>,
 ) -> String {
     let (raw_base, base_query) = match base_url.split_once('?') {
-        Some((path_part, query_part)) => (path_part, Some(query_part.trim()).filter(|q| !q.is_empty())),
+        Some((path_part, query_part)) => {
+            (path_part, Some(query_part.trim()).filter(|q| !q.is_empty()))
+        }
         None => (base_url, None),
     };
     let clean_base = raw_base.trim_end_matches('/');
@@ -530,7 +535,8 @@ pub fn scrub_secrets_from_text(text: &str, target_url: &str) -> String {
                     out = out.replace(s, "[redacted]");
                 }
                 for part in s.split(['|', '&', ';']) {
-                    if let Some((_, val)) = part.split_once('=').or_else(|| part.split_once("%3D")) {
+                    if let Some((_, val)) = part.split_once('=').or_else(|| part.split_once("%3D"))
+                    {
                         if val.len() >= 6 {
                             out = out.replace(val, "[redacted]");
                         }
@@ -679,7 +685,41 @@ const SCHEMA_V1: &str = "
     CREATE TABLE IF NOT EXISTS library  (item_key TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sync_tombstones (
+        kind TEXT NOT NULL, item_key TEXT NOT NULL, deleted_at INTEGER NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (kind, item_key)
+    );
 ";
+
+/// Settings key of the watchr-server session (tokens): never exported nor imported.
+const SERVER_SETTINGS_KEY: &str = "watchrServer";
+
+/// `updatedAt` (or `addedAt`) of a progress or library item, in Unix ms; 0 if absent.
+pub fn item_updated_ms(item: &Value) -> i64 {
+    ["updatedAt", "addedAt"]
+        .iter()
+        .find_map(|k| item.get(*k).and_then(Value::as_str))
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// Removed items waiting to be pushed to the server, with the removed data
+/// (ids can contain ':' so the key alone cannot be parsed back).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tombstone {
+    pub kind: String,
+    pub key: String,
+    pub deleted_at: i64,
+    pub data: Value,
+}
+
+fn without_server_session(mut settings: Value) -> Value {
+    if let Some(obj) = settings.as_object_mut() {
+        obj.remove(SERVER_SETTINGS_KEY);
+    }
+    settings
+}
 
 fn library_item_key(item: &Value) -> Option<String> {
     let id = item
@@ -942,9 +982,14 @@ fn to_json<T: Serialize>(value: &T) -> rusqlite::Result<String> {
 
 fn read_state(conn: &Connection) -> rusqlite::Result<Option<LocalStateFile>> {
     let settings_raw = conn
-        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| r.get::<_, String>(0))
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
         .optional()?;
-    let raw_addons = read_raw_list(conn, "SELECT data FROM addons ORDER BY sort_order ASC, id ASC")?;
+    let raw_addons = read_raw_list(
+        conn,
+        "SELECT data FROM addons ORDER BY sort_order ASC, id ASC",
+    )?;
     let raw_library = read_raw_list(conn, "SELECT data FROM library ORDER BY pos DESC")?;
     let raw_progress = read_raw_list(conn, "SELECT data FROM progress ORDER BY pos DESC")?;
 
@@ -1016,9 +1061,11 @@ fn write_full_state(conn: &Connection, state: &LocalStateFile) -> rusqlite::Resu
 }
 
 fn next_table_pos(conn: &Connection, table: &str) -> i64 {
-    conn.query_row(&format!("SELECT COALESCE(MAX(pos), 0) + 1 FROM {table}"), [], |r| {
-        r.get::<_, i64>(0)
-    })
+    conn.query_row(
+        &format!("SELECT COALESCE(MAX(pos), 0) + 1 FROM {table}"),
+        [],
+        |r| r.get::<_, i64>(0),
+    )
     .unwrap_or(1)
 }
 
@@ -1027,7 +1074,10 @@ fn read_legacy_json(path: &Path) -> Option<LocalStateFile> {
     match serde_json::from_str::<LocalStateFile>(&raw) {
         Ok(state) => Some(state),
         Err(err) => {
-            eprintln!("[watchr] ancien fichier JSON ignoré ({}): {err}", path.display());
+            eprintln!(
+                "[watchr] ancien fichier JSON ignoré ({}): {err}",
+                path.display()
+            );
             None
         }
     }
@@ -1092,7 +1142,8 @@ impl LocalStandaloneStore {
             Err(err) => {
                 needs_initial_write = true;
                 if !in_memory && db_path.exists() {
-                    let backup = db_path.with_extension(format!("db.corrupt-{}", Utc::now().timestamp()));
+                    let backup =
+                        db_path.with_extension(format!("db.corrupt-{}", Utc::now().timestamp()));
                     let _ = db.execute("VACUUM INTO ?1", params![backup.to_string_lossy()]);
                     eprintln!(
                         "[watchr] base SQLite invalide ({err}), copie dans {} et réinitialisation",
@@ -1414,7 +1465,10 @@ impl LocalStandaloneStore {
         let before = self.state.addons.len();
         self.state.addons.retain(|a| a.id != id);
         if self.state.addons.len() != before {
-            if let Err(err) = self.db.execute("DELETE FROM addons WHERE id = ?1", params![id]) {
+            if let Err(err) = self
+                .db
+                .execute("DELETE FROM addons WHERE id = ?1", params![id])
+            {
                 self.log_db_err("remove_addon", err);
             }
             true
@@ -1461,8 +1515,9 @@ impl LocalStandaloneStore {
                 obj.insert("name".into(), Value::String(item_id.clone()));
             }
             if !obj.contains_key("addedAt") {
-                obj.insert("addedAt".into(), Value::String(now));
+                obj.insert("addedAt".into(), Value::String(now.clone()));
             }
+            obj.insert("updatedAt".into(), Value::String(now));
         }
         let item_key = format!("{media_type}:{item_id}");
         self.state.library.retain(|existing| {
@@ -1489,7 +1544,19 @@ impl LocalStandaloneStore {
     }
 
     pub fn remove_library(&mut self, media_type: &str, media_id: &str) -> bool {
-        let before = self.state.library.len();
+        let removed = self
+            .state
+            .library
+            .iter()
+            .find(|existing| {
+                existing
+                    .get("id")
+                    .or_else(|| existing.get("mediaId"))
+                    .and_then(|v| v.as_str())
+                    == Some(media_id)
+                    && existing.get("type").and_then(|v| v.as_str()) == Some(media_type)
+            })
+            .cloned();
         self.state.library.retain(|existing| {
             let ex_id = existing
                 .get("id")
@@ -1498,8 +1565,9 @@ impl LocalStandaloneStore {
             let ex_type = existing.get("type").and_then(|v| v.as_str());
             !(ex_id == Some(media_id) && ex_type == Some(media_type))
         });
-        if self.state.library.len() != before {
+        if let Some(removed) = removed {
             let item_key = format!("{media_type}:{media_id}");
+            self.record_tombstone("library", &item_key, &removed);
             if let Err(err) = self
                 .db
                 .execute("DELETE FROM library WHERE item_key = ?1", params![item_key])
@@ -1549,7 +1617,10 @@ impl LocalStandaloneStore {
             obj.insert("mediaId".into(), Value::String(media_id));
             obj.insert("type".into(), Value::String(media_type));
             obj.insert("updatedAt".into(), Value::String(now.to_string()));
-            let time = obj.get("currentTime").and_then(Value::as_f64).unwrap_or(0.0);
+            let time = obj
+                .get("currentTime")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let duration = obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
             let explicit_watched = obj.get("watched").and_then(Value::as_bool).unwrap_or(false);
             let reached_threshold = duration > 0.0 && time / duration >= WATCHED_RATIO;
@@ -1602,7 +1673,8 @@ impl LocalStandaloneStore {
             .collect();
         let mut normalized = Vec::with_capacity(items.len());
         for raw in items {
-            let (key, item) = Self::normalize_progress_item(raw, &now, |k| watched_keys.contains(k))?;
+            let (key, item) =
+                Self::normalize_progress_item(raw, &now, |k| watched_keys.contains(k))?;
             if item.get("watched").and_then(Value::as_bool) == Some(true) {
                 watched_keys.insert(key.clone());
             }
@@ -1638,9 +1710,13 @@ impl LocalStandaloneStore {
         Ok(normalized.into_iter().map(|(_, item)| item).collect())
     }
 
-    #[cfg(test)]
     pub fn remove_progress(&mut self, key: &str) -> bool {
-        let before = self.state.progress.len();
+        let removed = self
+            .state
+            .progress
+            .iter()
+            .find(|existing| progress_item_key(existing).as_deref() == Some(key))
+            .cloned();
         self.state.progress.retain(|existing| {
             let ex_key = existing
                 .get("key")
@@ -1648,8 +1724,12 @@ impl LocalStandaloneStore {
                 .and_then(|v| v.as_str());
             ex_key != Some(key)
         });
-        if self.state.progress.len() != before {
-            if let Err(err) = self.db.execute("DELETE FROM progress WHERE key = ?1", params![key]) {
+        if let Some(removed) = removed {
+            self.record_tombstone("progress", key, &removed);
+            if let Err(err) = self
+                .db
+                .execute("DELETE FROM progress WHERE key = ?1", params![key])
+            {
                 self.log_db_err("remove_progress", err);
             }
             true
@@ -1658,15 +1738,226 @@ impl LocalStandaloneStore {
         }
     }
 
+    /// Hides an entry from "Continue watching" while keeping it in history; the next
+    /// progress upsert for that key replaces the item and so clears the flag.
+    pub fn dismiss_progress(&mut self, key: &str) -> bool {
+        let Some(item) = self
+            .state
+            .progress
+            .iter_mut()
+            .find(|existing| progress_item_key(existing).as_deref() == Some(key))
+        else {
+            return false;
+        };
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("dismissed".into(), Value::Bool(true));
+            obj.insert("updatedAt".into(), Value::String(Utc::now().to_rfc3339()));
+        }
+        if let Ok(json) = to_json(item) {
+            if let Err(err) = self.db.execute(
+                "UPDATE progress SET data = ?2 WHERE key = ?1",
+                params![key, json],
+            ) {
+                self.log_db_err("dismiss_progress", err);
+            }
+        }
+        true
+    }
+
     pub fn clear_all_progress(&mut self) -> usize {
         let count = self.state.progress.len();
         if count > 0 {
-            self.state.progress.clear();
+            for item in std::mem::take(&mut self.state.progress) {
+                if let Some(key) = progress_item_key(&item) {
+                    self.record_tombstone("progress", &key, &item);
+                }
+            }
             if let Err(err) = self.db.execute("DELETE FROM progress", []) {
                 self.log_db_err("clear_all_progress", err);
             }
         }
         count
+    }
+
+    fn server_sync_enabled(&self) -> bool {
+        self.state
+            .settings
+            .get(SERVER_SETTINGS_KEY)
+            .and_then(|s| s.get("refreshToken"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty())
+    }
+
+    /// Remembers a removal so the next sync can propagate it (only while a
+    /// server is configured: offline-only installs keep no trace).
+    fn record_tombstone(&self, kind: &str, key: &str, data: &Value) {
+        if !self.server_sync_enabled() {
+            return;
+        }
+        let Ok(json) = to_json(data) else { return };
+        if let Err(err) = self.db.execute(
+            "INSERT INTO sync_tombstones (kind, item_key, deleted_at, data) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (kind, item_key) DO UPDATE SET deleted_at = excluded.deleted_at, data = excluded.data",
+            params![kind, key, Utc::now().timestamp_millis(), json],
+        ) {
+            self.log_db_err("record_tombstone", err);
+        }
+    }
+
+    pub fn pending_tombstones(&self) -> Vec<Tombstone> {
+        let query = || -> rusqlite::Result<Vec<Tombstone>> {
+            let mut stmt = self
+                .db
+                .prepare("SELECT kind, item_key, deleted_at, data FROM sync_tombstones")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            Ok(rows
+                .filter_map(Result::ok)
+                .filter_map(|(kind, key, deleted_at, data)| {
+                    Some(Tombstone {
+                        kind,
+                        key,
+                        deleted_at,
+                        data: serde_json::from_str(&data).ok()?,
+                    })
+                })
+                .collect())
+        };
+        query().unwrap_or_else(|err| {
+            self.log_db_err("pending_tombstones", err);
+            Vec::new()
+        })
+    }
+
+    /// Forgets removals already pushed (recorded up to `until_ms`).
+    pub fn clear_tombstones_until(&self, until_ms: i64) {
+        if let Err(err) = self.db.execute(
+            "DELETE FROM sync_tombstones WHERE deleted_at <= ?1",
+            params![until_ms],
+        ) {
+            self.log_db_err("clear_tombstones_until", err);
+        }
+    }
+
+    /// Progress and library items changed after `since_ms`.
+    pub fn changes_since(&self, since_ms: i64) -> (Vec<Value>, Vec<Value>) {
+        let newer = |items: &[Value]| {
+            items
+                .iter()
+                .filter(|item| item_updated_ms(item) > since_ms)
+                .cloned()
+                .collect()
+        };
+        (newer(&self.state.progress), newer(&self.state.library))
+    }
+
+    /// Applies a progress entry from the server if it is newer than the local
+    /// one (`None` = remote deletion). Returns whether anything changed.
+    pub fn merge_remote_progress(
+        &mut self,
+        key: &str,
+        remote: Option<Value>,
+        remote_ms: i64,
+    ) -> bool {
+        let local = self
+            .state
+            .progress
+            .iter()
+            .position(|existing| progress_item_key(existing).as_deref() == Some(key));
+        if local.is_some_and(|i| item_updated_ms(&self.state.progress[i]) >= remote_ms) {
+            return false;
+        }
+        if let Some(i) = local {
+            self.state.progress.remove(i);
+        }
+        let result = match remote {
+            Some(mut item) => {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("lastStreamUrl");
+                }
+                let at = self
+                    .state
+                    .progress
+                    .iter()
+                    .position(|existing| item_updated_ms(existing) < remote_ms)
+                    .unwrap_or(self.state.progress.len());
+                let json = to_json(&item);
+                self.state.progress.insert(at, item);
+                let pos = self.next_progress_pos;
+                self.next_progress_pos += 1;
+                json.map_err(|_| ()).and_then(|json| {
+                    self.db
+                        .execute(
+                            "INSERT INTO progress (key, pos, data) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, data = excluded.data",
+                            params![key, pos, json],
+                        )
+                        .map(drop)
+                        .map_err(|err| self.log_db_err("merge_remote_progress", err))
+                })
+            }
+            None if local.is_some() => self
+                .db
+                .execute("DELETE FROM progress WHERE key = ?1", params![key])
+                .map(drop)
+                .map_err(|err| self.log_db_err("merge_remote_progress", err)),
+            None => return false,
+        };
+        let _ = result;
+        true
+    }
+
+    /// Library counterpart of [`Self::merge_remote_progress`]; `key` is `type:id`.
+    pub fn merge_remote_library(
+        &mut self,
+        key: &str,
+        remote: Option<Value>,
+        remote_ms: i64,
+    ) -> bool {
+        let local = self
+            .state
+            .library
+            .iter()
+            .position(|existing| library_item_key(existing).as_deref() == Some(key));
+        if local.is_some_and(|i| item_updated_ms(&self.state.library[i]) >= remote_ms) {
+            return false;
+        }
+        if let Some(i) = local {
+            self.state.library.remove(i);
+        }
+        match remote {
+            Some(item) => {
+                let json = to_json(&item);
+                self.state.library.insert(0, item);
+                let pos = self.next_library_pos;
+                self.next_library_pos += 1;
+                if let Ok(json) = json {
+                    if let Err(err) = self.db.execute(
+                        "INSERT INTO library (item_key, pos, data) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(item_key) DO UPDATE SET pos = excluded.pos, data = excluded.data",
+                        params![key, pos, json],
+                    ) {
+                        self.log_db_err("merge_remote_library", err);
+                    }
+                }
+            }
+            None if local.is_some() => {
+                if let Err(err) = self
+                    .db
+                    .execute("DELETE FROM library WHERE item_key = ?1", params![key])
+                {
+                    self.log_db_err("merge_remote_library", err);
+                }
+            }
+            None => return false,
+        }
+        true
     }
 
     pub fn get_settings(&self) -> Value {
@@ -1708,7 +1999,7 @@ impl LocalStandaloneStore {
             "addons": self.state.addons,
             "library": self.state.library,
             "progress": self.state.progress,
-            "settings": self.get_settings()
+            "settings": without_server_session(self.get_settings())
         })
     }
 
@@ -1727,7 +2018,8 @@ impl LocalStandaloneStore {
                 let Some(manifest) = entry.get("manifest").cloned() else {
                     continue;
                 };
-                if let Ok((manifest_url, base_url)) = normalize_stremio_manifest_url(raw_manifest_url)
+                if let Ok((manifest_url, base_url)) =
+                    normalize_stremio_manifest_url(raw_manifest_url)
                 {
                     if self.upsert_addon(manifest_url, base_url, manifest).is_ok() {
                         imported_addons += 1;
@@ -1761,7 +2053,7 @@ impl LocalStandaloneStore {
         }
 
         if let Some(settings) = payload.get("settings").filter(|v| v.is_object()) {
-            self.update_settings(settings.clone());
+            self.update_settings(without_server_session(settings.clone()));
             imported_settings = true;
         }
 
@@ -1779,6 +2071,73 @@ impl LocalStandaloneStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_sync_tombstones_merges_and_backup_exclusion() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-sync-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+        let movie = json!({"mediaId": "tt0133093", "type": "movie", "name": "Matrix", "currentTime": 60.0, "duration": 8000.0});
+
+        // Offline-only installs keep no removal trace.
+        store.upsert_progress(movie.clone()).unwrap();
+        assert!(store.remove_progress("movie:tt0133093"));
+        assert!(store.pending_tombstones().is_empty());
+
+        store.update_settings(
+            json!({"watchrServer": {"url": "https://w.example", "refreshToken": "r"}}),
+        );
+        assert!(store.export_backup()["settings"]
+            .get("watchrServer")
+            .is_none());
+        store.import_backup(json!({"settings": {"watchrServer": {"refreshToken": "evil"}}}));
+        assert_eq!(store.get_settings()["watchrServer"]["refreshToken"], "r");
+
+        store.upsert_progress(movie.clone()).unwrap();
+        let (changed, _) = store.changes_since(0);
+        assert_eq!(changed.len(), 1);
+        assert!(store.remove_progress("movie:tt0133093"));
+        let tombs = store.pending_tombstones();
+        assert_eq!(tombs.len(), 1);
+        assert_eq!(tombs[0].data["mediaId"], "tt0133093");
+        store.clear_tombstones_until(i64::MAX);
+        assert!(store.pending_tombstones().is_empty());
+
+        // Remote merge is last-write-wins on updatedAt.
+        let remote = |t: f64, at: &str| json!({"key": "movie:tt1", "mediaId": "tt1", "type": "movie", "name": "One", "currentTime": t, "updatedAt": at});
+        assert!(store.merge_remote_progress(
+            "movie:tt1",
+            Some(remote(10.0, "2026-01-02T00:00:00Z")),
+            2_000
+        ));
+        let older = item_updated_ms(&remote(0.0, "2026-01-01T00:00:00Z"));
+        assert!(!store.merge_remote_progress(
+            "movie:tt1",
+            Some(remote(5.0, "2026-01-01T00:00:00Z")),
+            older
+        ));
+        assert_eq!(store.list_progress()[0]["currentTime"], 10.0);
+        let newer = item_updated_ms(&remote(0.0, "2026-01-03T00:00:00Z"));
+        assert!(store.merge_remote_progress("movie:tt1", None, newer));
+        assert!(store
+            .list_progress()
+            .iter()
+            .all(|p| p["key"] != "movie:tt1"));
+        assert!(
+            store.pending_tombstones().is_empty(),
+            "remote deletions are not echoed back"
+        );
+
+        let lib = json!({"id": "tt2", "type": "movie", "name": "Two", "updatedAt": "2026-01-05T00:00:00Z"});
+        assert!(store.merge_remote_library("movie:tt2", Some(lib.clone()), item_updated_ms(&lib)));
+        assert!(!store.merge_remote_library("movie:tt2", Some(lib.clone()), item_updated_ms(&lib)));
+        let reopened = LocalStandaloneStore::open(&tmp);
+        assert!(reopened.list_library().iter().any(|l| l["id"] == "tt2"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn preserves_torrentio_torbox_config_url_and_builds_movie_series_stream_urls() {
@@ -1821,7 +2180,8 @@ mod tests {
     #[test]
     fn scrubs_secrets_and_masks_opaque_debrid_configs() {
         let url = "https://torrentio.strem.fun/sort=qualitysize|language=french|torbox=SUPERSECRET123/manifest.json";
-        let scrubbed = scrub_secrets_from_text(&format!("error sending request for url ({url})"), url);
+        let scrubbed =
+            scrub_secrets_from_text(&format!("error sending request for url ({url})"), url);
         assert!(!scrubbed.contains("SUPERSECRET123"));
 
         let (secret_comet, _) = analyze_addon_mask(
@@ -1833,33 +2193,58 @@ mod tests {
 
     #[test]
     fn library_id_progress_key_and_default_settings_match_shared_contracts() {
-        let tmp = std::env::temp_dir().join(format!("watchr-store-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-store-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
         let _ = fs::create_dir_all(&tmp);
         let mut store = LocalStandaloneStore::open(&tmp);
 
         // Default settings must include spotlightCatalogKeys & uiLanguage
         let settings = store.get_settings();
-        assert!(settings.get("spotlightCatalogKeys").and_then(|v| v.as_array()).is_some());
-        assert_eq!(settings.get("uiLanguage").and_then(|v| v.as_str()), Some("fr"));
+        assert!(settings
+            .get("spotlightCatalogKeys")
+            .and_then(|v| v.as_array())
+            .is_some());
+        assert_eq!(
+            settings.get("uiLanguage").and_then(|v| v.as_str()),
+            Some("fr")
+        );
 
         // Default Cinemeta must include search & skip extras
         let addons = store.list_public_addons();
         assert!(!cinemeta_needs_upgrade(&addons[0].manifest));
 
         // Library uses `id` (not `mediaId`) and preserves multiple items of the same type
-        store.upsert_library(json!({ "id": "tt0133093", "type": "movie", "name": "The Matrix" })).unwrap();
-        store.upsert_library(json!({ "id": "tt15239678", "type": "movie", "name": "Dune 2" })).unwrap();
+        store
+            .upsert_library(json!({ "id": "tt0133093", "type": "movie", "name": "The Matrix" }))
+            .unwrap();
+        store
+            .upsert_library(json!({ "id": "tt15239678", "type": "movie", "name": "Dune 2" }))
+            .unwrap();
         assert_eq!(store.list_library().len(), 2);
         assert!(store.remove_library("movie", "tt0133093"));
         assert_eq!(store.list_library().len(), 1);
 
         // Progress uses `key` (not `id`) and supports clear_all
         let p1 = store.upsert_progress(json!({ "mediaId": "tt0133093", "type": "movie", "name": "The Matrix", "currentTime": 120, "duration": 7200 })).unwrap();
-        assert_eq!(p1.get("key").and_then(|v| v.as_str()), Some("movie:tt0133093"));
+        assert_eq!(
+            p1.get("key").and_then(|v| v.as_str()),
+            Some("movie:tt0133093")
+        );
         store.upsert_progress(json!({ "mediaId": "tt0944947", "type": "series", "name": "GoT", "season": 1, "episode": 2, "currentTime": 300, "duration": 3600 })).unwrap();
         assert_eq!(store.list_progress().len(), 2);
         assert!(store.remove_progress("movie:tt0133093"));
         assert_eq!(store.list_progress().len(), 1);
+        assert!(store.dismiss_progress("series:tt0944947:1:2"));
+        assert!(!store.dismiss_progress("series:unknown"));
+        let reopened = LocalStandaloneStore::open(&tmp);
+        assert_eq!(
+            reopened.list_progress()[0].get("dismissed"),
+            Some(&Value::Bool(true))
+        );
+        store.upsert_progress(json!({ "mediaId": "tt0944947", "type": "series", "season": 1, "episode": 2, "currentTime": 400, "duration": 3600 })).unwrap();
+        assert_eq!(store.list_progress()[0].get("dismissed"), None);
         assert_eq!(store.clear_all_progress(), 1);
         assert_eq!(store.list_progress().len(), 0);
 
@@ -1868,26 +2253,48 @@ mod tests {
 
     #[test]
     fn imports_legacy_json_once_and_persists_in_sqlite() {
-        let tmp = std::env::temp_dir().join(format!("watchr-sqlite-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-sqlite-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
         let _ = fs::create_dir_all(&tmp);
         let legacy = tmp.join("watchr-standalone-state.json");
-        fs::write(&legacy, json!({
-            "addons": [],
-            "library": [{ "mediaId": "tt0133093", "type": "movie", "name": "The Matrix" }],
-            "progress": [],
-            "settings": { "uiLanguage": "en" }
-        }).to_string()).unwrap();
+        fs::write(
+            &legacy,
+            json!({
+                "addons": [],
+                "library": [{ "mediaId": "tt0133093", "type": "movie", "name": "The Matrix" }],
+                "progress": [],
+                "settings": { "uiLanguage": "en" }
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         let mut store = LocalStandaloneStore::open(&tmp);
-        assert_eq!(store.list_library()[0].get("id").and_then(|v| v.as_str()), Some("tt0133093"));
-        assert_eq!(store.get_settings().get("uiLanguage").and_then(|v| v.as_str()), Some("en"));
+        assert_eq!(
+            store.list_library()[0].get("id").and_then(|v| v.as_str()),
+            Some("tt0133093")
+        );
+        assert_eq!(
+            store
+                .get_settings()
+                .get("uiLanguage")
+                .and_then(|v| v.as_str()),
+            Some("en")
+        );
         assert!(!legacy.exists() && tmp.join("watchr-standalone-state.json.migrated").exists());
         store.upsert_progress(json!({ "mediaId": "tt0133093", "type": "movie", "currentTime": 60, "duration": 7200 })).unwrap();
         drop(store);
 
         let reopened = LocalStandaloneStore::open(&tmp);
         assert_eq!(reopened.list_library().len(), 1);
-        assert_eq!(reopened.list_progress()[0].get("key").and_then(|v| v.as_str()), Some("movie:tt0133093"));
+        assert_eq!(
+            reopened.list_progress()[0]
+                .get("key")
+                .and_then(|v| v.as_str()),
+            Some("movie:tt0133093")
+        );
         assert_eq!(reopened.list_public_addons()[0].id, "com.linvo.cinemeta");
 
         let _ = fs::remove_dir_all(&tmp);
@@ -1895,7 +2302,10 @@ mod tests {
 
     #[test]
     fn marks_progress_watched_from_ninety_percent() {
-        let tmp = std::env::temp_dir().join(format!("watchr-watched-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-watched-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
         let _ = fs::create_dir_all(&tmp);
         let mut store = LocalStandaloneStore::open(&tmp);
         let watched = |store: &mut LocalStandaloneStore, id: &str, time: f64, duration: f64| {
@@ -1938,8 +2348,14 @@ mod tests {
                 "duration": 7200.0
             }))
             .unwrap();
-        assert_eq!(rewatched.get("watched").and_then(Value::as_bool), Some(true));
-        assert_eq!(rewatched.get("currentTime").and_then(Value::as_f64), Some(300.0));
+        assert_eq!(
+            rewatched.get("watched").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            rewatched.get("currentTime").and_then(Value::as_f64),
+            Some(300.0)
+        );
 
         let batch = store
             .upsert_progress_batch(vec![json!({
@@ -1964,10 +2380,7 @@ mod tests {
         });
         let norm = normalize_and_validate_manifest(partial).unwrap();
         assert!(norm.get("catalogs").and_then(|v| v.as_array()).is_some());
-        assert_eq!(
-            norm["resources"][0]["types"],
-            json!(["movie"])
-        );
+        assert_eq!(norm["resources"][0]["types"], json!(["movie"]));
     }
 
     #[test]
@@ -2257,7 +2670,10 @@ mod tests {
             prog[1].get("key").and_then(Value::as_str),
             Some("series:tt2:1:1")
         );
-        assert_eq!(prog[2].get("key").and_then(Value::as_str), Some("movie:tt1"));
+        assert_eq!(
+            prog[2].get("key").and_then(Value::as_str),
+            Some("movie:tt1")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -2322,19 +2738,31 @@ mod tests {
         let mut dst = LocalStandaloneStore::open(&dst_dir);
         let report = dst.import_backup(payload);
         assert_eq!(
-            report.get("imported").and_then(|v| v.get("addons")).and_then(Value::as_u64),
+            report
+                .get("imported")
+                .and_then(|v| v.get("addons"))
+                .and_then(Value::as_u64),
             Some(2)
         );
         assert_eq!(
-            report.get("imported").and_then(|v| v.get("library")).and_then(Value::as_u64),
+            report
+                .get("imported")
+                .and_then(|v| v.get("library"))
+                .and_then(Value::as_u64),
             Some(1)
         );
         assert_eq!(
-            report.get("imported").and_then(|v| v.get("progress")).and_then(Value::as_u64),
+            report
+                .get("imported")
+                .and_then(|v| v.get("progress"))
+                .and_then(Value::as_u64),
             Some(1)
         );
         assert_eq!(
-            report.get("imported").and_then(|v| v.get("settings")).and_then(Value::as_bool),
+            report
+                .get("imported")
+                .and_then(|v| v.get("settings"))
+                .and_then(Value::as_bool),
             Some(true)
         );
         assert!(dst.is_in_library("movie", "tt0133093"));

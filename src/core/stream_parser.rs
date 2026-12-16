@@ -24,14 +24,16 @@ static TORBOX_CACHED_RE: LazyLock<Regex> = LazyLock::new(|| {
 static TORBOX_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bTB\s+error\b|\binvalid\s+(?:api|torbox|debrid)\b|\bapikey\s+invalid\b|\btorbox\s+error\b|\baccess\s+denied\b|\bfailed\s+to\s+resolve\b|\btoo\s+many\s+requests\b").unwrap()
 });
-static DEBRID_TAG_PROVIDER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(RD|AD|PM|DL|ED|OC|PK)\s*\+").unwrap()
-});
+static DEBRID_TAG_PROVIDER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(RD|AD|PM|DL|ED|OC|PK)\s*\+").unwrap());
 static DEBRID_UNCACHED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\[(?:RD|AD|PM|DL|ED|OC|PK|TB)(?:\s+download|\s*⏳|\s*⌛)?\]|\b(?:RD|AD|PM|DL|ED)\s+download\b|\buncached\b|\bnot\s+cached\b|⏳|⌛|⬇️|☁️|📥").unwrap()
 });
 static DEBRID_CACHED_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\[(?:RD|AD|PM|DL|ED|OC|PK)\+\]|\b(?:RD|AD|PM|DL|ED)\+|\binstant\b|\bcached\b|⚡|🚀").unwrap()
+    Regex::new(
+        r"(?i)\[(?:RD|AD|PM|DL|ED|OC|PK)\+\]|\b(?:RD|AD|PM|DL|ED)\+|\binstant\b|\bcached\b|⚡|🚀",
+    )
+    .unwrap()
 });
 
 static RE_4K: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(2160p|4k|uhd)\b").unwrap());
@@ -69,18 +71,17 @@ static RE_71: LazyLock<Regex> =
 static RE_51: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:\b|ddp?|ac3|aac)5\.1\b").unwrap());
 
-static RE_TRUEFRENCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bTRUEFRENCH\b").unwrap());
+static RE_TRUEFRENCH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bTRUEFRENCH\b").unwrap());
 static RE_VFF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bVFF\b").unwrap());
 static RE_VFQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bVFQ\b").unwrap());
 static RE_VOSTFR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bVOSTFR\b").unwrap());
 static RE_MULTI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bMULTI\b").unwrap());
 static RE_FR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"🇫🇷|(?i)\bFRENCH\b|(?:^|[\s.\[(|/_-])(?:FR|FRE|VF|VF2)(?:$|[\s.\])|/_-])")
-        .unwrap()
+    Regex::new(r"🇫🇷|(?i)\bFRENCH\b|(?:^|[\s.\[(|/_-])(?:FR|FRE|VF|VF2)(?:$|[\s.\])|/_-])").unwrap()
 });
 static RE_EN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"🇬🇧|🇺🇸|(?i)\bENGLISH\b|(?:^|[\s.\[(|/_-])(?:EN|ENG)(?:$|[\s.\])|/_-])")
-        .unwrap()
+    Regex::new(r"🇬🇧|🇺🇸|(?i)\bENGLISH\b|(?:^|[\s.\[(|/_-])(?:EN|ENG)(?:$|[\s.\])|/_-])").unwrap()
 });
 static RE_ES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -95,8 +96,7 @@ static RE_IT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"🇮🇹|(?i)\bITALIAN\b|(?:^|[\s.\[(|/_-])(?:IT|ITA)(?:$|[\s.\])|/_-])").unwrap()
 });
 static RE_JP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"🇯🇵|(?i)\bJAPANESE\b|(?:^|[\s.\[(|/_-])(?:JA|JP|JPN)(?:$|[\s.\])|/_-])")
-        .unwrap()
+    Regex::new(r"🇯🇵|(?i)\bJAPANESE\b|(?:^|[\s.\[(|/_-])(?:JA|JP|JPN)(?:$|[\s.\])|/_-])").unwrap()
 });
 
 static RE_SIZE: LazyLock<Regex> = LazyLock::new(|| {
@@ -373,15 +373,9 @@ pub fn parse_stream_metadata(
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u32>().ok());
 
-    let first_line = raw_body
-        .lines()
-        .map(str::trim)
-        .find(|line| {
-            !line.is_empty()
-                && !line.starts_with([
-                    '👤', '💾', '⚙', '🔍', '🇬', '🇫', '🇪', '🇩', '🇮',
-                ])
-        });
+    let first_line = raw_body.lines().map(str::trim).find(|line| {
+        !line.is_empty() && !line.starts_with(['👤', '💾', '⚙', '🔍', '🇬', '🇫', '🇪', '🇩', '🇮'])
+    });
 
     let fallback_title = first_line
         .or(if raw_filename.is_empty() {

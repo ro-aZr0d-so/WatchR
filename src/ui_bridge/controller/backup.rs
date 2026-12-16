@@ -245,15 +245,11 @@ impl AppController {
                 let guard = c.store.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.config_dir().to_path_buf()
             };
-            let default_name = format!(
-                "watchr-backup-{}.json",
-                Utc::now().format("%Y%m%d-%H%M%S")
-            );
+            let default_name = format!("watchr-backup-{}.json", Utc::now().format("%Y%m%d-%H%M%S"));
             let default_file = config_dir.join(&default_name);
 
-            let target_opt = c
-                .rt
-                .spawn_blocking(move || {
+            let target_opt =
+                c.rt.spawn_blocking(move || {
                     let trimmed = raw.trim();
                     if !trimmed.is_empty() {
                         let expanded = expand_user_path(trimmed);
@@ -301,9 +297,8 @@ impl AppController {
                 guard.export_backup()
             };
             let target_write = target.clone();
-            let write_res = c
-                .rt
-                .spawn_blocking(move || {
+            let write_res =
+                c.rt.spawn_blocking(move || {
                     let bytes = serde_json::to_vec_pretty(&payload)
                         .map_err(|e| format!("Sérialisation JSON impossible : {e}"))?;
                     write_private_file(&target_write, &bytes)
@@ -357,9 +352,8 @@ impl AppController {
                 guard.config_dir().to_path_buf()
             };
 
-            let picked = c
-                .rt
-                .spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+            let picked =
+                c.rt.spawn_blocking(move || -> Result<Option<PathBuf>, String> {
                     let trimmed = raw.trim();
                     if !trimmed.is_empty() {
                         return Ok(Some(expand_user_path(trimmed)));
@@ -401,9 +395,8 @@ impl AppController {
             };
 
             let read_path = source_path.clone();
-            let parsed_res = c
-                .rt
-                .spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let parsed_res =
+                c.rt.spawn_blocking(move || -> Result<serde_json::Value, String> {
                     let meta = std::fs::metadata(&read_path)
                         .map_err(|e| format!("Fichier introuvable : {e}"))?;
                     if meta.len() > MAX_BACKUP_BYTES {
@@ -421,7 +414,7 @@ impl AppController {
                         .any(|k| obj.contains_key(*k));
                     if !has_known_key {
                         return Err(
-                            "Ce fichier JSON ne semble pas être une sauvegarde WatchR.".into(),
+                            "Ce fichier JSON ne semble pas être une sauvegarde WatchR.".into()
                         );
                     }
                     Ok(val)
@@ -484,7 +477,11 @@ impl AppController {
 
             let summary = format!(
                 "Import terminé : {addons_n} addons, {lib_n} titres, {prog_n} progressions{}.",
-                if has_settings { ", réglages appliqués" } else { "" }
+                if has_settings {
+                    ", réglages appliqués"
+                } else {
+                    ""
+                }
             );
             let display_path = source_path.to_string_lossy().to_string();
             let _ = slint::invoke_from_event_loop(move || {

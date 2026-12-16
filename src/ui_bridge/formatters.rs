@@ -418,6 +418,60 @@ pub fn settings_to_ui(
     }
 }
 
+pub fn friend_to_ui(friend: &watchr_shared::friends::Friend) -> crate::FriendItemData {
+    use watchr_shared::friends::FriendStatus;
+    let status = match friend.status {
+        FriendStatus::Accepted => "accepted",
+        FriendStatus::PendingIncoming => "pending_incoming",
+        FriendStatus::PendingOutgoing => "pending_outgoing",
+        FriendStatus::Blocked => "blocked",
+    };
+    let activity = friend
+        .activity
+        .as_ref()
+        .map(|a| match (a.season, a.episode) {
+            (Some(s), Some(e)) => format!("Regarde {} · S{s:02}E{e:02}", a.name),
+            _ => format!("Regarde {}", a.name),
+        })
+        .unwrap_or_default();
+    crate::FriendItemData {
+        user_id: i32::try_from(friend.user_id).unwrap_or(0),
+        username: friend.username.as_str().into(),
+        friend_code: friend.friend_code.as_str().into(),
+        status: status.into(),
+        online: friend.online,
+        activity: activity.into(),
+    }
+}
+
+pub fn server_to_ui(
+    session: &crate::core::models::WatchrServerSettings,
+    status_message: &str,
+    busy: bool,
+) -> crate::ServerStateData {
+    use chrono::TimeZone;
+    let last_sync = (session.last_sync_ms > 0)
+        .then(|| {
+            chrono::Local
+                .timestamp_millis_opt(session.last_sync_ms)
+                .single()
+        })
+        .flatten()
+        .map(|t| format!("Dernière synchronisation : {}", t.format("%d/%m à %H:%M")))
+        .unwrap_or_default();
+    crate::ServerStateData {
+        connected: session.is_connected(),
+        busy,
+        url: session.url.as_str().into(),
+        username: session.username.as_str().into(),
+        password: SharedString::default(),
+        invite_code: SharedString::default(),
+        friend_code: session.friend_code.as_str().into(),
+        last_sync: last_sync.into(),
+        status_message: status_message.into(),
+    }
+}
+
 pub fn trakt_to_ui(settings: &UserSettings, status_message: &str) -> TraktStateData {
     let t = &settings.trakt;
     let connected = t.enabled && !t.access_token.trim().is_empty();

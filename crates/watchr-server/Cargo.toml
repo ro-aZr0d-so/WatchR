@@ -1,0 +1,27 @@
+[package]
+name = "watchr-server"
+version = "0.1.0"
+edition = "2024"
+description = "Self-hosted WatchR backend: invite-only accounts, sync, friends and watch parties"
+publish = false
+
+[dependencies]
+watchr-shared = { path = "../watchr-shared" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+argon2 = "0.6"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+sha2 = "0.11"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }

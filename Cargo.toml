@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/watchr-shared", "crates/watchr-server"]
+resolver = "2"
+
 [package]
 name = "watchr-rust"
 version = "0.1.0"
@@ -11,6 +15,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+watchr-shared = { path = "crates/watchr-shared" }
+# WebSocket client for presence and watch parties (rustls, like reqwest).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 libloading = "0.8"
@@ -19,7 +27,7 @@ regex = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [build-dependencies]
 slint-build = "1"

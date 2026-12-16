@@ -91,6 +91,8 @@ export component PlayerView inherits Rectangle {
     in-out property <bool> streams-panel-open: false;
 
     callback close-player();
+    in property <string> party-status;
+    callback leave-party();
     callback toggle-pause();
     callback seek-relative(float);
     callback seek-absolute(float);
@@ -363,6 +365,26 @@ export component PlayerView inherits Rectangle {
                     color: Theme.text-secondary;
                     font-size: 12px;
                     overflow: elide;
+                }
+                if root.party-status != "": HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: root.party-status;
+                        color: Theme.accent;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Quitter la séance";
+                        color: leave-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                        font-size: 12px;
+                        leave-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.leave-party(); }
+                        }
+                    }
                 }
             }
 

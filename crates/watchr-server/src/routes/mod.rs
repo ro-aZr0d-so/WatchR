@@ -1,0 +1,66 @@
+mod admin;
+mod auth;
+mod friends;
+mod me;
+mod sync;
+
+use axum::Router;
+use axum::http::{HeaderValue, Method, header};
+use axum::routing::{delete, get, post};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+use crate::AppState;
+
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/logout", post(auth::logout))
+        .route("/me", get(me::get_me).patch(me::patch_me))
+        .route("/friends", get(friends::list))
+        .route("/friends/request", post(friends::request))
+        .route("/friends/{id}/accept", post(friends::accept))
+        .route("/friends/{id}/block", post(friends::block))
+        .route("/friends/{id}", delete(friends::remove))
+        .route("/sync/pull", get(sync::pull))
+        .route("/sync/push", post(sync::push))
+        .route(
+            "/admin/invites",
+            post(admin::create_invite).get(admin::list_invites),
+        );
+
+    let mut app = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/ws", get(crate::ws::upgrade))
+        .nest("/api", api)
+        .layer(TraceLayer::new_for_http());
+    if let Some(cors) = cors_layer(&state.cfg.cors_origins) {
+        app = app.layer(cors);
+    }
+    app.with_state(state)
+}
+
+fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
+    if origins.is_empty() {
+        return None;
+    }
+    let base = CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+    if origins.iter().any(|o| o == "*") {
+        return Some(base.allow_origin(Any));
+    }
+    let list: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|o| match o.parse() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                tracing::warn!(origin = %o, "ignoring invalid CORS origin");
+                None
+            }
+        })
+        .collect();
+    Some(base.allow_origin(AllowOrigin::list(list)))
+}

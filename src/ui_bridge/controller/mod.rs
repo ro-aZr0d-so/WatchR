@@ -2,10 +2,14 @@ mod backup;
 mod calendar;
 mod callbacks;
 mod catalog;
+mod continue_watching;
 mod deep_link;
 mod detail;
 mod playback;
+mod realtime;
+mod server_sync;
 mod trakt_sync;
+mod watch_party;
 
 pub use deep_link::{parse_cli_deep_links, DeepLink};
 
@@ -268,12 +272,23 @@ pub struct AppController {
     pub(super) stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) poster_semaphore: Arc<tokio::sync::Semaphore>,
     pub(super) trakt_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) server_sync_lock: tokio::sync::Mutex<()>,
+    pub(super) server_token_lock: tokio::sync::Mutex<()>,
+    pub(super) realtime_tx:
+        Mutex<Option<tokio::sync::mpsc::UnboundedSender<watchr_shared::ws::ClientEvent>>>,
+    pub(super) realtime_gen: AtomicU64,
+    pub(super) friends: Mutex<Vec<watchr_shared::friends::Friend>>,
+    pub(super) current_activity: Mutex<Option<watchr_shared::friends::Activity>>,
+    pub(super) party: Mutex<Option<watch_party::PartyState>>,
+    pub(super) party_pending_invite: Mutex<Option<i64>>,
+    pub(super) party_invite: Mutex<Option<watch_party::PartyInvite>>,
     pub(super) toast_gen: AtomicU64,
     pub(super) hero_items: Mutex<Vec<CatalogMeta>>,
     pub(super) hero_gen: AtomicU64,
     pub(super) calendar_gen: AtomicU64,
     pub(super) preview_gen: AtomicU64,
     pub(super) preview: Mutex<ExplorePreview>,
+    pub(super) continue_gen: AtomicU64,
 }
 
 /// Title currently shown in the Discover preview panel, with its full meta once fetched.
@@ -312,12 +327,22 @@ impl AppController {
             stream_open_task: Mutex::new(None),
             poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
             trakt_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            server_sync_lock: tokio::sync::Mutex::new(()),
+            server_token_lock: tokio::sync::Mutex::new(()),
+            realtime_tx: Mutex::new(None),
+            realtime_gen: AtomicU64::new(0),
+            friends: Mutex::new(Vec::new()),
+            current_activity: Mutex::new(None),
+            party: Mutex::new(None),
+            party_pending_invite: Mutex::new(None),
+            party_invite: Mutex::new(None),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
             calendar_gen: AtomicU64::new(0),
             preview_gen: AtomicU64::new(0),
             preview: Mutex::new(ExplorePreview::default()),
+            continue_gen: AtomicU64::new(0),
         });
 
         controller.bind_player_events();
@@ -331,6 +356,11 @@ impl AppController {
             ui.set_storage_warning(warning.into());
         }
         controller.refresh_local_views();
+        controller.show_server_state("", false);
+        controller.start_server_sync_loop();
+        if controller.server_session().is_connected() {
+            controller.on_server_connected();
+        }
         controller.load_discover();
         controller.load_explore("movie", "Tous");
 
@@ -535,9 +565,11 @@ impl AppController {
             .any(|p| p.media_id == media_id && p.season.is_none() && p.watched)
     }
 
-    /// Persists a movie as fully watched, then reflects it on the detail page and Discover preview.
-    pub(super) fn mark_movie_watched(self: &Arc<Self>, card: &MediaCardData) {
+    /// Marks a movie watched (full progress entry) or unwatched (entry removed), then reflects
+    /// it on the detail page and Discover preview.
+    pub(super) fn set_movie_watched(self: &Arc<Self>, card: &MediaCardData, watched: bool) {
         let media_id = card.id.to_string();
+        let key = format!("{}:{media_id}", card.media_type);
         let payload = json!({
             "mediaId": media_id,
             "type": card.media_type.as_str(),
@@ -550,12 +582,14 @@ impl AppController {
         });
         let ctrl = Arc::clone(self);
         self.store_worker.enqueue(move || {
-            let saved = ctrl
-                .store
-                .lock()
-                .ok()
-                .and_then(|mut s| s.upsert_progress(payload).ok())
-                .is_some();
+            let saved = ctrl.store.lock().ok().is_some_and(|mut s| {
+                if watched {
+                    s.upsert_progress(payload).is_ok()
+                } else {
+                    s.remove_progress(&key);
+                    true
+                }
+            });
             if !saved {
                 ctrl.show_toast("Impossible d'enregistrer la progression.");
                 return;
@@ -566,15 +600,19 @@ impl AppController {
                     return;
                 };
                 if ui.get_detail_media().id == media_id.as_str() {
-                    ui.set_detail_watched(true);
+                    ui.set_detail_watched(watched);
                     ui.set_detail_can_resume(false);
                 }
                 if c.preview.lock().is_ok_and(|p| p.media_id == media_id) {
-                    ui.set_explore_preview_watched(true);
+                    ui.set_explore_preview_watched(watched);
                 }
             });
             ctrl.refresh_local_views();
-            ctrl.show_toast("Marqué comme vu.");
+            ctrl.show_toast(if watched {
+                "Marqué comme vu."
+            } else {
+                "Marqué comme non vu."
+            });
         });
     }
 
@@ -654,8 +692,8 @@ impl AppController {
 
         let continue_urls: Vec<(usize, String)> = progress
             .iter()
-            .filter(|p| p.current_time > 5.0 && !p.watched)
-            .take(15)
+            .filter(|p| continue_watching::is_resumable(p))
+            .take(continue_watching::CONTINUE_LIMIT)
             .enumerate()
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
             .collect();
@@ -670,6 +708,8 @@ impl AppController {
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
             .collect();
 
+        let up_next = continue_watching::up_next_candidates(&progress);
+
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
@@ -679,8 +719,8 @@ impl AppController {
             let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
             let continue_cards: Vec<_> = progress
                 .iter()
-                .filter(|p| p.current_time > 5.0 && !p.watched)
-                .take(15)
+                .filter(|p| continue_watching::is_resumable(p))
+                .take(continue_watching::CONTINUE_LIMIT)
                 .map(progress_entry_to_card)
                 .collect();
             let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
@@ -709,6 +749,7 @@ impl AppController {
         self.hydrate_list_urls(continue_urls, CardTarget::Continue);
         self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
         self.hydrate_list_urls(history_urls, CardTarget::History);
+        self.resolve_up_next(up_next);
     }
 }
 

@@ -55,11 +55,12 @@ component DetailInfoPane inherits Flickable {
     in property <bool> phone: false;
 
     callback toggle-library();
-    callback mark-watched();
+    callback toggle-watched();
     callback open-trailer();
     callback select-season(int);
     callback select-episode(EpisodeItemData);
     callback mark-season-watched(int);
+    callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
 
     property <length> text-max: 640px;
@@ -219,13 +220,9 @@ component DetailInfoPane inherits Flickable {
             if root.seasons.length == 0: IconButton {
                 size: play-btn.height;
                 icon: @image-url("../../assets/icons/eye.svg");
-                label: root.watched ? "Déjà vu" : "Marquer comme vu";
+                label: root.watched ? "Marquer comme non vu" : "Marquer comme vu";
                 active: root.watched;
-                clicked => {
-                    if (!root.watched) {
-                        root.mark-watched();
-                    }
-                }
+                clicked => { root.toggle-watched(); }
             }
         }
 
@@ -301,19 +298,14 @@ component DetailInfoPane inherits Flickable {
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
-                            if ep.watched: Rectangle {
-                                height: 20px;
-                                width: w-txt.preferred-width + 12px;
-                                border-radius: 10px;
-                                background: Theme.success-soft;
-                                w-txt := Text { text: "✓ Vu"; color: #86efac; font-size: 11px; font-weight: 700; }
-                            }
                             if ep.released != "": Text {
                                 text: ep.released;
                                 color: Theme.text-muted;
                                 font-size: 11px;
                                 vertical-alignment: center;
                             }
+                            // Slot for the watched toggle drawn above the row TouchArea.
+                            Rectangle { width: 24px; }
                         }
 
                         // Text does not clip itself: a fixed-height clipping box keeps it to two lines.
@@ -354,6 +346,30 @@ component DetailInfoPane inherits Flickable {
                             root.selected-episode-id = ep.id;
                             root.select-episode(ep);
                         }
+                    }
+
+                    Rectangle {
+                        x: parent.width - 12px - self.width;
+                        y: 10px;
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: ep.watched ? (seen-t.has-hover ? #16a34a : Theme.success) : (seen-t.has-hover ? #ffffff26 : transparent);
+                        border-width: ep.watched ? 0px : 1px;
+                        border-color: #ffffff4d;
+                        opacity: ep.watched || ep-touch.has-hover || seen-t.has-hover ? 1.0 : 0.0;
+                        Image {
+                            source: @image-url("../../assets/icons/check.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: ep.watched ? #ffffff : Theme.text-secondary;
+                        }
+                        seen-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-episode-watched(ep); }
+                        }
+                        accessible-role: button;
+                        accessible-label: ep.watched ? "Marquer l'épisode comme non vu" : "Marquer l'épisode comme vu";
                     }
                 }
             }
@@ -599,11 +615,12 @@ export component DetailView inherits Rectangle {
 
     callback go-back();
     callback toggle-library();
-    callback mark-watched();
+    callback toggle-watched();
     callback open-trailer();
     callback select-season(int);
     callback select-episode(EpisodeItemData);
     callback mark-season-watched(int);
+    callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
     callback play-stream(int);
     callback refresh-streams();
@@ -661,11 +678,12 @@ export component DetailView inherits Rectangle {
             selected-episode-id <=> root.selected-episode-id;
             compact: root.width < 1200px;
             toggle-library => { root.toggle-library(); }
-            mark-watched => { root.mark-watched(); }
+            toggle-watched => { root.toggle-watched(); }
             open-trailer => { root.open-trailer(); }
             select-season(s) => { root.select-season(s); }
             select-episode(ep) => { root.select-episode(ep); }
             mark-season-watched(s) => { root.mark-season-watched(s); }
+            toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
         }
 
@@ -714,11 +732,12 @@ export component DetailView inherits Rectangle {
             compact: true;
             phone: root.phone;
             toggle-library => { root.toggle-library(); }
-            mark-watched => { root.mark-watched(); }
+            toggle-watched => { root.toggle-watched(); }
             open-trailer => { root.open-trailer(); }
             select-season(s) => { root.select-season(s); }
             select-episode(ep) => { root.select-episode(ep); }
             mark-season-watched(s) => { root.mark-season-watched(s); }
+            toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
         }
 
