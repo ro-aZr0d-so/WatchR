@@ -307,3 +307,44 @@ async fn rejects_malformed_input_and_serves_health() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn logins_are_throttled_per_username_whatever_the_ip() {
+    let (app, _pool) = setup().await;
+    for attempt in 0..10 {
+        let forged = format!("198.51.100.{attempt}");
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/login")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", forged)
+            .body(Body::from(
+                json!({"username": "Alice", "password": "wrong-password"}).to_string(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        Some(json!({"username": " alice ", "password": "wrong-password"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        Some(json!({"username": "bob", "password": "wrong-password"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "other accounts are unaffected"
+    );
+}

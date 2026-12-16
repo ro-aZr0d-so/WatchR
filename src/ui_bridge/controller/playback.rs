@@ -204,13 +204,7 @@ impl AppController {
                     }
                 }
                 StreamTransportKind::Youtube => {
-                    let yt = chosen
-                        .stream
-                        .yt_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|y| !y.is_empty())
-                        .map(|y| format!("https://www.youtube.com/watch?v={y}"));
+                    let yt = chosen.stream.yt_id.as_deref().and_then(super::youtube_url);
                     match yt {
                         Some(url) => StreamAction::OpenBrowser {
                             url,
@@ -224,14 +218,15 @@ impl AppController {
                         .stream
                         .external_url
                         .as_deref()
-                        .map(str::trim)
-                        .filter(|u| !u.is_empty())
+                        .and_then(super::browser_url)
                     {
                         Some(url) => StreamAction::OpenBrowser {
-                            url: url.to_string(),
+                            url,
                             toast: "Lien externe ouvert dans le navigateur.",
                         },
-                        None => StreamAction::Error("URL externe manquante.".into()),
+                        None => StreamAction::Error(
+                            "Lien externe absent ou non autorisé (http/https uniquement).".into(),
+                        ),
                     }
                 }
                 StreamTransportKind::Unsupported => StreamAction::Error(
@@ -422,7 +417,10 @@ impl AppController {
     /// Plays a YouTube trailer in the embedded player when yt-dlp is installed (mpv's ytdl
     /// hook needs it), otherwise in the browser. No session: trailers never record progress.
     pub(super) fn open_trailer(self: &Arc<Self>, yt_id: &str, title: &str) {
-        let url = format!("https://www.youtube.com/watch?v={yt_id}");
+        let Some(url) = super::youtube_url(yt_id) else {
+            self.show_toast("Bande-annonce introuvable.");
+            return;
+        };
         if !self.player.check_info().available || !ytdlp_available() {
             open_in_browser(&url);
             return;

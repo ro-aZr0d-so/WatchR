@@ -4,7 +4,8 @@
 
 use super::{open_in_browser, AppController};
 use crate::core::store::{
-    normalize_stremio_manifest_url, scrub_secrets_from_text, LocalInstalledAddon,
+    analyze_addon_mask, normalize_stremio_manifest_url, scrub_secrets_from_text,
+    LocalInstalledAddon,
 };
 use crate::SettingsExtras;
 use sha2::{Digest, Sha256};
@@ -17,6 +18,26 @@ fn configure_url(manifest: &str) -> Option<String> {
     manifest
         .split_once("/stremio/")
         .map(|(base, _)| format!("{base}/stremio/configure"))
+}
+
+/// Addons sent to every user, and how many were held back because their URL
+/// carries a private configuration (debrid key, token): those stay on the admin's device.
+fn split_publishable(
+    addons: Vec<LocalInstalledAddon>,
+    personal: &str,
+) -> (Vec<LocalInstalledAddon>, usize) {
+    let (private, public): (Vec<_>, Vec<_>) = addons
+        .into_iter()
+        .filter(|a| personal.is_empty() || a.manifest_url != personal)
+        .partition(|a| {
+            let name = a
+                .manifest
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            analyze_addon_mask(&a.manifest_url, name).0
+        });
+    (public, private.len())
 }
 
 /// Changes only when what users would receive changes.
@@ -43,13 +64,10 @@ impl AppController {
             .list_addons()
     }
 
-    /// What the admin sends: everything but their own AIOStreams addon.
-    fn publishable_addons(&self) -> Vec<LocalInstalledAddon> {
+    /// What the admin sends: neither their own AIOStreams addon nor addons with a private key.
+    fn publishable_addons(&self) -> (Vec<LocalInstalledAddon>, usize) {
         let personal = self.server_session().aiostreams_manifest;
-        self.local_addons()
-            .into_iter()
-            .filter(|a| personal.is_empty() || a.manifest_url != personal)
-            .collect()
+        split_publishable(self.local_addons(), &personal)
     }
 
     fn show_aiostreams(&self, account: Option<AioStreamsAccount>, busy: bool) {
@@ -135,12 +153,12 @@ impl AppController {
         let session = self.server_session();
         session.is_connected()
             && session.is_admin()
-            && addons_fingerprint(&self.publishable_addons()) != session.published_addons_hash
+            && addons_fingerprint(&self.publishable_addons().0) != session.published_addons_hash
     }
 
     /// Admin: sends the local addon list to every user of the server.
     pub(super) fn publish_shared_addons(self: &Arc<Self>) {
-        let addons = self.publishable_addons();
+        let (addons, held_back) = self.publishable_addons();
         let hash = addons_fingerprint(&addons);
         let Ok(data) = serde_json::to_string(&addons) else {
             return;
@@ -165,7 +183,12 @@ impl AppController {
                     })
                     .await;
                     ctrl.refresh_local_views();
-                    ctrl.show_toast("Addons envoyés à tous les utilisateurs.");
+                    ctrl.show_toast(match held_back {
+                        0 => "Addons envoyés à tous les utilisateurs.".to_string(),
+                        n => format!(
+                            "Addons envoyés. {n} addon(s) avec une clé privée (debrid, token) gardé(s) sur ton appareil."
+                        ),
+                    });
                 }
                 Err(err) => ctrl.show_toast(scrub_secrets_from_text(&err, "")),
             }
@@ -232,6 +255,38 @@ mod tests {
             Some("https://h:10445/stremio/configure")
         );
         assert_eq!(configure_url(""), None);
+    }
+
+    #[test]
+    fn private_addons_are_never_published() {
+        let addon = |id: &str, url: &str| -> LocalInstalledAddon {
+            serde_json::from_value(json!({
+                "id": id, "manifestUrl": url, "baseUrl": "", "manifest": {"name": id},
+                "enabled": true, "sortOrder": 0, "isDefault": false, "createdAt": "", "updatedAt": ""
+            }))
+            .unwrap()
+        };
+        let personal = "https://aio.example/stremio/u/p/manifest.json";
+        let (public, held_back) = split_publishable(
+            vec![
+                addon("cinemeta", "https://v3-cinemeta.strem.io/manifest.json"),
+                addon(
+                    "torrentio",
+                    "https://torrentio.strem.fun/realdebrid=ABCDEF123456/manifest.json",
+                ),
+                addon(
+                    "tokened",
+                    "https://addon.example/manifest.json?token=abcdef",
+                ),
+                addon("aio", personal),
+            ],
+            personal,
+        );
+        assert_eq!(
+            public.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["cinemeta"]
+        );
+        assert_eq!(held_back, 2);
     }
 
     #[test]

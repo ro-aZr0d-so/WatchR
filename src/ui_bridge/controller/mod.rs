@@ -831,16 +831,38 @@ pub(super) fn apply_fullscreen(ui: &MainWindow, enabled: bool) {
     ui.window().request_redraw();
 }
 
+/// Only plain web links reach the system opener: addons supply these URLs, and
+/// `file://` or custom schemes would launch arbitrary local handlers.
+pub(super) fn browser_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then(|| url.to_string())
+}
+
+/// `https://www.youtube.com/watch?v=…` for a well-formed YouTube video id.
+pub(super) fn youtube_url(yt_id: &str) -> Option<String> {
+    let id = yt_id.trim();
+    let valid = (6..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    valid.then(|| format!("https://www.youtube.com/watch?v={id}"))
+}
+
 /// Opens `url` in the system browser without blocking the UI.
 pub(super) fn open_in_browser(url: &str) {
+    let Some(url) = browser_url(url) else {
+        tracing::warn!("Lien externe refusé (seuls http et https sont ouverts)");
+        return;
+    };
+    // Not `cmd /C start`: cmd would interpret `&` in the URL as a command separator.
     #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
+    let result = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &url])
         .spawn();
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
+    let result = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
     if let Err(err) = result {
         tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
     }
@@ -918,6 +940,29 @@ pub(super) fn apply_library_view(ui: &MainWindow) {
 #[cfg(test)]
 mod library_tests {
     use super::*;
+
+    #[test]
+    fn only_web_links_reach_the_browser() {
+        assert_eq!(
+            browser_url(" https://example.org/a?b=1 ").as_deref(),
+            Some("https://example.org/a?b=1")
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "smb://host/share",
+            "stremio://x",
+            "notaurl",
+        ] {
+            assert!(browser_url(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            youtube_url("dQw4w9WgXcQ").as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert!(youtube_url("x&calc").is_none());
+        assert!(youtube_url("   ").is_none());
+    }
 
     #[test]
     fn counts_titles_by_type() {

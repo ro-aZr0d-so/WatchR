@@ -43,6 +43,24 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(sha256_hex(&hasher.finalize()))
 }
 
+/// The hash comes from the same server as the binary, so it only proves
+/// integrity over an authenticated channel: HTTPS, or a Tailscale address
+/// (100.64.0.0/10), whose WireGuard tunnel authenticates the peer.
+/// shortcut: no release signature, a compromised server can still push a build; add ed25519 signing if the server is ever shared beyond friends.
+fn update_channel_trusted(base: &str) -> bool {
+    let Ok(url) = url::Url::parse(base) else {
+        return false;
+    };
+    match (url.scheme(), url.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(url::Host::Ipv4(ip))) => {
+            let [a, b, ..] = ip.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        _ => false,
+    }
+}
+
 impl AppController {
     fn show_update(self: &Arc<Self>, status: &'static str) {
         let weak = self.ui_weak.clone();
@@ -55,7 +73,9 @@ impl AppController {
 
     async fn latest_release(&self) -> Option<(String, ClientRelease)> {
         let session = self.server_session();
-        let base = normalize_base_url(&session.url).ok()?;
+        let base = normalize_base_url(&session.url)
+            .ok()
+            .filter(|b| update_channel_trusted(b))?;
         let res = http()
             .ok()?
             .get(format!("{base}/api/client/latest"))
@@ -118,8 +138,13 @@ impl AppController {
         let part = target.with_extension("part");
         let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
         let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
         let result: Result<(), String> = async {
             while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+                written += chunk.len() as u64;
+                if written > release.size {
+                    return Err("fichier plus gros qu'annoncé".into());
+                }
                 hasher.update(&chunk);
                 file.write_all(&chunk).map_err(|e| e.to_string())?;
             }
@@ -127,9 +152,12 @@ impl AppController {
             if sha256_hex(&hasher.finalize()) != release.sha256 {
                 return Err("fichier corrompu (empreinte différente)".into());
             }
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+            }
             // rename keeps the running AppImage mapped: its old inode stays valid until exit.
             std::fs::rename(&part, target).map_err(|e| e.to_string())
         }
@@ -156,6 +184,15 @@ impl AppController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_only_over_authenticated_channels() {
+        assert!(update_channel_trusted("https://pc.tail1234.ts.net"));
+        assert!(update_channel_trusted("http://100.101.102.103:8080"));
+        assert!(!update_channel_trusted("http://192.168.1.10:8080"));
+        assert!(!update_channel_trusted("http://pc.tail1234.ts.net"));
+        assert!(!update_channel_trusted("http://100.200.1.1"));
+    }
 
     #[test]
     fn sha256_matches_known_vector() {

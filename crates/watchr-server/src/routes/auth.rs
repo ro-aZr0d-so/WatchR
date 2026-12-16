@@ -10,16 +10,19 @@ use crate::auth::{
 };
 use crate::bootstrap::normalize_invite;
 use crate::error::{AppError, AppResult, is_unique_violation};
-use crate::rate_limit::client_ip;
+use crate::rate_limit::{RateLimiter, client_ip};
 use crate::util::{friend_code, now_ms};
 
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
 
-fn throttle(state: &AppState, ext: &Extensions, headers: &HeaderMap) -> AppResult<()> {
-    state
-        .limiter
-        .check(client_ip(ext, headers, state.cfg.trust_proxy))
+fn throttle(
+    limiter: &RateLimiter,
+    state: &AppState,
+    ext: &Extensions,
+    headers: &HeaderMap,
+) -> AppResult<()> {
+    limiter.check(client_ip(ext, headers, state.cfg.trust_proxy))
 }
 
 pub(super) fn validate_username(raw: &str) -> AppResult<&str> {
@@ -49,7 +52,7 @@ pub async fn register(
     headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<AuthResponse>)> {
-    throttle(&state, &ext, &headers)?;
+    throttle(&state.limiter, &state, &ext, &headers)?;
     let username = validate_username(&req.username)?.to_string();
     validate_password(&req.password)?;
     let code = normalize_invite(&req.invite_code);
@@ -128,7 +131,10 @@ pub async fn login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    throttle(&state, &ext, &headers)?;
+    throttle(&state.limiter, &state, &ext, &headers)?;
+    state
+        .login_limiter
+        .check(Some(req.username.trim().to_lowercase()))?;
     let row: Option<(i64, String, String)> =
         sqlx::query_as("SELECT id, password_hash, role FROM users WHERE username = ?1")
             .bind(req.username.trim())
@@ -154,7 +160,7 @@ pub async fn refresh(
     headers: HeaderMap,
     Json(req): Json<RefreshRequest>,
 ) -> AppResult<Json<TokenPair>> {
-    throttle(&state, &ext, &headers)?;
+    throttle(&state.refresh_limiter, &state, &ext, &headers)?;
     let hash = hash_refresh_token(req.refresh_token.trim());
     let now = now_ms();
     let mut tx = state.db.begin().await?;

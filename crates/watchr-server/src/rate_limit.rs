@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,14 +11,14 @@ use crate::error::{AppError, AppResult};
 
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// Fixed-window attempt counter per client IP, for the auth endpoints.
+/// Fixed-window attempt counter per key (client IP, or username for logins).
 /// shortcut: in-memory and per-process, fine for one self-hosted instance; move to a shared store if the server is ever replicated.
-pub struct RateLimiter {
+pub struct RateLimiter<K = IpAddr> {
     per_window: u32,
-    hits: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    hits: Mutex<HashMap<K, (Instant, u32)>>,
 }
 
-impl RateLimiter {
+impl<K: Hash + Eq> RateLimiter<K> {
     pub fn new(per_window: u32) -> Self {
         Self {
             per_window,
@@ -25,14 +26,14 @@ impl RateLimiter {
         }
     }
 
-    pub fn check(&self, ip: Option<IpAddr>) -> AppResult<()> {
-        let Some(ip) = ip else { return Ok(()) };
+    pub fn check(&self, key: Option<K>) -> AppResult<()> {
+        let Some(key) = key else { return Ok(()) };
         let now = Instant::now();
         let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
         if hits.len() > 10_000 {
             hits.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
         }
-        let entry = hits.entry(ip).or_insert((now, 0));
+        let entry = hits.entry(key).or_insert((now, 0));
         if now.duration_since(entry.0) >= WINDOW {
             *entry = (now, 0);
         }
@@ -45,13 +46,17 @@ impl RateLimiter {
     }
 }
 
-/// Peer address, or the first `X-Forwarded-For` hop when the proxy is trusted.
+/// Peer address, or the last `X-Forwarded-For` hop when the proxy is trusted:
+/// the proxy appends the address it saw, while earlier hops come from the client
+/// and can be forged.
 pub fn client_ip(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Option<IpAddr> {
     if trust_proxy {
         let forwarded = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .next_back()
             .and_then(|v| v.trim().parse().ok());
         if forwarded.is_some() {
             return forwarded;
@@ -66,7 +71,7 @@ mod tests {
 
     #[test]
     fn blocks_after_the_quota_per_ip() {
-        let limiter = RateLimiter::new(2);
+        let limiter: RateLimiter = RateLimiter::new(2);
         let a: IpAddr = "10.0.0.1".parse().unwrap();
         let b: IpAddr = "10.0.0.2".parse().unwrap();
         assert!(limiter.check(Some(a)).is_ok());
@@ -87,7 +92,16 @@ mod tests {
         assert_eq!(client_ip(&ext, &headers, false), None);
         assert_eq!(
             client_ip(&ext, &headers, true),
-            Some("203.0.113.9".parse().unwrap())
+            Some("10.0.0.1".parse().unwrap()),
+            "the hop the trusted proxy appended, not the forgeable first one"
         );
+    }
+
+    #[test]
+    fn usernames_have_their_own_quota() {
+        let limiter: RateLimiter<String> = RateLimiter::new(1);
+        assert!(limiter.check(Some("alice".into())).is_ok());
+        assert!(limiter.check(Some("alice".into())).is_err());
+        assert!(limiter.check(Some("bob".into())).is_ok());
     }
 }
