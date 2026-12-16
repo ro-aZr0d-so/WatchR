@@ -55,6 +55,11 @@ impl AppController {
                     ctrl.refresh_local_views();
                     ctrl.pull_shared_addons().await;
                 }
+                let session = ctrl.server_session();
+                // Other accounts get theirs automatically; the admin creates it from Settings.
+                if !session.is_admin() || !session.aiostreams_manifest.is_empty() {
+                    ctrl.ensure_personal_aiostreams(true).await;
+                }
             }
             ctrl.refresh_recommendations().await;
         });

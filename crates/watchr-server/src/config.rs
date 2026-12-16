@@ -19,6 +19,8 @@ pub struct Config {
     pub auth_rate_per_min: u32,
     /// Desktop AppImage offered to clients for download and self-update.
     pub client_appimage: Option<PathBuf>,
+    /// AIOStreams instance where each account gets its own configuration.
+    pub aiostreams_url: Option<String>,
 }
 
 pub const MIN_SECRET_LEN: usize = 32;
@@ -65,6 +67,8 @@ impl Config {
             bootstrap_invite,
             auth_rate_per_min: parse(&var, "WATCHR_AUTH_RATE_PER_MIN", "10")?,
             client_appimage: var("WATCHR_CLIENT_APPIMAGE").map(PathBuf::from),
+            aiostreams_url: var("WATCHR_AIOSTREAMS_URL")
+                .map(|u| u.trim_end_matches('/').to_string()),
         })
     }
 }

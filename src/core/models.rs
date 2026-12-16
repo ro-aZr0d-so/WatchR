@@ -353,6 +353,8 @@ pub struct WatchrServerSettings {
     pub shared_addons_at: i64,
     /// Fingerprint of the addon list last published by this admin.
     pub published_addons_hash: String,
+    /// Manifest of the user's own AIOStreams addon: never shared nor replaced.
+    pub aiostreams_manifest: String,
 }
 
 impl WatchrServerSettings {

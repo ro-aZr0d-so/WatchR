@@ -185,6 +185,17 @@ fn validate_prefs(prefs: &UserPrefs) -> AppResult<()> {
     }
 }
 
+/// The caller's AIOStreams configuration, created on first call.
+pub async fn aiostreams(
+    user: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<watchr_shared::AioStreamsAccount>> {
+    crate::aiostreams::ensure(&state, user.id)
+        .await?
+        .map(Json)
+        .ok_or(AppError::NotFound)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,24 @@
+{
+  "presets": [
+    {
+      "type": "torrentio",
+      "instanceId": "wr1",
+      "enabled": true,
+      "options": {
+        "name": "Torrentio",
+        "timeout": 7000,
+        "resources": [
+          "stream"
+        ],
+        "mediaTypes": [],
+        "useMultipleInstances": false
+      }
+    }
+  ],
+  "formatter": {
+    "id": "torrentio"
+  },
+  "sortCriteria": {
+    "global": []
+  }
+}

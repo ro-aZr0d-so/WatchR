@@ -112,6 +112,12 @@ pub async fn register(
     tx.commit().await?;
 
     tracing::info!(user_id, role = role.as_str(), "account created");
+    let aio_state = state.clone();
+    tokio::spawn(async move {
+        if let Err(err) = crate::aiostreams::ensure(&aio_state, user_id).await {
+            tracing::warn!(user_id, ?err, "AIOStreams setup deferred to the client");
+        }
+    });
     let user = load_profile(&state.db, user_id).await?;
     Ok((StatusCode::CREATED, Json(AuthResponse { tokens, user })))
 }

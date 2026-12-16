@@ -247,6 +247,12 @@ export global SettingsExtras {
     in-out property <bool> has-spotlight-preview: false;
     in-out property <string> spotlight-preview-title;
     in-out property <color> avatar-color: #f25426;
+    // Personal AIOStreams configuration (empty uuid: not created yet).
+    in-out property <string> aio-uuid;
+    in-out property <string> aio-password;
+    in-out property <bool> aio-busy: false;
+    callback aio-setup();
+    callback aio-open-configure();
     // True when settings section `section` matches the search `query`.
     pure callback matches(string, string) -> bool;
 }

@@ -1,6 +1,7 @@
 //! WatchR self-hosted backend. `main.rs` only wires configuration and the
 //! listener; everything testable lives here.
 
+pub mod aiostreams;
 pub mod auth;
 pub mod bootstrap;
 pub mod config;
@@ -29,6 +30,8 @@ pub struct AppState {
     pub jwt: Arc<auth::JwtKeys>,
     pub limiter: Arc<rate_limit::RateLimiter>,
     pub hub: Arc<hub::Hub>,
+    /// Outgoing calls (AIOStreams).
+    pub http: reqwest::Client,
 }
 
 impl AppState {
@@ -39,6 +42,10 @@ impl AppState {
             limiter: Arc::new(rate_limit::RateLimiter::new(cfg.auth_rate_per_min)),
             cfg: Arc::new(cfg),
             hub: Arc::default(),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.to_string())?,
         })
     }
 }

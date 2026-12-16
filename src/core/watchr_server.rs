@@ -8,9 +8,11 @@ use serde::de::DeserializeOwned;
 use watchr_shared::friends::{Friend, FriendRequest, Recommendation, SendRecommendation};
 use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
 use watchr_shared::{
+    AioStreamsAccount, CreateInviteRequest, Invite, PatchMeRequest, SharedAddons, UserProfile,
+};
+use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
-use watchr_shared::{CreateInviteRequest, Invite, PatchMeRequest, SharedAddons, UserProfile};
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
@@ -233,6 +235,16 @@ impl ServerApi {
                 res.status().as_u16()
             )))
         }
+    }
+
+    /// The caller's AIOStreams configuration, created by the server on first call.
+    pub async fn aiostreams(&self, token: String) -> Result<AioStreamsAccount, ApiError> {
+        self.send(
+            self.http
+                .post(self.url("/api/me/aiostreams"))
+                .bearer_auth(token),
+        )
+        .await
     }
 
     pub async fn shared_addons(&self, token: String) -> Result<Option<SharedAddons>, ApiError> {

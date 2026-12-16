@@ -117,6 +117,16 @@ pub struct CreateInviteRequest {
     pub expires_in_hours: Option<u32>,
 }
 
+/// The user's own AIOStreams configuration (`POST /api/me/aiostreams`).
+/// `uuid` + `password` sign in on `configure_url` to add a debrid service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AioStreamsAccount {
+    pub manifest_url: String,
+    pub configure_url: String,
+    pub uuid: String,
+    pub password: String,
+}
+
 /// Addon list the admin publishes to every user (`/api/shared-addons`).
 /// `data` is the client's JSON array of installed addons.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

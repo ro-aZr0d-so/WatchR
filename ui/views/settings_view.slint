@@ -547,6 +547,43 @@ component SettingsContentPane inherits Flickable {
         }
 
         if root.section == "server" && root.server.connected: SettingCard {
+            title: "Mon AIOStreams";
+            if SettingsExtras.aio-uuid == "": SettingRow {
+                label: "Sources de streaming personnelles";
+                hint: "Ta propre configuration AIOStreams : sources P2P dès maintenant, et tu peux y ajouter ton débrideur.";
+                WatchrButton {
+                    label: SettingsExtras.aio-busy ? "Création…" : "Créer mon AIOStreams";
+                    primary: true;
+                    clicked => { if !SettingsExtras.aio-busy { SettingsExtras.aio-setup(); } }
+                }
+            }
+            if SettingsExtras.aio-uuid != "": Text {
+                text: "Pour ajouter ton débrideur (Real-Debrid, TorBox, AllDebrid…), ouvre la page de configuration et connecte-toi avec l'UUID et le mot de passe ci-dessous. Ta clé reste dans ta configuration : personne d'autre ne la voit.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if SettingsExtras.aio-uuid != "": HorizontalLayout {
+                spacing: 12px;
+                aio-uuid-field := WatchrInput { horizontal-stretch: 1; text: SettingsExtras.aio-uuid; }
+                WatchrButton { label: "Copier l'UUID"; clicked => { aio-uuid-field.copy-all(); root.copied(); } }
+            }
+            if SettingsExtras.aio-uuid != "": HorizontalLayout {
+                spacing: 12px;
+                aio-pw-field := WatchrInput { horizontal-stretch: 1; text: SettingsExtras.aio-password; }
+                WatchrButton { label: "Copier le mot de passe"; clicked => { aio-pw-field.copy-all(); root.copied(); } }
+            }
+            if SettingsExtras.aio-uuid != "": HorizontalLayout {
+                alignment: start;
+                WatchrButton {
+                    label: "Ajouter un débrideur";
+                    primary: true;
+                    clicked => { SettingsExtras.aio-open-configure(); }
+                }
+            }
+        }
+
+        if root.section == "server" && root.server.connected: SettingCard {
             title: "Amis";
             SettingRow {
                 label: "Mode invisible";

@@ -114,6 +114,7 @@ impl AppController {
                 role: auth.user.role.as_str().to_string(),
                 shared_addons_at: 0,
                 published_addons_hash: String::new(),
+                aiostreams_manifest: String::new(),
             };
             let stored = session.clone();
             ctrl.update_server_session(move |s| *s = stored).await;

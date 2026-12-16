@@ -159,6 +159,16 @@ impl AppController {
                 ctrl.refresh_explore_selectors(&ui, mtype.as_str(), catalog);
                 ctrl.load_explore(mtype.as_str(), genre.as_str(), catalog);
             });
+            let extras = ui.global::<crate::SettingsExtras>();
+            let aio = Arc::clone(self);
+            extras.on_aio_setup(move || {
+                let aio = Arc::clone(&aio);
+                aio.rt
+                    .clone()
+                    .spawn(async move { aio.ensure_personal_aiostreams(false).await });
+            });
+            let aio = Arc::clone(self);
+            extras.on_aio_open_configure(move || aio.open_aiostreams_configure());
             let publisher = Arc::clone(self);
             ui.on_publish_shared_addons(move || publisher.publish_shared_addons());
             let more = Arc::clone(self);

@@ -2,11 +2,22 @@
 //! addons and chooses when to send them; other accounts install the latest
 //! published list automatically and cannot edit addons themselves.
 
-use super::AppController;
-use crate::core::store::{scrub_secrets_from_text, LocalInstalledAddon};
+use super::{open_in_browser, AppController};
+use crate::core::store::{
+    normalize_stremio_manifest_url, scrub_secrets_from_text, LocalInstalledAddon,
+};
+use crate::SettingsExtras;
 use sha2::{Digest, Sha256};
+use slint::ComponentHandle;
 use std::sync::{Arc, PoisonError};
-use watchr_shared::SharedAddons;
+use watchr_shared::{AioStreamsAccount, SharedAddons};
+
+/// `https://host/stremio/configure` for an AIOStreams manifest URL.
+fn configure_url(manifest: &str) -> Option<String> {
+    manifest
+        .split_once("/stremio/")
+        .map(|(base, _)| format!("{base}/stremio/configure"))
+}
 
 /// Changes only when what users would receive changes.
 pub(super) fn addons_fingerprint(addons: &[LocalInstalledAddon]) -> String {
@@ -32,17 +43,104 @@ impl AppController {
             .list_addons()
     }
 
+    /// What the admin sends: everything but their own AIOStreams addon.
+    fn publishable_addons(&self) -> Vec<LocalInstalledAddon> {
+        let personal = self.server_session().aiostreams_manifest;
+        self.local_addons()
+            .into_iter()
+            .filter(|a| personal.is_empty() || a.manifest_url != personal)
+            .collect()
+    }
+
+    fn show_aiostreams(&self, account: Option<AioStreamsAccount>, busy: bool) {
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let extras = ui.global::<SettingsExtras>();
+            extras.set_aio_busy(busy);
+            if let Some(acc) = account {
+                extras.set_aio_uuid(acc.uuid.into());
+                extras.set_aio_password(acc.password.into());
+            }
+        });
+    }
+
+    /// Fetches the user's AIOStreams configuration (the server creates it on
+    /// first call), shows it in Settings and installs its addon when missing.
+    /// `quiet`: automatic run, errors only logged.
+    pub(super) async fn ensure_personal_aiostreams(self: &Arc<Self>, quiet: bool) {
+        self.show_aiostreams(None, true);
+        let res = self
+            .friends_call(|api, token| async move { api.aiostreams(token).await })
+            .await;
+        let account = match res {
+            Ok(account) => account,
+            Err(err) => {
+                self.show_aiostreams(None, false);
+                if quiet {
+                    tracing::info!(target: "watchr::server", error = %err, "AIOStreams indisponible");
+                } else {
+                    self.show_toast(scrub_secrets_from_text(&err, ""));
+                }
+                return;
+            }
+        };
+        // Compare in the form the store keeps (see normalize_stremio_manifest_url).
+        let manifest = normalize_stremio_manifest_url(&account.manifest_url)
+            .map(|(m, _)| m)
+            .unwrap_or_else(|_| account.manifest_url.clone());
+        let stored = manifest.clone();
+        self.update_server_session(move |s| s.aiostreams_manifest = stored)
+            .await;
+        self.show_aiostreams(Some(account), false);
+
+        if self
+            .local_addons()
+            .iter()
+            .any(|a| a.manifest_url == manifest)
+        {
+            return;
+        }
+        match self.stremio.fetch_manifest(&manifest).await {
+            Ok((manifest_url, base_url, raw)) => {
+                // Stored as normalized by fetch_manifest: that is the URL to recognise later.
+                let stored = manifest_url.clone();
+                let installed = self
+                    .run_store_write(move |store| store.upsert_addon(manifest_url, base_url, raw))
+                    .await;
+                if matches!(installed, Ok(Ok(_))) {
+                    self.update_server_session(move |s| s.aiostreams_manifest = stored)
+                        .await;
+                    self.refresh_local_views();
+                    self.load_discover();
+                    self.show_toast("Ton addon AIOStreams est installé.");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(target: "watchr::server", error = %scrub_secrets_from_text(&err, &manifest), "Manifest AIOStreams illisible");
+            }
+        }
+    }
+
+    /// Opens the AIOStreams configure page in the browser.
+    pub(super) fn open_aiostreams_configure(self: &Arc<Self>) {
+        match configure_url(&self.server_session().aiostreams_manifest) {
+            Some(url) => open_in_browser(&url),
+            None => self.show_toast("Crée d'abord ton AIOStreams."),
+        }
+    }
+
     /// Admin with an addon list differing from the last one sent.
     pub(super) fn addons_unpublished(&self) -> bool {
         let session = self.server_session();
         session.is_connected()
             && session.is_admin()
-            && addons_fingerprint(&self.local_addons()) != session.published_addons_hash
+            && addons_fingerprint(&self.publishable_addons()) != session.published_addons_hash
     }
 
     /// Admin: sends the local addon list to every user of the server.
     pub(super) fn publish_shared_addons(self: &Arc<Self>) {
-        let addons = self.local_addons();
+        let addons = self.publishable_addons();
         let hash = addons_fingerprint(&addons);
         let Ok(data) = serde_json::to_string(&addons) else {
             return;
@@ -91,13 +189,25 @@ impl AppController {
                 return;
             }
         };
-        let addons: Vec<LocalInstalledAddon> = match serde_json::from_str(&shared.data) {
+        let mut addons: Vec<LocalInstalledAddon> = match serde_json::from_str(&shared.data) {
             Ok(list) => list,
             Err(err) => {
                 tracing::warn!(target: "watchr::server", %err, "Liste d'addons partagée illisible");
                 return;
             }
         };
+        // The user's own AIOStreams addon survives the admin's list.
+        let personal = session.aiostreams_manifest;
+        for mut own in self
+            .local_addons()
+            .into_iter()
+            .filter(|a| !personal.is_empty() && a.manifest_url == personal)
+        {
+            if !addons.iter().any(|a| a.id == own.id) {
+                own.sort_order = addons.len() as i64;
+                addons.push(own);
+            }
+        }
         let at = shared.updated_at;
         let _ = self
             .run_store_write(move |store| store.replace_addons(addons))
@@ -114,6 +224,15 @@ impl AppController {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configure_url_from_manifest() {
+        assert_eq!(
+            configure_url("https://h:10445/stremio/u/p/manifest.json").as_deref(),
+            Some("https://h:10445/stremio/configure")
+        );
+        assert_eq!(configure_url(""), None);
+    }
 
     #[test]
     fn fingerprint_tracks_url_state_and_order() {
