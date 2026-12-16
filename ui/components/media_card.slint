@@ -27,10 +27,12 @@ export component MediaCard inherits Rectangle {
             height: root.poster-height;
             border-radius: Theme.radius-lg;
             background: Theme.bg-elevated;
-            border-width: root.selected || root.focused ? 3px : 1.5px;
-            border-color: root.focused ? #ffffff : (root.selected || touch.has-hover ? Theme.accent : Theme.border-subtle);
-            drop-shadow-blur: root.selected ? 18px : 0px;
-            drop-shadow-color: Theme.accent-glow;
+            border-width: root.focused ? 2px : 1.5px;
+            border-color: root.focused ? Theme.focus-ring : (root.selected || touch.has-hover ? Theme.accent : Theme.border-subtle);
+            drop-shadow-blur: root.selected || root.focused ? 16px : 0px;
+            drop-shadow-color: root.focused ? #ffffff40 : Theme.accent-glow;
+            transform-scale: root.selected || root.focused ? 1.02 : 1.0;
+            animate transform-scale, drop-shadow-blur { duration: 120ms; easing: ease-out; }
             clip: true;
 
             if root.item.has-poster: Image {
@@ -86,7 +88,7 @@ export component MediaCard inherits Rectangle {
                 border-color: root.status != "" ? transparent : Theme.border-subtle;
 
                 type-txt := Text {
-                    text: root.status != "" ? root.status : root.item.media-type == "series" ? "Série" : "Film";
+                    text: root.status != "" ? root.status : root.item.badge != "" ? root.item.badge : root.item.media-type == "series" ? "Série" : "Film";
                     color: root.status != "" ? #ffffff : Theme.text-secondary;
                     font-size: 10px;
                     font-weight: 600;

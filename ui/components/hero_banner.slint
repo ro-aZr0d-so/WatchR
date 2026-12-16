@@ -6,6 +6,8 @@ export component HeroBanner inherits Rectangle {
     in property <MediaCardData> item;
     in property <image> backdrop;
     in property <bool> has-backdrop: false;
+    // Height of the page showing the banner: it takes about half of it.
+    in property <length> viewport-height: 900px;
     in property <int> count: 0;
     in property <int> index: 0;
     in property <bool> in-library: false;
@@ -30,7 +32,7 @@ export component HeroBanner inherits Rectangle {
         triggered => { root.goto(root.index + 1); }
     }
 
-    height: Math.clamp(root.width * 0.38, 250px, 540px);
+    height: Math.clamp(Math.min(root.viewport-height * 0.48, root.width * 0.42), 240px, 560px);
     clip: true;
 
     if root.has-backdrop: Image {

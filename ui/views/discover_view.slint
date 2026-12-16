@@ -47,6 +47,7 @@ export component DiscoverView inherits Rectangle {
             width: parent.width;
 
             if root.show-spotlight: HeroBanner {
+                viewport-height: root.height;
                 item: root.hero-item;
                 backdrop: root.hero-backdrop;
                 has-backdrop: root.has-hero-backdrop;

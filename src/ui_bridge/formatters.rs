@@ -28,6 +28,16 @@ pub fn format_duration(secs: f64) -> String {
     }
 }
 
+/// "42 min restantes", "1 h 05 restantes", "Bientôt fini".
+pub fn remaining_label(secs: f64) -> String {
+    let mins = (secs.max(0.0) / 60.0).round() as u64;
+    match mins {
+        0 => "Bientôt fini".into(),
+        1..=59 => format!("{mins} min restantes"),
+        _ => format!("{} h {:02} restantes", mins / 60, mins % 60),
+    }
+}
+
 pub fn decoded_to_slint_image(decoded: &DecodedImage) -> Image {
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         &decoded.rgba,
@@ -51,6 +61,7 @@ pub fn catalog_meta_to_card(meta: &CatalogMeta) -> MediaCardData {
         description: meta.description.as_deref().unwrap_or("").into(),
         progress_ratio: 0.0,
         progress_label: "".into(),
+        badge: "".into(),
         episode_id: "".into(),
         season: 0,
         episode: 0,
@@ -72,6 +83,7 @@ pub fn library_entry_to_card(entry: &LibraryEntry) -> MediaCardData {
         description: "".into(),
         progress_ratio: 0.0,
         progress_label: "".into(),
+        badge: "".into(),
         episode_id: "".into(),
         season: 0,
         episode: 0,
@@ -85,13 +97,14 @@ pub fn progress_entry_to_card(entry: &ProgressEntry) -> MediaCardData {
     } else {
         0.0
     };
-    let progress_label = match (entry.season, entry.episode) {
-        (Some(s), Some(e)) => format!("S{s:02}E{e:02} · {}", format_duration(entry.current_time)),
-        _ => format!(
-            "{} / {}",
-            format_duration(entry.current_time),
-            format_duration(entry.duration)
-        ),
+    let progress_label = if entry.duration > 1.0 {
+        remaining_label(entry.duration - entry.current_time)
+    } else {
+        format_duration(entry.current_time)
+    };
+    let badge = match (entry.season, entry.episode) {
+        (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+        _ => String::new(),
     };
     let episode_id = match (entry.season, entry.episode) {
         (Some(s), Some(e)) => format!("{}:{s}:{e}", entry.media_id),
@@ -110,6 +123,7 @@ pub fn progress_entry_to_card(entry: &ProgressEntry) -> MediaCardData {
         description: "".into(),
         progress_ratio: ratio,
         progress_label: progress_label.into(),
+        badge: badge.into(),
         episode_id: episode_id.into(),
         season: entry.season.unwrap_or(0) as i32,
         episode: entry.episode.unwrap_or(0) as i32,
@@ -504,6 +518,9 @@ mod social_tests {
         assert_eq!(time_ago(0, 5 * 60_000), "il y a 5 min");
         assert_eq!(time_ago(0, 3 * 3_600_000), "il y a 3 h");
         assert_eq!(time_ago(0, 2 * 86_400_000), "il y a 2 j");
+        assert_eq!(remaining_label(42.0 * 60.0), "42 min restantes");
+        assert_eq!(remaining_label(65.0 * 60.0), "1 h 05 restantes");
+        assert_eq!(remaining_label(10.0), "Bientôt fini");
     }
 }
 

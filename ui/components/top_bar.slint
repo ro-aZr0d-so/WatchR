@@ -90,9 +90,9 @@ export component TopBar inherits Rectangle {
     callback logout();
 
     property <bool> tight: root.width < 760px;
-    property <length> btn: root.phone ? 34px : (root.compact ? 36px : 40px);
+    property <length> btn: root.phone ? 32px : 36px;
 
-    height: root.phone ? 56px : (root.compact ? 64px : 76px);
+    height: root.phone ? 48px : 52px;
     background: transparent;
 
     Rectangle {
@@ -312,7 +312,7 @@ export component TopBar inherits Rectangle {
         width: Math.clamp(root.width - 2 * root.side, 90px, 640px);
         x: Math.max(left-group.preferred-width + 20px, (root.width - self.width) / 2);
         y: (root.height - self.height) / 2;
-            height: root.phone ? 38px : (root.compact ? 42px : 48px);
+            height: root.phone ? 34px : 38px;
             border-radius: self.height / 2;
             background: Theme.bg-surface;
             border-width: 1px;

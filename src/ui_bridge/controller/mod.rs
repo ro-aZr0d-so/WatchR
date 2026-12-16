@@ -237,6 +237,7 @@ impl CardOpenInput {
             description: self.description.as_str().into(),
             progress_ratio: 0.0,
             progress_label: "".into(),
+            badge: "".into(),
             episode_id: self.episode_id.as_str().into(),
             season: self.season,
             episode: 0,

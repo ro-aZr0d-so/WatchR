@@ -72,12 +72,7 @@ fn up_next_card(last: &ProgressEntry, next: &EpisodeVideo) -> MediaCardData {
     };
     let mut card = progress_entry_to_card(&entry);
     card.episode_id = next.id.as_str().into();
-    card.progress_label = format!(
-        "À suivre · S{:02}E{:02}",
-        next.season.unwrap_or(0),
-        next.episode.unwrap_or(0)
-    )
-    .into();
+    card.progress_label = "À suivre".into();
     card
 }
 
