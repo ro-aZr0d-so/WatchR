@@ -6,8 +6,10 @@ mod continue_watching;
 mod deep_link;
 mod detail;
 mod playback;
+mod realtime;
 mod server_sync;
 mod trakt_sync;
+mod watch_party;
 
 pub use deep_link::{parse_cli_deep_links, DeepLink};
 
@@ -271,6 +273,12 @@ pub struct AppController {
     pub(super) poster_semaphore: Arc<tokio::sync::Semaphore>,
     pub(super) trakt_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) server_sync_lock: tokio::sync::Mutex<()>,
+    pub(super) server_token_lock: tokio::sync::Mutex<()>,
+    pub(super) realtime_tx:
+        Mutex<Option<tokio::sync::mpsc::UnboundedSender<watchr_shared::ws::ClientEvent>>>,
+    pub(super) realtime_gen: AtomicU64,
+    pub(super) friends: Mutex<Vec<watchr_shared::friends::Friend>>,
+    pub(super) current_activity: Mutex<Option<watchr_shared::friends::Activity>>,
     pub(super) toast_gen: AtomicU64,
     pub(super) hero_items: Mutex<Vec<CatalogMeta>>,
     pub(super) hero_gen: AtomicU64,
@@ -317,6 +325,11 @@ impl AppController {
             poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
             trakt_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             server_sync_lock: tokio::sync::Mutex::new(()),
+            server_token_lock: tokio::sync::Mutex::new(()),
+            realtime_tx: Mutex::new(None),
+            realtime_gen: AtomicU64::new(0),
+            friends: Mutex::new(Vec::new()),
+            current_activity: Mutex::new(None),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),

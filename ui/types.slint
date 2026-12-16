@@ -131,6 +131,16 @@ export struct SettingsData {
     data-path: string,
 }
 
+export struct FriendItemData {
+    user-id: int,
+    username: string,
+    friend-code: string,
+    // accepted | pending_incoming | pending_outgoing
+    status: string,
+    online: bool,
+    activity: string,
+}
+
 export struct ServerStateData {
     connected: bool,
     busy: bool,

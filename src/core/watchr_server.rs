@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
+use watchr_shared::friends::{Friend, FriendRequest};
 use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
+use watchr_shared::{PatchMeRequest, UserProfile};
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
@@ -26,6 +28,7 @@ impl fmt::Display for ApiError {
     }
 }
 
+#[derive(Clone)]
 pub struct ServerApi {
     http: Client,
     base: String,
@@ -64,6 +67,19 @@ impl ServerApi {
     }
 
     async fn send<R: DeserializeOwned>(&self, req: RequestBuilder) -> Result<R, ApiError> {
+        self.checked(req)
+            .await?
+            .json()
+            .await
+            .map_err(|_| ApiError::Message("Réponse du serveur illisible.".into()))
+    }
+
+    /// For endpoints answering 204 No Content.
+    async fn send_empty(&self, req: RequestBuilder) -> Result<(), ApiError> {
+        self.checked(req).await.map(drop)
+    }
+
+    async fn checked(&self, req: RequestBuilder) -> Result<reqwest::Response, ApiError> {
         let res = req.send().await.map_err(network_error)?;
         let status = res.status();
         if status == StatusCode::UNAUTHORIZED {
@@ -73,13 +89,57 @@ impl ServerApi {
             let message = res
                 .json::<ServerError>()
                 .await
-                .map(|e| e.message)
+                .map(|e| match e.error.as_str() {
+                    "not_found" => "Introuvable sur le serveur.".to_string(),
+                    _ => e.message,
+                })
                 .unwrap_or_else(|_| format!("Erreur HTTP {}", status.as_u16()));
             return Err(ApiError::Message(message));
         }
-        res.json()
+        Ok(res)
+    }
+
+    pub async fn patch_me(
+        &self,
+        token: String,
+        body: &PatchMeRequest,
+    ) -> Result<UserProfile, ApiError> {
+        let req = self.http.patch(self.url("/api/me")).bearer_auth(token);
+        self.send(req.json(body)).await
+    }
+
+    pub async fn friends(&self, token: String) -> Result<Vec<Friend>, ApiError> {
+        let req = self.http.get(self.url("/api/friends")).bearer_auth(token);
+        self.send(req).await
+    }
+
+    pub async fn friend_request(
+        &self,
+        token: String,
+        body: &FriendRequest,
+    ) -> Result<Friend, ApiError> {
+        let req = self
+            .http
+            .post(self.url("/api/friends/request"))
+            .bearer_auth(token);
+        self.send(req.json(body)).await
+    }
+
+    pub async fn friend_accept(&self, token: String, user_id: i64) -> Result<Friend, ApiError> {
+        let url = self.url(&format!("/api/friends/{user_id}/accept"));
+        self.send(self.http.post(url).bearer_auth(token)).await
+    }
+
+    pub async fn friend_block(&self, token: String, user_id: i64) -> Result<(), ApiError> {
+        let url = self.url(&format!("/api/friends/{user_id}/block"));
+        self.send_empty(self.http.post(url).bearer_auth(token))
             .await
-            .map_err(|_| ApiError::Message("Réponse du serveur illisible.".into()))
+    }
+
+    pub async fn friend_remove(&self, token: String, user_id: i64) -> Result<(), ApiError> {
+        let url = self.url(&format!("/api/friends/{user_id}"));
+        self.send_empty(self.http.delete(url).bearer_auth(token))
+            .await
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<AuthResponse, ApiError> {
@@ -158,6 +218,16 @@ impl ServerApi {
     }
 }
 
+/// `ws(s)://…/ws` for a normalized `http(s)://` base URL.
+pub fn ws_url(base: &str) -> Option<String> {
+    base.strip_prefix("https://")
+        .map(|rest| format!("wss://{rest}/ws"))
+        .or_else(|| {
+            base.strip_prefix("http://")
+                .map(|rest| format!("ws://{rest}/ws"))
+        })
+}
+
 fn network_error(err: reqwest::Error) -> ApiError {
     let reason = if err.is_timeout() {
         "délai dépassé"
@@ -182,6 +252,14 @@ mod tests {
         assert_eq!(
             normalize_base_url("http://192.168.1.10:8080").unwrap(),
             "http://192.168.1.10:8080"
+        );
+        assert_eq!(
+            ws_url("https://w.example/sub").as_deref(),
+            Some("wss://w.example/sub/ws")
+        );
+        assert_eq!(
+            ws_url("http://10.0.0.2:8080").as_deref(),
+            Some("ws://10.0.0.2:8080/ws")
         );
         for bad in [
             "",

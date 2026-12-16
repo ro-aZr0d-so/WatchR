@@ -418,6 +418,32 @@ pub fn settings_to_ui(
     }
 }
 
+pub fn friend_to_ui(friend: &watchr_shared::friends::Friend) -> crate::FriendItemData {
+    use watchr_shared::friends::FriendStatus;
+    let status = match friend.status {
+        FriendStatus::Accepted => "accepted",
+        FriendStatus::PendingIncoming => "pending_incoming",
+        FriendStatus::PendingOutgoing => "pending_outgoing",
+        FriendStatus::Blocked => "blocked",
+    };
+    let activity = friend
+        .activity
+        .as_ref()
+        .map(|a| match (a.season, a.episode) {
+            (Some(s), Some(e)) => format!("Regarde {} · S{s:02}E{e:02}", a.name),
+            _ => format!("Regarde {}", a.name),
+        })
+        .unwrap_or_default();
+    crate::FriendItemData {
+        user_id: i32::try_from(friend.user_id).unwrap_or(0),
+        username: friend.username.as_str().into(),
+        friend_code: friend.friend_code.as_str().into(),
+        status: status.into(),
+        online: friend.online,
+        activity: activity.into(),
+    }
+}
+
 pub fn server_to_ui(
     session: &crate::core::models::WatchrServerSettings,
     status_message: &str,

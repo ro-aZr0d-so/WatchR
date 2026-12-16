@@ -6,6 +6,7 @@ import {
     EpisodeItemData,
     MediaCardData,
     PlayerStateData,
+    FriendItemData,
     ServerStateData,
     SettingsData,
     StreamItemData,
@@ -137,6 +138,9 @@ export component MainWindow inherits Window {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
     in-out property <ServerStateData> server;
+    in-out property <[FriendItemData]> friends;
+    in-out property <bool> server-invisible;
+    in-out property <bool> party-can-invite;
     in-out property <string> backup-path: "";
     in-out property <string> backup-status: "";
     in-out property <bool> backup-busy: false;
@@ -183,6 +187,12 @@ export component MainWindow inherits Window {
     callback server-connect(string, string, string, string);
     callback server-disconnect();
     callback server-sync();
+    callback friend-add(string);
+    callback friend-accept(int);
+    callback friend-remove(int);
+    callback friend-block(int);
+    callback friend-invite(int);
+    callback set-invisible(bool);
     callback export-backup(string);
     callback import-backup(string);
     callback retry-discover();
@@ -470,6 +480,9 @@ export component MainWindow inherits Window {
                             settings <=> root.settings;
                             trakt <=> root.trakt;
                             server <=> root.server;
+                            friends: root.friends;
+                            server-invisible: root.server-invisible;
+                            party-can-invite: root.party-can-invite;
                             backup-path <=> root.backup-path;
                             backup-status: root.backup-status;
                             backup-busy: root.backup-busy;
@@ -479,6 +492,12 @@ export component MainWindow inherits Window {
                             server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
                             server-disconnect => { root.server-disconnect(); }
                             server-sync => { root.server-sync(); }
+                            friend-add(c) => { root.friend-add(c); }
+                            friend-accept(id) => { root.friend-accept(id); }
+                            friend-remove(id) => { root.friend-remove(id); }
+                            friend-block(id) => { root.friend-block(id); }
+                            friend-invite(id) => { root.friend-invite(id); }
+                            set-invisible(on) => { root.set-invisible(on); }
                             export-backup(p) => { root.export-backup(p); }
                             import-backup(p) => { root.import-backup(p); }
                         }

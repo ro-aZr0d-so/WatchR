@@ -24,13 +24,21 @@ impl AppController {
         self.current_settings().watchr_server
     }
 
-    async fn save_server_session(self: &Arc<Self>, session: &WatchrServerSettings) {
-        let value = serde_json::to_value(session).unwrap_or_default();
-        let _ = self
-            .run_store_write(move |store| {
-                store.update_settings(json!({ "watchrServer": value }));
-            })
-            .await;
+    /// Read-modify-write of the stored session in one store job, so concurrent
+    /// tasks (sync, friends, realtime) never write back stale tokens.
+    pub(super) async fn update_server_session(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut WatchrServerSettings) + Send + 'static,
+    ) -> WatchrServerSettings {
+        self.run_store_write(move |store| {
+            let mut session = store.typed_settings().watchr_server;
+            change(&mut session);
+            let value = serde_json::to_value(&session).unwrap_or_default();
+            store.update_settings(json!({ "watchrServer": value }));
+            session
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// Updates the settings card. While disconnected, what the user is typing
@@ -93,11 +101,13 @@ impl AppController {
                 user_id: auth.user.id,
                 access_token: auth.tokens.access_token,
                 refresh_token: auth.tokens.refresh_token,
+                invisible: auth.user.invisible,
                 cursor: 0,
                 last_push_ms: 0,
                 last_sync_ms: 0,
             };
-            ctrl.save_server_session(&session).await;
+            let stored = session.clone();
+            ctrl.update_server_session(move |s| *s = stored).await;
             ctrl.show_toast(format!(
                 "Connecté au serveur WatchR ({})",
                 session.friend_code
@@ -111,16 +121,18 @@ impl AppController {
         let ctrl = Arc::clone(self);
         self.rt.spawn(async move {
             let _guard = ctrl.server_sync_lock.lock().await;
-            let mut session = ctrl.server_session();
+            let session = ctrl.server_session();
             if let Ok(api) = ServerApi::new(&session.url) {
                 let _ = api.logout(&session.refresh_token).await;
             }
-            session = WatchrServerSettings {
-                url: session.url,
-                username: session.username,
-                ..WatchrServerSettings::default()
-            };
-            ctrl.save_server_session(&session).await;
+            ctrl.update_server_session(|s| {
+                *s = WatchrServerSettings {
+                    url: std::mem::take(&mut s.url),
+                    username: std::mem::take(&mut s.username),
+                    ..WatchrServerSettings::default()
+                }
+            })
+            .await;
             let _ = ctrl
                 .run_store_write(|store| store.clear_tombstones_until(i64::MAX))
                 .await;
@@ -213,13 +225,20 @@ impl AppController {
                 break;
             }
         }
-        session.last_sync_ms = Utc::now().timestamp_millis();
-        self.save_server_session(&session).await;
+        let (cursor, last_push_ms) = (session.cursor, session.last_push_ms);
+        self.update_server_session(move |s| {
+            if s.is_connected() {
+                s.cursor = cursor;
+                s.last_push_ms = last_push_ms;
+                s.last_sync_ms = Utc::now().timestamp_millis();
+            }
+        })
+        .await;
         Ok(changed)
     }
 
     /// Runs `call` with the access token, refreshing it once on 401.
-    async fn authed<T, F, Fut>(
+    pub(super) async fn authed<T, F, Fut>(
         self: &Arc<Self>,
         api: &ServerApi,
         session: &mut WatchrServerSettings,
@@ -241,22 +260,40 @@ impl AppController {
     }
 
     /// Refresh tokens rotate: the new pair is saved at once, or the session is lost.
-    async fn refresh_server_session(
+    pub(super) async fn refresh_server_session(
         self: &Arc<Self>,
         api: &ServerApi,
         session: &mut WatchrServerSettings,
     ) -> Result<(), String> {
+        let _guard = self.server_token_lock.lock().await;
+        // Another task may have rotated the pair while we waited: adopt it.
+        let latest = self.server_session();
+        if latest.is_connected() && latest.refresh_token != session.refresh_token {
+            session.access_token = latest.access_token;
+            session.refresh_token = latest.refresh_token;
+            return Ok(());
+        }
         match api.refresh(&session.refresh_token).await {
             Ok(pair) => {
-                session.access_token = pair.access_token;
-                session.refresh_token = pair.refresh_token;
-                self.save_server_session(session).await;
+                session.access_token = pair.access_token.clone();
+                session.refresh_token = pair.refresh_token.clone();
+                self.update_server_session(move |s| {
+                    s.access_token = pair.access_token;
+                    s.refresh_token = pair.refresh_token;
+                })
+                .await;
                 Ok(())
             }
             Err(ApiError::Unauthorized) => {
+                let failed = std::mem::take(&mut session.refresh_token);
                 session.access_token.clear();
-                session.refresh_token.clear();
-                self.save_server_session(session).await;
+                self.update_server_session(move |s| {
+                    if s.refresh_token == failed {
+                        s.access_token.clear();
+                        s.refresh_token.clear();
+                    }
+                })
+                .await;
                 self.on_server_disconnected();
                 Err("Session expirée : reconnecte-toi au serveur WatchR.".into())
             }
@@ -291,7 +328,11 @@ impl AppController {
     }
 
     /// Hooks for the realtime layer (friends, presence, watch party).
-    pub(super) fn on_server_connected(self: &Arc<Self>) {}
+    pub(super) fn on_server_connected(self: &Arc<Self>) {
+        self.start_realtime();
+    }
 
-    pub(super) fn on_server_disconnected(self: &Arc<Self>) {}
+    pub(super) fn on_server_disconnected(self: &Arc<Self>) {
+        self.stop_realtime();
+    }
 }

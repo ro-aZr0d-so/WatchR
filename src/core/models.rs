@@ -336,6 +336,8 @@ pub struct WatchrServerSettings {
     pub user_id: i64,
     pub access_token: String,
     pub refresh_token: String,
+    /// Hidden from friends (mirrors the server profile).
+    pub invisible: bool,
     /// Server sync cursor (`since` of the next pull).
     pub cursor: i64,
     /// Local changes newer than this (Unix ms) still have to be pushed.

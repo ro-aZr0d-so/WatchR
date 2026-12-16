@@ -348,6 +348,7 @@ impl AppController {
                     ctrl.show_toast(err);
                 }
                 Ok((req, session)) => {
+                    ctrl.set_activity(Some(super::realtime::activity_of(&session)));
                     if let Ok(mut guard) = ctrl.active_session.lock() {
                         *guard = Some(session.clone());
                     }
@@ -510,6 +511,7 @@ impl AppController {
     ) {
         self.persist_progress(state, refresh_views);
         self.spawn_server_sync(false);
+        self.set_activity(None);
         let closed_session = self
             .active_session
             .lock()

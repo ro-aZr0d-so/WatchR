@@ -16,6 +16,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 watchr-shared = { path = "crates/watchr-shared" }
+# WebSocket client for presence and watch parties (rustls, like reqwest).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 libloading = "0.8"

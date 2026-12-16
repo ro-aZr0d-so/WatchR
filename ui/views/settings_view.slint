@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { ServerStateData, SettingsData, TraktStateData } from "../types.slint";
+import { FriendItemData, ServerStateData, SettingsData, TraktStateData } from "../types.slint";
 import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { PillTabs, Toggle } from "../components/kit.slint";
 
@@ -99,6 +99,9 @@ component SettingsContentPane inherits Flickable {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
     in-out property <ServerStateData> server;
+    in property <[FriendItemData]> friends;
+    in property <bool> server-invisible;
+    in property <bool> party-can-invite;
     in property <string> section: "interface";
     in property <bool> compact: false;
     in-out property <string> backup-path: "";
@@ -111,6 +114,12 @@ component SettingsContentPane inherits Flickable {
     callback server-connect(string, string, string, string);
     callback server-disconnect();
     callback server-sync();
+    callback friend-add(string);
+    callback friend-accept(int);
+    callback friend-remove(int);
+    callback friend-block(int);
+    callback friend-invite(int);
+    callback set-invisible(bool);
     callback export-backup(string);
     callback import-backup(string);
 
@@ -491,6 +500,82 @@ component SettingsContentPane inherits Flickable {
             }
         }
 
+        if root.section == "server" && root.server.connected: SettingCard {
+            title: "Amis";
+            SettingRow {
+                label: "Mode invisible";
+                hint: "Tes amis ne te voient ni en ligne ni en train de regarder.";
+                Toggle {
+                    checked: root.server-invisible;
+                    toggled(on) => { root.set-invisible(on); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                friend-input := WatchrInput {
+                    horizontal-stretch: 1;
+                    placeholder: "Pseudo ou code ami (Pseudo#1234)";
+                    accepted(code) => { root.friend-add(code); self.text = ""; }
+                }
+                WatchrButton {
+                    label: "Ajouter";
+                    primary: true;
+                    clicked => { root.friend-add(friend-input.text); friend-input.text = ""; }
+                }
+            }
+            if root.friends.length == 0: Text {
+                text: "Aucun ami pour l'instant. Partage ton code " + root.server.friend-code + " pour qu'on t'ajoute.";
+                color: Theme.text-muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            for friend in root.friends: HorizontalLayout {
+                spacing: 12px;
+                min-height: 44px;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: friend.online ? Theme.toggle-on : Theme.bg-hover;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: friend.username; color: Theme.text-primary; font-size: 15px; overflow: elide; }
+                    Text {
+                        text: friend.status == "pending_incoming" ? "Veut t'ajouter en ami"
+                            : friend.status == "pending_outgoing" ? "Demande envoyée"
+                            : friend.activity != "" ? friend.activity
+                            : friend.online ? "En ligne" : "Hors ligne";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                if friend.status == "pending_incoming": WatchrButton {
+                    label: "Accepter";
+                    primary: true;
+                    clicked => { root.friend-accept(friend.user-id); }
+                }
+                if friend.status == "accepted" && friend.online: WatchrButton {
+                    label: "Inviter";
+                    disabled: !root.party-can-invite;
+                    clicked => { root.friend-invite(friend.user-id); }
+                }
+                WatchrButton {
+                    label: friend.status == "accepted" ? "Retirer" : friend.status == "pending_incoming" ? "Refuser" : "Annuler";
+                    clicked => { root.friend-remove(friend.user-id); }
+                }
+                if friend.status != "pending_outgoing": WatchrButton {
+                    label: "Bloquer";
+                    danger: true;
+                    clicked => { root.friend-block(friend.user-id); }
+                }
+            }
+        }
+
         if root.section == "about": SettingCard {
             title: "WatchR Desktop";
             Text { text: "Application Rust (Slint + libmpv)"; color: Theme.text-secondary; font-size: 15px; }
@@ -508,6 +593,9 @@ export component SettingsView inherits Rectangle {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
     in-out property <ServerStateData> server;
+    in property <[FriendItemData]> friends;
+    in property <bool> server-invisible;
+    in property <bool> party-can-invite;
     in-out property <string> section: "interface";
     in-out property <string> backup-path: "";
     in property <string> backup-status: "";
@@ -519,6 +607,12 @@ export component SettingsView inherits Rectangle {
     callback server-connect(string, string, string, string);
     callback server-disconnect();
     callback server-sync();
+    callback friend-add(string);
+    callback friend-accept(int);
+    callback friend-remove(int);
+    callback friend-block(int);
+    callback friend-invite(int);
+    callback set-invisible(bool);
     callback export-backup(string);
     callback import-backup(string);
 
@@ -580,6 +674,9 @@ export component SettingsView inherits Rectangle {
             settings <=> root.settings;
             trakt <=> root.trakt;
             server <=> root.server;
+            friends: root.friends;
+            server-invisible: root.server-invisible;
+            party-can-invite: root.party-can-invite;
             section: root.section;
             compact: false;
             backup-path <=> root.backup-path;
@@ -591,6 +688,12 @@ export component SettingsView inherits Rectangle {
             server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
+            friend-add(c) => { root.friend-add(c); }
+            friend-accept(id) => { root.friend-accept(id); }
+            friend-remove(id) => { root.friend-remove(id); }
+            friend-block(id) => { root.friend-block(id); }
+            friend-invite(id) => { root.friend-invite(id); }
+            set-invisible(on) => { root.set-invisible(on); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
         }
@@ -633,6 +736,9 @@ export component SettingsView inherits Rectangle {
             settings <=> root.settings;
             trakt <=> root.trakt;
             server <=> root.server;
+            friends: root.friends;
+            server-invisible: root.server-invisible;
+            party-can-invite: root.party-can-invite;
             section: root.section;
             compact: true;
             backup-path <=> root.backup-path;
@@ -644,6 +750,12 @@ export component SettingsView inherits Rectangle {
             server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
+            friend-add(c) => { root.friend-add(c); }
+            friend-accept(id) => { root.friend-accept(id); }
+            friend-remove(id) => { root.friend-remove(id); }
+            friend-block(id) => { root.friend-block(id); }
+            friend-invite(id) => { root.friend-invite(id); }
+            set-invisible(on) => { root.set-invisible(on); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
         }

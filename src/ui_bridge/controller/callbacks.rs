@@ -879,6 +879,30 @@ impl AppController {
             ui.on_server_disconnect(move || ctrl.disconnect_server());
             let ctrl = Arc::clone(self);
             ui.on_server_sync(move || ctrl.spawn_server_sync(true));
+            let ctrl = Arc::clone(self);
+            ui.on_friend_add(move |input| ctrl.add_friend(input.into()));
+            let ctrl = Arc::clone(self);
+            ui.on_friend_accept(move |id| {
+                ctrl.friend_action("", move |api, token| async move {
+                    api.friend_accept(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_remove(move |id| {
+                ctrl.friend_action("", move |api, token| async move {
+                    api.friend_remove(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_block(move |id| {
+                ctrl.friend_action("Utilisateur bloqué.", move |api, token| async move {
+                    api.friend_block(token, i64::from(id)).await
+                });
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_friend_invite(move |id| ctrl.invite_to_party(i64::from(id)));
+            let ctrl = Arc::clone(self);
+            ui.on_set_invisible(move |on| ctrl.set_invisible(on));
         }
         {
             let ctrl = Arc::clone(self);
