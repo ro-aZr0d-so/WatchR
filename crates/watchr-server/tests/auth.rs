@@ -207,25 +207,44 @@ async fn refresh_rotates_and_replay_revokes_the_session() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Replaying the rotated token kills the whole family, including `second`.
-    let (status, _) = call(
-        &app,
-        Method::POST,
-        "/api/auth/refresh",
-        None,
-        Some(json!({"refresh_token": first})),
+    // Retried right away (the answer was lost): a new pair, and the unseen
+    // `second` is dropped.
+    let refresh = |token: String| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/api/auth/refresh",
+                None,
+                Some(json!({"refresh_token": token})),
+            )
+            .await
+        }
+    };
+    let (status, retried) = refresh(first.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let third = str_at(&retried, &["refresh_token"]).to_string();
+    // The successor it dropped is never retried: whoever holds it is an
+    // attacker, and the whole session dies, `third` included.
+    assert_eq!(refresh(second).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(refresh(third).await.0, StatusCode::UNAUTHORIZED);
+
+    // A fresh session: replayed after the grace delay, the token is theft too.
+    let creds = json!({"username": "Morpheus", "password": "hunter2-hunter2"});
+    let (_, body) = call(&app, Method::POST, "/api/auth/login", None, Some(creds)).await;
+    let old = str_at(&body, &["tokens", "refresh_token"]).to_string();
+    let (status, pair) = refresh(old.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let current = str_at(&pair, &["refresh_token"]).to_string();
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = revoked_at - 60000 WHERE revoked_at IS NOT NULL",
     )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = call(
-        &app,
-        Method::POST,
-        "/api/auth/refresh",
-        None,
-        Some(json!({"refresh_token": second})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refresh(old).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(refresh(current).await.0, StatusCode::UNAUTHORIZED);
 
     let (status, _) = call(
         &app,

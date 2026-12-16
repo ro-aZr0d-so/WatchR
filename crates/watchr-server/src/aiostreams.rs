@@ -38,6 +38,8 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
     let Some(base) = state.cfg.aiostreams_url.as_deref() else {
         return Ok(None);
     };
+    // shortcut: one lock for every account, fine for a handful of users creating theirs once.
+    let _creating = state.aiostreams_lock.lock().await;
     let existing: Option<(String, String, String)> = sqlx::query_as(
         "SELECT uuid, password, manifest_url FROM user_aiostreams WHERE user_id = ?1",
     )
@@ -75,7 +77,6 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
         "{base}/stremio/{}/{}/manifest.json",
         created.uuid, created.encrypted_password
     );
-    // A concurrent call may have won: keep its row, the extra config is unused.
     sqlx::query(
         "INSERT INTO user_aiostreams (user_id, uuid, password, manifest_url, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (user_id) DO NOTHING",

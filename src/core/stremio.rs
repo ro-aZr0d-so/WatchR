@@ -20,6 +20,9 @@ use url::Url;
 const CATALOG_TTL: Duration = Duration::from_secs(300);
 const STREAM_TTL: Duration = Duration::from_secs(90);
 const MAX_REDIRECT_HOPS: usize = 10;
+/// Largest JSON body accepted from an addon (manifest, catalog, meta, streams,
+/// subtitles): a broken or hostile addon cannot fill memory.
+pub(crate) const MAX_ADDON_JSON_BYTES: usize = 8 * 1024 * 1024;
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0";
 
 #[derive(Debug, Clone)]
@@ -91,8 +94,7 @@ impl StremioClient {
             return Err(format!("L'addon a répondu HTTP {code}"));
         }
 
-        let raw_json: Value = res
-            .json()
+        let raw_json: Value = json_limited(res)
             .await
             .map_err(|e| format!("JSON manifest invalide : {e}"))?;
         let normalized = normalize_and_validate_manifest(raw_json)?;
@@ -131,8 +133,7 @@ impl StremioClient {
             return Err(format!("HTTP {}", res.status().as_u16()));
         }
 
-        let val: Value = res
-            .json()
+        let val: Value = json_limited(res)
             .await
             .map_err(|e| format!("JSON Stremio invalide : {e}"))?;
 
@@ -214,7 +215,7 @@ impl StremioClient {
                     if !res.status().is_success() {
                         return Vec::new();
                     }
-                    let Ok(val) = res.json::<Value>().await else {
+                    let Ok(val) = json_limited(res).await else {
                         return Vec::new();
                     };
                     parse_catalog_metas(&val, &addon_id)
@@ -293,7 +294,7 @@ impl StremioClient {
                 if !res.status().is_success() {
                     return (idx, url, None);
                 }
-                let Ok(val) = res.json::<Value>().await else {
+                let Ok(val) = json_limited(res).await else {
                     return (idx, url, None);
                 };
                 (idx, url, Some(val))
@@ -455,7 +456,7 @@ impl StremioClient {
                     return (order_idx, addon_id, addon_name, url, Err(msg));
                 }
 
-                let val: Value = match res.json().await {
+                let val: Value = match json_limited(res).await {
                     Ok(v) => v,
                     Err(e) => {
                         let msg = format!("JSON invalide ({e})");
@@ -798,7 +799,7 @@ impl StremioClient {
                 if !res.status().is_success() {
                     return Vec::new();
                 }
-                let Ok(val) = res.json::<Value>().await else {
+                let Ok(val) = json_limited(res).await else {
                     return Vec::new();
                 };
                 parse_subtitle_array(&val)
@@ -903,6 +904,35 @@ pub fn addon_supports_resource(
     }
 
     false
+}
+
+/// Reads at most `max` bytes of the (decompressed) body; more is an error.
+pub(crate) async fn read_limited(
+    mut res: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    let too_big = || {
+        format!(
+            "réponse trop volumineuse (plus de {} Mo)",
+            max / (1024 * 1024)
+        )
+    };
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > max {
+            return Err(too_big());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn json_limited(res: reqwest::Response) -> Result<Value, String> {
+    let body = read_limited(res, MAX_ADDON_JSON_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|e| e.to_string())
 }
 
 fn insert_cache_entry(
@@ -1052,7 +1082,7 @@ async fn check_json_stream_error(res: reqwest::Response) -> Result<(), String> {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
     if is_json {
-        if let Ok(bytes) = res.bytes().await {
+        if let Ok(bytes) = read_limited(res, MAX_ADDON_JSON_BYTES).await {
             if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
                 if let Some(err_txt) = extract_json_error_message(&val) {
                     tracing::warn!(
@@ -1277,6 +1307,29 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].url.as_deref(), Some("https://cdn.example/1.mkv"));
         assert_eq!(parsed[1].info_hash.as_deref(), Some("0123456789abcdef"));
+    }
+
+    #[tokio::test]
+    async fn oversized_addon_bodies_are_refused() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for size in [10usize, 2 * 1024 * 1024] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req).await;
+                // No Content-Length: the limit must hold while streaming.
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&vec![b' '; size]).await;
+            }
+        });
+        let url = format!("http://{addr}/");
+        let small = reqwest::get(&url).await.unwrap();
+        assert_eq!(read_limited(small, 1024 * 1024).await.unwrap().len(), 10);
+        let big = reqwest::get(&url).await.unwrap();
+        assert!(read_limited(big, 1024 * 1024).await.is_err());
     }
 
     #[test]

@@ -7,6 +7,11 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Mutex};
 
 const MAX_DISK_CACHE_BYTES: u64 = 150 * 1024 * 1024;
+/// Posters and backdrops come from third-party addons: cap the download and
+/// the decoded size so a huge or "decompression bomb" image cannot exhaust memory.
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_IMAGE_SIDE: u32 = 8192;
+const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 const DISK_PRUNE_EVERY: usize = 32;
 
 type InFlightSender = broadcast::Sender<Option<DecodedImage>>;
@@ -169,7 +174,9 @@ impl ImageCache {
             if !res.status().is_success() {
                 return None;
             }
-            let data = res.bytes().await.ok()?.to_vec();
+            let data = crate::core::stremio::read_limited(res, MAX_IMAGE_BYTES)
+                .await
+                .ok()?;
             if data.len() <= 5 * 1024 * 1024 {
                 let data_copy = data.clone();
                 let disk_file_write = disk_file.clone();
@@ -231,7 +238,15 @@ fn prune_disk_cache(dir: &Path, max_bytes: u64) {
 }
 
 fn decode_and_resize(bytes: &[u8], max_w: u32, max_h: u32) -> Option<DecodedImage> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let resized = if img.width() > max_w || img.height() > max_h {
         img.resize(max_w, max_h, FilterType::Triangle)
     } else {
@@ -307,6 +322,19 @@ mod tests {
         assert!(!cache.in_flight.lock().unwrap().contains_key(&key));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oversized_images_are_not_decoded() {
+        let encode = |w: u32, h: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(w, h)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        assert!(decode_and_resize(&encode(64, 96), 32, 48).is_some());
+        assert!(decode_and_resize(&encode(MAX_IMAGE_SIDE + 1, 1), 32, 48).is_none());
     }
 
     #[test]

@@ -37,6 +37,9 @@ pub struct AppState {
     pub hub: Arc<hub::Hub>,
     /// Outgoing calls (AIOStreams).
     pub http: reqwest::Client,
+    /// Serialises AIOStreams provisioning: registration and the client's first
+    /// call would otherwise both create a config, leaving one orphaned.
+    pub aiostreams_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -55,6 +58,7 @@ impl AppState {
                 .timeout(std::time::Duration::from_secs(20))
                 .build()
                 .map_err(|e| e.to_string())?,
+            aiostreams_lock: Arc::default(),
         })
     }
 }

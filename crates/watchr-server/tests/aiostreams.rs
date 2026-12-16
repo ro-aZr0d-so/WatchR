@@ -63,8 +63,13 @@ async fn each_account_gets_one_aiostreams_config() {
 
     let (_, again) = call(&app, Method::POST, "/api/me/aiostreams", Some(&token), None).await;
     assert_eq!(again, first, "created once, then reused");
-    // Registration may have created it in the background as well: never twice for one call path.
-    assert!(created.load(Ordering::SeqCst) <= 2);
+    // Registration also provisions it in the background: still a single config.
+    let (a, b) = tokio::join!(
+        call(&app, Method::POST, "/api/me/aiostreams", Some(&token), None),
+        call(&app, Method::POST, "/api/me/aiostreams", Some(&token), None),
+    );
+    assert_eq!((a.1.clone(), b.1), (first.clone(), first));
+    assert_eq!(created.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

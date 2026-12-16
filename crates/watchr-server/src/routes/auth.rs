@@ -167,7 +167,7 @@ pub async fn refresh(
 
     // Claim the token atomically: two concurrent refreshes cannot both succeed.
     let claimed: Option<(i64, String)> = sqlx::query_as(
-        "UPDATE refresh_tokens SET revoked_at = ?1
+        "UPDATE refresh_tokens SET revoked_at = ?1, rotated = 1
          WHERE token_hash = ?2 AND revoked_at IS NULL AND expires_at > ?1
          RETURNING user_id, family_id",
     )
@@ -176,20 +176,23 @@ pub async fn refresh(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((user_id, family)) = claimed else {
-        let replayed: Option<(i64, String)> = sqlx::query_as(
-            "SELECT user_id, family_id FROM refresh_tokens
-             WHERE token_hash = ?1 AND revoked_at IS NOT NULL",
-        )
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((user_id, family)) = replayed {
-            revoke_family(&mut tx, &family).await?;
-            tx.commit().await?;
-            tracing::warn!(user_id, "refresh token replayed: session revoked");
-        }
-        return Err(AppError::Unauthorized);
+    let (user_id, family) = match claimed {
+        Some(claimed) => claimed,
+        None => match replay_within_grace(&mut tx, &hash, now).await? {
+            Replay::Retry(user_id, family) => {
+                // The client lost the previous answer: its unseen successor is
+                // dropped and a fresh pair continues the session.
+                revoke_family(&mut tx, &family).await?;
+                (user_id, family)
+            }
+            Replay::Attack(user_id, family) => {
+                revoke_family(&mut tx, &family).await?;
+                tx.commit().await?;
+                tracing::warn!(user_id, "refresh token replayed: session revoked");
+                return Err(AppError::Unauthorized);
+            }
+            Replay::Unknown => return Err(AppError::Unauthorized),
+        },
     };
 
     let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = ?1")
@@ -203,6 +206,55 @@ pub async fn refresh(
     let tokens = issue_tokens(&mut tx, &state, user_id, role, Some(family)).await?;
     tx.commit().await?;
     Ok(Json(tokens))
+}
+
+/// A token rotated normally and presented again within this delay, while its
+/// session is still alive, is taken as a retry after a lost response, not as
+/// theft. Only once: the retry clears `rotated`, so a second replay (or a
+/// replay of the successor it dropped) still revokes the whole session.
+const REFRESH_GRACE_MS: i64 = 30_000;
+
+enum Replay {
+    Retry(i64, String),
+    Attack(i64, String),
+    Unknown,
+}
+
+async fn replay_within_grace(
+    conn: &mut sqlx::SqliteConnection,
+    hash: &[u8],
+    now: i64,
+) -> AppResult<Replay> {
+    let replayed: Option<(i64, String, i64, bool)> = sqlx::query_as(
+        "SELECT user_id, family_id, revoked_at, rotated FROM refresh_tokens
+         WHERE token_hash = ?1 AND revoked_at IS NOT NULL",
+    )
+    .bind(hash)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((user_id, family, revoked_at, rotated)) = replayed else {
+        return Ok(Replay::Unknown);
+    };
+    // Logout and theft detection revoke the whole family: no token left alive.
+    let alive: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM refresh_tokens
+         WHERE family_id = ?1 AND revoked_at IS NULL AND expires_at > ?2)",
+    )
+    .bind(&family)
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(
+        if rotated && alive && now - revoked_at <= REFRESH_GRACE_MS {
+            sqlx::query("UPDATE refresh_tokens SET rotated = 0 WHERE token_hash = ?1")
+                .bind(hash)
+                .execute(&mut *conn)
+                .await?;
+            Replay::Retry(user_id, family)
+        } else {
+            Replay::Attack(user_id, family)
+        },
+    )
 }
 
 /// Ends the session the refresh token belongs to. Always 204, known token or not.

@@ -626,6 +626,7 @@ impl AppController {
                     .map(|cat| ExplorePage {
                         cat,
                         fetched: 0,
+                        failures: 0,
                         done: false,
                     })
                     .collect(),
@@ -691,11 +692,14 @@ impl AppController {
                 match res {
                     Ok(items) => {
                         page.fetched += items.len();
+                        page.failures = 0;
                         page.done = items.is_empty() || !page.cat.supports_skip;
                         lists.push(items);
                     }
                     Err(e) => {
-                        page.done = true;
+                        // A timeout should not end the catalog: give up after a few in a row.
+                        page.failures += 1;
+                        page.done = page.failures >= MAX_PAGE_FAILURES;
                         if !errors.contains(&e) {
                             errors.push(e);
                         }
@@ -823,8 +827,11 @@ pub(super) struct ExplorePages {
 struct ExplorePage {
     cat: CatalogRef,
     fetched: usize,
+    failures: u8,
     done: bool,
 }
+
+const MAX_PAGE_FAILURES: u8 = 3;
 
 const DEFAULT_GENRES: [&str; 14] = [
     "Tous",

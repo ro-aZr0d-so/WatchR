@@ -91,11 +91,7 @@ impl ServerApi {
             let message = res
                 .json::<ServerError>()
                 .await
-                .map(|e| match e.error.as_str() {
-                    "not_found" => "Introuvable sur le serveur.".to_string(),
-                    "forbidden" => "Action réservée à l'admin du serveur.".to_string(),
-                    _ => e.message,
-                })
+                .map(|e| french_error(&e.error, &e.message))
                 .unwrap_or_else(|_| format!("Erreur HTTP {}", status.as_u16()));
             return Err(ApiError::Message(message));
         }
@@ -288,6 +284,33 @@ impl ServerApi {
     }
 }
 
+/// The server answers in English (`code`, `message`): what the user reads is French.
+fn french_error(code: &str, message: &str) -> String {
+    let text = match (code, message) {
+        ("not_found", _) => "Introuvable sur le serveur.",
+        ("forbidden", _) => "Action réservée à l'admin du serveur.",
+        ("rate_limited", _) => "Trop de tentatives, réessaie dans une minute.",
+        ("internal", _) => "Erreur interne du serveur WatchR.",
+        (_, "username already taken") => "Ce pseudo est déjà pris.",
+        (_, "you are already friends") => "Vous êtes déjà amis.",
+        (_, "request already sent") => "Demande d'ami déjà envoyée.",
+        (_, "you cannot add yourself") => "Tu ne peux pas t'ajouter toi-même.",
+        (_, "you cannot block yourself") => "Tu ne peux pas te bloquer toi-même.",
+        (_, "invalid, used or expired invite code") => {
+            "Code d'invitation invalide, déjà utilisé ou expiré."
+        }
+        (_, m) if m.starts_with("username:") => {
+            "Pseudo : 3 à 24 caractères parmi lettres, chiffres, « _ », « - » et « . »."
+        }
+        (_, m) if m.starts_with("password:") => "Mot de passe : 8 à 256 caractères.",
+        (_, m) if m.starts_with("bio:") => "Bio : 280 caractères au maximum.",
+        (_, m) if m.starts_with("message:") => "Message : 280 caractères au maximum.",
+        ("conflict", _) => "Action impossible : conflit avec l'état du serveur.",
+        _ => "Données refusées par le serveur WatchR.",
+    };
+    text.to_string()
+}
+
 /// `ws(s)://…/ws` for a normalized `http(s)://` base URL.
 pub fn ws_url(base: &str) -> Option<String> {
     base.strip_prefix("https://")
@@ -312,6 +335,22 @@ fn network_error(err: reqwest::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_errors_are_shown_in_french() {
+        assert_eq!(
+            french_error("conflict", "username already taken"),
+            "Ce pseudo est déjà pris."
+        );
+        assert_eq!(
+            french_error("bad_request", "password: 8-256 characters"),
+            "Mot de passe : 8 à 256 caractères."
+        );
+        assert_eq!(
+            french_error("bad_request", "something new"),
+            "Données refusées par le serveur WatchR."
+        );
+    }
 
     #[test]
     fn base_url_is_normalized_and_checked() {
