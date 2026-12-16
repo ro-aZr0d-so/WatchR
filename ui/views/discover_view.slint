@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { CatalogRailData, MediaCardData } from "../types.slint";
+import { HeroExtraData, CatalogRailData, MediaCardData } from "../types.slint";
 import { HeroBanner } from "../components/hero_banner.slint";
 import { MediaCard } from "../components/media_card.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
@@ -12,8 +12,9 @@ export component DiscoverView inherits Rectangle {
     in property <int> hero-count: 0;
     in property <bool> show-spotlight: true;
     in property <int> hero-index: 0;
-    in property <string> hero-details;
     in property <bool> hero-in-library: false;
+    in property <HeroExtraData> hero-extra;
+    callback hero-toggle-watched();
     callback hero-goto(int);
     callback hero-toggle-library();
     callback hero-trailer(int);
@@ -51,8 +52,9 @@ export component DiscoverView inherits Rectangle {
                 has-backdrop: root.has-hero-backdrop;
                 count: root.hero-count;
                 index: root.hero-index;
-                details: root.hero-details;
                 in-library: root.hero-in-library;
+                extra: root.hero-extra;
+                toggle-watched => { root.hero-toggle-watched(); }
                 goto(i) => { root.hero-goto(i); }
                 toggle-library => { root.hero-toggle-library(); }
                 trailer => { root.hero-trailer(root.hero-index); }

@@ -149,27 +149,44 @@ impl AppController {
             .map(|s| s.is_in_library(&meta.media_type, &meta.id))
             .unwrap_or(false);
         let card_meta = meta.clone();
-        let genres = meta
-            .genres
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let details = [meta.runtime.clone().unwrap_or_default(), genres]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("   ");
+        let runtime = meta.runtime.clone().unwrap_or_default();
+        let genres = meta.genres.clone();
+        let watched = meta.media_type == "movie" && self.is_movie_watched(&meta.id);
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_hero_item(catalog_meta_to_card(&card_meta));
                 ui.set_hero_index(idx);
-                ui.set_hero_details(details.into());
+                ui.set_hero_extra(crate::HeroExtraData {
+                    runtime: runtime.into(),
+                    genres: string_model(&genres),
+                    watched,
+                    logo: slint::Image::default(),
+                    has_logo: false,
+                });
                 ui.set_hero_in_library(in_lib);
             }
         });
+        if let Some(logo_url) = meta.logo.clone().filter(|u| !u.is_empty()) {
+            let ctrl = Arc::clone(self);
+            self.rt.spawn(async move {
+                let Some(decoded) = ctrl.images.fetch_or_load(&logo_url, 840, 260).await else {
+                    return;
+                };
+                if ctrl.hero_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                let weak = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        let mut extra = ui.get_hero_extra();
+                        extra.logo = decoded_to_slint_image(&decoded);
+                        extra.has_logo = true;
+                        ui.set_hero_extra(extra);
+                    }
+                });
+            });
+        }
         let Some(bg_url) = meta.background.clone().or_else(|| meta.poster.clone()) else {
             return;
         };

@@ -17,6 +17,15 @@ export struct MediaCardData {
     resume-seconds: float,
 }
 
+// Spotlight details loaded alongside the hero card.
+export struct HeroExtraData {
+    runtime: string,
+    genres: [string],
+    watched: bool,
+    logo: image,
+    has-logo: bool,
+}
+
 export struct CatalogRailData {
     title: string,
     subtitle: string,

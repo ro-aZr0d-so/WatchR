@@ -5,6 +5,7 @@ mod catalog;
 mod continue_watching;
 mod deep_link;
 mod detail;
+mod nav_history;
 mod playback;
 mod realtime;
 mod self_update;
@@ -260,6 +261,7 @@ pub struct AppController {
     pub(super) rt: tokio::runtime::Handle,
     pub(super) ui_weak: slint::Weak<MainWindow>,
     pub(super) previous_page: Mutex<String>,
+    pub(super) nav: Mutex<nav_history::NavHistory>,
     pub(super) detail: Mutex<Option<DetailContext>>,
     pub(super) active_session: Mutex<Option<ActiveMediaSession>>,
     pub(super) last_open_request: Mutex<Option<MpvOpenRequest>>,
@@ -316,6 +318,7 @@ impl AppController {
             rt,
             ui_weak: ui.as_weak(),
             previous_page: Mutex::new("discover".into()),
+            nav: Mutex::new(nav_history::NavHistory::new("discover")),
             detail: Mutex::new(None),
             active_session: Mutex::new(None),
             last_open_request: Mutex::new(None),
@@ -610,6 +613,11 @@ impl AppController {
                 if c.preview.lock().is_ok_and(|p| p.media_id == media_id) {
                     ui.set_explore_preview_watched(watched);
                 }
+                if ui.get_hero_item().id == media_id.as_str() {
+                    let mut extra = ui.get_hero_extra();
+                    extra.watched = watched;
+                    ui.set_hero_extra(extra);
+                }
             });
             ctrl.refresh_local_views();
             ctrl.show_toast(if watched {
@@ -754,6 +762,16 @@ impl AppController {
         self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
         self.hydrate_list_urls(history_urls, CardTarget::History);
         self.resolve_up_next(up_next);
+    }
+}
+
+impl AppController {
+    /// Stops the detail page's pending stream work before showing another page.
+    pub(super) fn leave_detail(&self, ui: &MainWindow) {
+        self.detail_gen.fetch_add(1, Ordering::AcqRel);
+        let _ = self.cancel_streams_task();
+        let _ = self.cancel_stream_open_task();
+        ui.set_detail_resolving_stream(false);
     }
 }
 

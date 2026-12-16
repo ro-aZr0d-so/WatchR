@@ -5,6 +5,7 @@ import {
     CatalogRailData,
     EpisodeItemData,
     MediaCardData,
+    HeroExtraData,
     PlayerStateData,
     FriendItemData,
     PartyChatData,
@@ -26,6 +27,7 @@ import { PlayerView } from "views/player_view.slint";
 import { AddonsView } from "views/addons_view.slint";
 import { SettingsView } from "views/settings_view.slint";
 import { LoginView } from "views/login_view.slint";
+import { SocialView } from "views/social_view.slint";
 import { WatchrButton } from "components/watchr_input.slint";
 
 export component MainWindow inherits Window {
@@ -50,6 +52,11 @@ export component MainWindow inherits Window {
     callback party-decline();
     callback party-leave();
     in-out property <bool> show-login: false;
+    in-out property <bool> nav-can-back: false;
+    in-out property <bool> nav-can-forward: false;
+    callback nav-back();
+    callback nav-forward();
+    callback page-changed(string);
     callback server-skip-login();
     callback show-toast(string);
     in-out property <string> settings-section: "interface";
@@ -81,8 +88,9 @@ export component MainWindow inherits Window {
     in-out property <bool> has-hero-backdrop: false;
     in-out property <int> hero-count: 0;
     in-out property <int> hero-index: 0;
-    in-out property <string> hero-details;
     in-out property <bool> hero-in-library: false;
+    in-out property <HeroExtraData> hero-extra;
+    callback hero-toggle-watched();
     in-out property <[MediaCardData]> continue-items;
     in-out property <[CatalogRailData]> discover-rails;
     in-out property <bool> discover-loading: false;
@@ -250,6 +258,7 @@ export component MainWindow inherits Window {
         if (root.current-page != "explore" && root.current-page != "library") {
             main-focus.focus();
         }
+        root.page-changed(root.current-page);
     }
 
     public function restore-focus() {
@@ -289,16 +298,6 @@ export component MainWindow inherits Window {
                     libmpv-ready: root.settings.libmpv-available;
                     compact: compact;
                     navigate(p) => { root.navigate(p); }
-                    account-name: root.server.connected ? root.server.username : "";
-                    account-initial: root.server.initial;
-                    account-clicked => {
-                        if root.server.connected {
-                            root.settings-section = "server";
-                            root.navigate("settings");
-                        } else {
-                            root.show-login = true;
-                        }
-                    }
                 }
 
                 VerticalLayout {
@@ -306,12 +305,33 @@ export component MainWindow inherits Window {
 
                     TopBar {
                         libmpv-ready: root.settings.libmpv-available;
-                        can-go-back: root.current-page == "detail";
+                        can-back: root.nav-can-back;
+                        can-forward: root.nav-can-forward;
                         compact: compact;
                         phone: phone;
                         is-fullscreen: root.is-fullscreen;
-                        go-back => { root.detail-back(); }
+                        sync-state: !root.server.connected ? "off"
+                            : root.server.busy ? "busy"
+                            : root.server.status-message != "" ? "error" : "ok";
+                        sync-detail: root.server.status-message != "" ? root.server.status-message
+                            : root.server.last-sync != "" ? root.server.last-sync : root.server.friend-code;
+                        account-name: root.server.connected ? root.server.username : "";
+                        account-initial: root.server.initial;
+                        friends-active: root.current-page == "social";
+                        go-back => { root.nav-back(); }
+                        go-forward => { root.nav-forward(); }
                         toggle-fullscreen => { root.player-toggle-fullscreen(); }
+                        sync-clicked => {
+                            if root.server.connected {
+                                root.server-sync();
+                            } else {
+                                root.show-login = true;
+                            }
+                        }
+                        open-friends => { root.navigate("social"); }
+                        open-settings => { root.navigate("settings"); }
+                        open-login => { root.show-login = true; }
+                        logout => { root.server-disconnect(); }
                         search(q) => {
                             root.explore-query = q;
                             root.navigate("explore");
@@ -415,8 +435,9 @@ export component MainWindow inherits Window {
                             hero-count: root.hero-count;
                             show-spotlight: root.settings.show-spotlight;
                             hero-index: root.hero-index;
-                            hero-details: root.hero-details;
                             hero-in-library: root.hero-in-library;
+                            hero-extra: root.hero-extra;
+                            hero-toggle-watched => { root.hero-toggle-watched(); }
                             hero-goto(i) => { root.hero-goto(i); }
                             hero-toggle-library => { root.hero-toggle-library(); }
                             hero-trailer(i) => { root.hero-trailer(i); }
@@ -479,6 +500,17 @@ export component MainWindow inherits Window {
                             open-detail(m) => { root.open-detail(m); }
                             resume-play(m) => { root.resume-play(m); }
                             clear-history => { root.clear-history(); }
+                        }
+
+                        if root.current-page == "social": SocialView {
+                            width: parent.width;
+                            height: parent.height;
+                            connected: root.server.connected;
+                            open-login => { root.show-login = true; }
+                            open-server-settings => {
+                                root.settings-section = "server";
+                                root.navigate("settings");
+                            }
                         }
 
                         if root.current-page == "calendar": CalendarView {

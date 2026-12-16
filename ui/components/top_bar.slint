@@ -1,17 +1,95 @@
 import { Theme } from "../theme.slint";
 
+component RoundButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <length> size: 38px;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: self.height / 2;
+    background: root.active ? #f2542628 : (t.has-hover && root.enabled ? Theme.bg-hover : Theme.bg-surface);
+    opacity: root.enabled ? 1.0 : 0.4;
+    Image {
+        source: root.icon;
+        width: root.size * 0.45;
+        height: root.size * 0.45;
+        colorize: root.active ? Theme.accent-hover : Theme.text-primary;
+    }
+    t := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
+component MenuEntry inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 10px;
+    background: t.has-hover ? Theme.bg-hover : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            colorize: root.danger ? #fca5a5 : Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            color: root.danger ? #fca5a5 : Theme.text-primary;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
 export component TopBar inherits Rectangle {
     in property <bool> libmpv-ready: true;
-    in property <bool> can-go-back: false;
+    in property <bool> can-back: false;
+    in property <bool> can-forward: false;
     in property <bool> compact: false;
     in property <bool> phone: false;
     in property <bool> is-fullscreen: false;
+    // off (no server account) | ok | busy | error
+    in property <string> sync-state: "off";
+    in property <string> sync-detail;
+    in property <string> account-name;
+    in property <string> account-initial;
+    in property <bool> friends-active: false;
     in-out property <string> query;
     callback search(string);
     callback go-back();
+    callback go-forward();
     callback toggle-fullscreen();
+    callback sync-clicked();
+    callback open-friends();
+    callback open-settings();
+    callback open-login();
+    callback logout();
 
     property <bool> tight: root.width < 760px;
+    property <length> btn: root.phone ? 34px : (root.compact ? 36px : 40px);
 
     height: root.phone ? 56px : (root.compact ? 64px : 76px);
     background: transparent;
@@ -32,43 +110,207 @@ export component TopBar inherits Rectangle {
         padding-right: root.phone ? 10px : (root.tight ? 14px : (root.width < 1080px ? 24px : 44px));
         spacing: root.phone ? 8px : (root.tight ? 10px : 18px);
 
-        HorizontalLayout {
-            spacing: 8px;
+        // History + logo
+        left-group := HorizontalLayout {
+            spacing: root.phone ? 4px : 8px;
             alignment: start;
-
-            if root.can-go-back: Rectangle {
+            RoundButton {
                 y: (parent.height - self.height) / 2;
-                width: root.phone ? 34px : (root.compact ? 38px : 42px);
-                height: root.phone ? 34px : (root.compact ? 38px : 42px);
-                border-radius: self.height / 2;
-                background: back-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
-                Image {
-                    source: @image-url("../../assets/icons/chevron-left.svg");
-                    width: 17px;
-                    height: 17px;
-                    colorize: Theme.text-primary;
-                }
-                back-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.go-back(); }
-                }
-                accessible-role: button;
-                accessible-label: "Retour";
+                size: root.btn;
+                icon: @image-url("../../assets/icons/chevron-left.svg");
+                label: "Page précédente";
+                enabled: root.can-back;
+                clicked => { root.go-back(); }
             }
-
-            if !root.phone || !root.can-go-back: HorizontalLayout {
-                spacing: 0px;
-                Text { text: "W"; color: Theme.accent; font-size: root.phone ? 19px : (root.compact ? 20px : 22px); font-weight: 900; vertical-alignment: center; }
-                if root.width >= 620px: Text { text: "atchR"; color: Theme.text-primary; font-size: root.compact ? 18px : 20px; font-weight: 800; vertical-alignment: center; }
+            if !root.phone: RoundButton {
+                y: (parent.height - self.height) / 2;
+                size: root.btn;
+                icon: @image-url("../../assets/icons/chevron-right.svg");
+                label: "Page suivante";
+                enabled: root.can-forward;
+                clicked => { root.go-forward(); }
+            }
+            if root.width >= 520px: HorizontalLayout {
+                padding-left: 6px;
+                Text { text: "W"; color: Theme.accent; font-size: root.compact ? 20px : 22px; font-weight: 900; vertical-alignment: center; }
+                if root.width >= 900px: Text { text: "atchR"; color: Theme.text-primary; font-size: root.compact ? 18px : 20px; font-weight: 800; vertical-alignment: center; }
             }
         }
 
-        // Search pill
-        Rectangle {
-            y: (parent.height - self.height) / 2;
-            horizontal-stretch: 1;
-            min-width: 100px;
-            max-width: 720px;
+        Rectangle { horizontal-stretch: 1; }
+
+        // Status + actions
+        right-group := HorizontalLayout {
+            alignment: end;
+            spacing: root.phone ? 4px : 8px;
+
+            if !root.libmpv-ready: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: root.tight ? 26px : (badge.preferred-width + 24px);
+                height: root.phone ? 26px : 32px;
+                border-radius: self.height / 2;
+                background: #ef44441f;
+                border-width: 1px;
+                border-color: #ef444455;
+                badge := Text {
+                    text: root.tight ? "●" : (root.compact ? "● Absent" : "● libmpv absent");
+                    color: #f87171;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+            }
+
+            sync := Rectangle {
+                property <color> tone: root.sync-state == "ok" ? #22c55e
+                    : root.sync-state == "busy" ? #fbbf24
+                    : root.sync-state == "error" ? #f87171
+                    : Theme.text-muted;
+                y: (parent.height - self.height) / 2;
+                width: root.tight ? 30px : (sync-txt.preferred-width + 40px);
+                height: root.phone ? 28px : 32px;
+                border-radius: self.height / 2;
+                background: sync-touch.has-hover ? self.tone.with-alpha(0.22) : self.tone.with-alpha(0.12);
+                border-width: 1px;
+                border-color: self.tone.with-alpha(0.45);
+                HorizontalLayout {
+                    padding-left: root.tight ? 0px : 12px;
+                    padding-right: root.tight ? 0px : 12px;
+                    spacing: 6px;
+                    alignment: center;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: sync.tone;
+                    }
+                    sync-txt := Text {
+                        visible: !root.tight;
+                        text: root.sync-state == "ok" ? "Synchronisé"
+                            : root.sync-state == "busy" ? "Synchronisation…"
+                            : root.sync-state == "error" ? "Erreur de synchro"
+                            : "Hors ligne";
+                        color: sync.tone;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                sync-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.sync-clicked(); }
+                }
+                accessible-role: button;
+                accessible-label: root.sync-state == "off" ? "Se connecter pour synchroniser" : "Synchroniser maintenant";
+            }
+
+            if !root.phone: RoundButton {
+                y: (parent.height - self.height) / 2;
+                size: root.btn;
+                icon: root.is-fullscreen ? @image-url("../../assets/icons/minimize.svg") : @image-url("../../assets/icons/maximize.svg");
+                label: root.is-fullscreen ? "Quitter le plein écran (F11)" : "Plein écran (F11)";
+                active: root.is-fullscreen;
+                clicked => { root.toggle-fullscreen(); }
+            }
+            RoundButton {
+                y: (parent.height - self.height) / 2;
+                size: root.btn;
+                icon: @image-url("../../assets/icons/users.svg");
+                label: "Amis et Watch Party";
+                active: root.friends-active;
+                clicked => { root.open-friends(); }
+            }
+
+            avatar := Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: root.btn;
+                height: root.btn;
+                border-radius: self.height / 2;
+                background: root.account-name != "" ? Theme.accent : Theme.bg-surface;
+                border-width: 2px;
+                border-color: av-touch.has-hover ? Theme.accent-hover : Theme.border-strong;
+                Text {
+                    text: root.account-name != "" ? root.account-initial : "?";
+                    color: root.account-name != "" ? #ffffff : Theme.text-muted;
+                    font-size: 14px;
+                    font-weight: 800;
+                }
+                av-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { menu.show(); }
+                }
+                accessible-role: button;
+                accessible-label: "Menu du compte";
+
+                menu := PopupWindow {
+                    x: avatar.width - self.width;
+                    y: avatar.height + 8px;
+                    width: 230px;
+                    height: menu-col.preferred-height;
+                    close-policy: close-on-click-outside;
+
+                    Rectangle {
+                        border-radius: 14px;
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #00000099;
+                    }
+                    menu-col := VerticalLayout {
+                        padding: 6px;
+                        spacing: 2px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 2px;
+                            Text {
+                                text: root.account-name != "" ? root.account-name : "Non connecté";
+                                color: Theme.text-primary;
+                                font-size: 15px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.account-name != "" ? root.sync-detail : "Tout reste sur cet appareil.";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        if root.account-name != "": MenuEntry {
+                            label: "Mon profil et mes amis";
+                            icon: @image-url("../../assets/icons/users.svg");
+                            clicked => { menu.close(); root.open-friends(); }
+                        }
+                        MenuEntry {
+                            label: "Paramètres";
+                            icon: @image-url("../../assets/icons/settings.svg");
+                            clicked => { menu.close(); root.open-settings(); }
+                        }
+                        if root.account-name == "": MenuEntry {
+                            label: "Se connecter";
+                            icon: @image-url("../../assets/icons/log-out.svg");
+                            clicked => { menu.close(); root.open-login(); }
+                        }
+                        if root.account-name != "": MenuEntry {
+                            label: "Se déconnecter";
+                            icon: @image-url("../../assets/icons/log-out.svg");
+                            danger: true;
+                            clicked => { menu.close(); root.logout(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Search pill, truly centred: as wide as the space left by the larger side group allows.
+    property <length> side: Math.max(left-group.preferred-width, right-group.preferred-width) + (root.tight ? 14px : (root.width < 1080px ? 24px : 44px)) + 12px;
+    Rectangle {
+        width: Math.clamp(root.width - 2 * root.side, 90px, 640px);
+        x: Math.max(left-group.preferred-width + 20px, (root.width - self.width) / 2);
+        y: (root.height - self.height) / 2;
             height: root.phone ? 38px : (root.compact ? 42px : 48px);
             border-radius: self.height / 2;
             background: Theme.bg-surface;
@@ -106,47 +348,4 @@ export component TopBar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-
-        // Player warning (only when libmpv is missing) + fullscreen
-        HorizontalLayout {
-            alignment: end;
-            spacing: root.phone ? 4px : 8px;
-            if !root.libmpv-ready: Rectangle {
-                y: (parent.height - self.height) / 2;
-                width: root.tight ? 26px : (badge.preferred-width + 24px);
-                height: root.phone ? 26px : 32px;
-                border-radius: self.height / 2;
-                background: #ef44441f;
-                border-width: 1px;
-                border-color: #ef444455;
-                badge := Text {
-                    text: root.tight ? "●" : (root.compact ? "● Absent" : "● libmpv absent");
-                    color: #f87171;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-            }
-            Rectangle {
-                y: (parent.height - self.height) / 2;
-                width: root.phone ? 34px : 38px;
-                height: root.phone ? 34px : 38px;
-                border-radius: self.height / 2;
-                background: root.is-fullscreen ? #f2542628 : (fs-touch.has-hover ? Theme.bg-hover : transparent);
-                Image {
-                    source: root.is-fullscreen
-                        ? @image-url("../../assets/icons/minimize.svg")
-                        : @image-url("../../assets/icons/maximize.svg");
-                    width: root.phone ? 16px : 18px;
-                    height: root.phone ? 16px : 18px;
-                    colorize: root.is-fullscreen ? Theme.accent-hover : Theme.text-secondary;
-                }
-                fs-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggle-fullscreen(); }
-                }
-                accessible-role: button;
-                accessible-label: root.is-fullscreen ? "Quitter le plein écran (F11)" : "Plein écran (F11)";
-            }
-        }
-    }
 }

@@ -170,17 +170,55 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
+            ui.on_page_changed(move |page| {
+                let mut nav = ctrl.nav.lock().unwrap_or_else(|e| e.into_inner());
+                nav.visit(page.as_str());
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_nav_can_back(nav.can_back());
+                    ui.set_nav_can_forward(nav.can_forward());
+                }
+            });
+            for forward in [false, true] {
+                let ctrl = Arc::clone(self);
+                let weak = ui.as_weak();
+                let go = move || {
+                    let target = {
+                        let mut nav = ctrl.nav.lock().unwrap_or_else(|e| e.into_inner());
+                        if forward {
+                            nav.forward()
+                        } else {
+                            nav.back()
+                        }
+                    };
+                    let (Some(target), Some(ui)) = (target, weak.upgrade()) else {
+                        return;
+                    };
+                    if ui.get_current_page() == "detail" {
+                        ctrl.leave_detail(&ui);
+                    }
+                    // page-changed then records it as the current entry (no-op visit).
+                    ui.set_current_page(target.into());
+                };
+                if forward {
+                    ui.on_nav_forward(go);
+                } else {
+                    ui.on_nav_back(go);
+                }
+            }
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_detail_back(move || {
-                ctrl.detail_gen.fetch_add(1, Ordering::AcqRel);
-                let _ = ctrl.cancel_streams_task();
-                let _ = ctrl.cancel_stream_open_task();
+                if let Some(ui) = weak.upgrade() {
+                    ctrl.leave_detail(&ui);
+                }
                 let target = ctrl
                     .previous_page
                     .lock()
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| "discover".into());
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_detail_resolving_stream(false);
                     ui.set_current_page(target.into());
                 }
             });
@@ -354,6 +392,15 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_hero_toggle_watched({
+                let ctrl = Arc::clone(&ctrl);
+                let weak = ui.as_weak();
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ctrl.set_movie_watched(&ui.get_hero_item(), !ui.get_hero_extra().watched);
+                    }
+                }
+            });
             ui.on_hero_trailer(move |idx| {
                 let yt = ctrl.hero_items.lock().ok().and_then(|h| {
                     h.get(idx.max(0) as usize).and_then(|m| {
