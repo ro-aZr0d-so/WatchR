@@ -234,21 +234,30 @@ pub async fn push(
         }
     }
     if let Some(addons) = req.addons {
-        let seq = next_seq(&mut tx).await?;
-        let applied = sqlx::query(
-            "INSERT INTO user_addons (user_id, data, updated_at, server_seq) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (user_id) DO UPDATE SET
-                data = excluded.data, updated_at = excluded.updated_at, server_seq = excluded.server_seq
-             WHERE excluded.updated_at > user_addons.updated_at",
-        )
-        .bind(user.id)
-        .bind(&addons.data)
-        .bind(addons.updated_at)
-        .bind(seq)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
+        let existing_updated: Option<i64> =
+            sqlx::query_scalar("SELECT updated_at FROM user_addons WHERE user_id = ?1")
+                .bind(user.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let applied = if existing_updated.is_some_and(|cur| cur >= addons.updated_at) {
+            false
+        } else {
+            let seq = next_seq(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO user_addons (user_id, data, updated_at, server_seq) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (user_id) DO UPDATE SET
+                    data = excluded.data, updated_at = excluded.updated_at, server_seq = excluded.server_seq
+                 WHERE excluded.updated_at > user_addons.updated_at",
+            )
+            .bind(user.id)
+            .bind(&addons.data)
+            .bind(addons.updated_at)
+            .bind(seq)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1
+        };
         if applied {
             res.applied += 1;
         } else {
@@ -282,6 +291,16 @@ async fn upsert_history(
     user_id: i64,
     item: &HistoryItem,
 ) -> AppResult<bool> {
+    let existing_updated: Option<i64> = sqlx::query_scalar(
+        "SELECT updated_at FROM watch_history WHERE user_id = ?1 AND item_key = ?2",
+    )
+    .bind(user_id)
+    .bind(&item.item_key)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if existing_updated.is_some_and(|cur| cur >= item.updated_at) {
+        return Ok(false);
+    }
     let seq = next_seq(conn).await?;
     let done = sqlx::query(
         "INSERT INTO watch_history (user_id, item_key, media_id, media_type, season, episode, name,
@@ -323,6 +342,15 @@ async fn upsert_watchlist(
     user_id: i64,
     item: &WatchlistItem,
 ) -> AppResult<bool> {
+    let existing_updated: Option<i64> =
+        sqlx::query_scalar("SELECT updated_at FROM watchlist WHERE user_id = ?1 AND item_key = ?2")
+            .bind(user_id)
+            .bind(&item.item_key)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if existing_updated.is_some_and(|cur| cur >= item.updated_at) {
+        return Ok(false);
+    }
     let seq = next_seq(conn).await?;
     let done = sqlx::query(
         "INSERT INTO watchlist (user_id, item_key, media_id, media_type, name, poster, deleted,

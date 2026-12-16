@@ -138,3 +138,33 @@ async fn strangers_cannot_be_invited_and_bad_rooms_are_reported() {
     ws_send(&mut host, json!({"type": "nope"})).await;
     assert_eq!(expect(&mut host, "error").await["code"], "bad_message");
 }
+
+#[tokio::test]
+async fn room_created_mid_playback_preserves_host_position_and_playing_state() {
+    let p = pair(true).await;
+    let mut host = ws_connect(p.addr, &p.admin_token).await;
+    let mut guest = ws_connect(p.addr, &p.neo_token).await;
+
+    ws_send(
+        &mut host,
+        json!({"type": "room:create", "data": {
+            "media": {"media_id": "tt0133093", "media_type": "movie", "name": "The Matrix"},
+            "position_secs": 1500.0,
+            "playing": true
+        }}),
+    )
+    .await;
+    let state = expect(&mut host, "room:state").await;
+    let code = state["code"].as_str().unwrap().to_string();
+    assert_eq!(state["playing"], true);
+    assert!(state["position_secs"].as_f64().unwrap() >= 1500.0);
+
+    ws_send(
+        &mut guest,
+        json!({"type": "room:join", "data": {"code": code}}),
+    )
+    .await;
+    let joined = expect(&mut guest, "room:state").await;
+    assert_eq!(joined["playing"], true);
+    assert!(joined["position_secs"].as_f64().unwrap() >= 1500.0);
+}

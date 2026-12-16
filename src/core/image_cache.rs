@@ -14,7 +14,7 @@ const MAX_IMAGE_SIDE: u32 = 8192;
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 const DISK_PRUNE_EVERY: usize = 32;
 
-type InFlightSender = broadcast::Sender<Option<DecodedImage>>;
+type InFlightSender = broadcast::Sender<Option<Arc<DecodedImage>>>;
 type InFlightMap = Arc<std::sync::Mutex<HashMap<String, InFlightSender>>>;
 
 struct InFlightGuard {
@@ -40,7 +40,7 @@ pub struct DecodedImage {
 pub struct ImageCache {
     client: reqwest::Client,
     disk_dir: PathBuf,
-    mem: Mutex<HashMap<String, DecodedImage>>,
+    mem: Mutex<HashMap<String, Arc<DecodedImage>>>,
     order: Mutex<Vec<String>>,
     in_flight: InFlightMap,
     max_entries: usize,
@@ -79,16 +79,47 @@ impl ImageCache {
         format!("{max_w}x{max_h}:{url}")
     }
 
-    fn disk_path(&self, key: &str) -> PathBuf {
+    /// Disk files store undecoded source bytes keyed by URL alone so different target sizes share one download.
+    fn disk_path(&self, url: &str) -> PathBuf {
         let mut h: u64 = 0xcbf29ce484222325;
-        for b in key.as_bytes() {
+        for b in url.as_bytes() {
             h ^= *b as u64;
             h = h.wrapping_mul(0x100000001b3);
         }
         self.disk_dir.join(format!("{h:016x}.img"))
     }
 
-    pub async fn fetch_or_load(&self, url: &str, max_w: u32, max_h: u32) -> Option<DecodedImage> {
+    async fn mem_get_lru(&self, key: &str) -> Option<Arc<DecodedImage>> {
+        let mem = self.mem.lock().await;
+        let hit = mem.get(key).cloned()?;
+        let mut order = self.order.lock().await;
+        if let Some(pos) = order.iter().position(|k| k == key) {
+            let k = order.remove(pos);
+            order.push(k);
+        }
+        Some(hit)
+    }
+
+    async fn mem_insert_lru(&self, key: String, img: Arc<DecodedImage>) {
+        let mut mem = self.mem.lock().await;
+        let mut order = self.order.lock().await;
+        if let Some(pos) = order.iter().position(|k| k == &key) {
+            order.remove(pos);
+        }
+        order.push(key.clone());
+        mem.insert(key, img);
+        while order.len() > self.max_entries {
+            let oldest = order.remove(0);
+            mem.remove(&oldest);
+        }
+    }
+
+    pub async fn fetch_or_load(
+        &self,
+        url: &str,
+        max_w: u32,
+        max_h: u32,
+    ) -> Option<Arc<DecodedImage>> {
         let trimmed = url.trim();
         if trimmed.is_empty()
             || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
@@ -98,13 +129,13 @@ impl ImageCache {
         let key = Self::cache_key(trimmed, max_w, max_h);
 
         for _ in 0..3 {
-            if let Some(hit) = self.mem.lock().await.get(&key).cloned() {
+            if let Some(hit) = self.mem_get_lru(&key).await {
                 return Some(hit);
             }
 
             enum FlightRole {
                 Leader(InFlightGuard),
-                Follower(broadcast::Receiver<Option<DecodedImage>>),
+                Follower(broadcast::Receiver<Option<Arc<DecodedImage>>>),
             }
 
             let role = {
@@ -131,19 +162,13 @@ impl ImageCache {
                     Err(_) => continue,
                 },
                 FlightRole::Leader(guard) => {
-                    let result = self.load_and_decode(trimmed, &key, max_w, max_h).await;
+                    let result = self
+                        .load_and_decode(trimmed, max_w, max_h)
+                        .await
+                        .map(Arc::new);
 
                     if let Some(ref img) = result {
-                        let mut mem = self.mem.lock().await;
-                        let mut order = self.order.lock().await;
-                        if !mem.contains_key(&key) {
-                            order.push(key.clone());
-                        }
-                        mem.insert(key, img.clone());
-                        while order.len() > self.max_entries {
-                            let oldest = order.remove(0);
-                            mem.remove(&oldest);
-                        }
+                        self.mem_insert_lru(key, Arc::clone(img)).await;
                     }
 
                     let _ = guard.tx.send(result.clone());
@@ -156,14 +181,8 @@ impl ImageCache {
         None
     }
 
-    async fn load_and_decode(
-        &self,
-        url: &str,
-        key: &str,
-        max_w: u32,
-        max_h: u32,
-    ) -> Option<DecodedImage> {
-        let disk_file = self.disk_path(key);
+    async fn load_and_decode(&self, url: &str, max_w: u32, max_h: u32) -> Option<DecodedImage> {
+        let disk_file = self.disk_path(url);
         let disk_file_read = disk_file.clone();
         let bytes = if let Ok(Ok(existing)) =
             tokio::task::spawn_blocking(move || std::fs::read(&disk_file_read)).await
@@ -179,19 +198,26 @@ impl ImageCache {
                 .ok()?;
             if data.len() <= 5 * 1024 * 1024 {
                 let data_copy = data.clone();
-                let disk_file_write = disk_file.clone();
                 let disk_dir = self.disk_dir.clone();
                 let max_disk_bytes = self.max_disk_bytes;
-                let should_prune = self
-                    .disk_writes
-                    .fetch_add(1, Ordering::Relaxed)
-                    .is_multiple_of(DISK_PRUNE_EVERY);
-                let _ = tokio::task::spawn_blocking(move || {
-                    if std::fs::write(&disk_file_write, &data_copy).is_ok() && should_prune {
-                        prune_disk_cache(&disk_dir, max_disk_bytes);
+                let write_seq = self.disk_writes.fetch_add(1, Ordering::Relaxed);
+                let should_prune = write_seq.is_multiple_of(DISK_PRUNE_EVERY);
+                tokio::task::spawn_blocking(move || {
+                    let tmp = disk_file.with_extension(format!(
+                        "part.{}.{}",
+                        std::process::id(),
+                        write_seq
+                    ));
+                    if std::fs::write(&tmp, &data_copy).is_ok() {
+                        if std::fs::rename(&tmp, &disk_file).is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                            return;
+                        }
+                        if should_prune {
+                            prune_disk_cache(&disk_dir, max_disk_bytes);
+                        }
                     }
-                })
-                .await;
+                });
             }
             data
         };
@@ -309,11 +335,11 @@ mod tests {
                 key: key.clone(),
                 tx,
             };
-            let img = DecodedImage {
+            let img = Arc::new(DecodedImage {
                 width: 1,
                 height: 1,
                 rgba: vec![255, 0, 0, 255],
-            };
+            });
             let _ = guard.tx.send(Some(img));
             rx
         };
@@ -367,6 +393,49 @@ mod tests {
         assert!(!tmp.join("middle.img").exists());
         assert!(tmp.join("newest.img").exists());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn disk_cache_shares_url_and_mem_uses_lru_eviction() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-img-lru-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut cache = ImageCache::with_dir(tmp.clone(), 1024 * 1024);
+        Arc::get_mut(&mut cache).unwrap().max_entries = 2;
+
+        let url = "https://example.com/poster.jpg";
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(40, 60)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(cache.disk_path(url), out.into_inner()).unwrap();
+
+        let small = cache.fetch_or_load(url, 20, 30).await.unwrap();
+        let large = cache.fetch_or_load(url, 40, 60).await.unwrap();
+        assert_eq!((small.width, small.height), (20, 30));
+        assert_eq!((large.width, large.height), (40, 60));
+
+        // Promote small key, then insert a third entry: large (LRU) is evicted, small stays.
+        assert!(cache.fetch_or_load(url, 20, 30).await.is_some());
+        cache
+            .mem_insert_lru(
+                "other".into(),
+                Arc::new(DecodedImage {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                }),
+            )
+            .await;
+        let mem = cache.mem.lock().await;
+        assert!(mem.contains_key(&ImageCache::cache_key(url, 20, 30)));
+        assert!(!mem.contains_key(&ImageCache::cache_key(url, 40, 60)));
+        drop(mem);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

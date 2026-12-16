@@ -288,6 +288,9 @@ impl ServerApi {
 fn french_error(code: &str, message: &str) -> String {
     let text = match (code, message) {
         ("not_found", _) => "Introuvable sur le serveur.",
+        ("forbidden", m) if m.contains("friends") => {
+            "Tu ne peux recommander un titre qu'à tes amis."
+        }
         ("forbidden", _) => "Action réservée à l'admin du serveur.",
         ("rate_limited", _) => "Trop de tentatives, réessaie dans une minute.",
         ("internal", _) => "Erreur interne du serveur WatchR.",
@@ -345,6 +348,14 @@ mod tests {
         assert_eq!(
             french_error("bad_request", "password: 8-256 characters"),
             "Mot de passe : 8 à 256 caractères."
+        );
+        assert_eq!(
+            french_error("forbidden", "only friends can receive recommendations"),
+            "Tu ne peux recommander un titre qu'à tes amis."
+        );
+        assert_eq!(
+            french_error("forbidden", "not allowed"),
+            "Action réservée à l'admin du serveur."
         );
         assert_eq!(
             french_error("bad_request", "something new"),

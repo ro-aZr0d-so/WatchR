@@ -43,7 +43,13 @@ export component LoginView inherits Rectangle {
 
     background: Theme.bg-primary;
     TouchArea {}  // swallow clicks meant for the pages underneath
-    Rectangle { background: Theme.page-ambient; }
+    modal-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        init => { self.focus(); }
+        key-pressed => { accept }
+
+        Rectangle { background: Theme.page-ambient; }
 
     card := Rectangle {
         width: Math.min(420px, parent.width - 32px);
@@ -133,5 +139,6 @@ export component LoginView inherits Rectangle {
                 horizontal-alignment: center;
             }
         }
+    }
     }
 }

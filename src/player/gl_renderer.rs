@@ -354,6 +354,9 @@ pub fn attach_mpv_renderer(
                     let size = ui.window().size();
                     let w = (size.width as i32).max(1);
                     let h = (size.height as i32).max(1);
+                    if !should_render_frame(dirty, t.had_active_frame, t.width, t.height, w, h) {
+                        return;
+                    }
 
                     unsafe {
                         let saved = SavedGlState::capture(&t.gl);
@@ -397,4 +400,28 @@ pub fn attach_mpv_renderer(
             }
         })
         .map_err(|e| format!("Impossible d'attacher le renderer OpenGL Slint : {e:?}"))
+}
+
+fn should_render_frame(
+    dirty: bool,
+    had_active_frame: bool,
+    cur_w: i32,
+    cur_h: i32,
+    target_w: i32,
+    target_h: i32,
+) -> bool {
+    dirty || !had_active_frame || cur_w != target_w || cur_h != target_h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_render_frame;
+
+    #[test]
+    fn skips_idle_gl_render_when_clean_and_same_size() {
+        assert!(!should_render_frame(false, true, 1280, 720, 1280, 720));
+        assert!(should_render_frame(true, true, 1280, 720, 1280, 720));
+        assert!(should_render_frame(false, false, 1280, 720, 1280, 720));
+        assert!(should_render_frame(false, true, 1280, 720, 1920, 1080));
+    }
 }

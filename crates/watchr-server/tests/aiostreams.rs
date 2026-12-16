@@ -79,3 +79,103 @@ async fn without_an_instance_the_endpoint_is_not_found() {
     let (status, _) = call(&app, Method::POST, "/api/me/aiostreams", Some(&token), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn provisioned_user_does_not_wait_on_slow_user_and_500_is_rejected() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let router = Router::new().route(
+        "/api/v1/user",
+        post(move || {
+            let calls_srv = Arc::clone(&calls_srv);
+            async move {
+                let idx = calls_srv.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"success": true, "data": {"uuid": "u0", "encryptedPassword": "e0"}})),
+                    )
+                } else if idx == 1 {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"data": {"uuid": "bad", "encryptedPassword": "bad"}})),
+                    )
+                } else {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"data": {"uuid": "bad", "encryptedPassword": "bad"}})),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let url = format!("http://{addr}");
+
+    let pool = db::connect_in_memory().await.unwrap();
+    let secret = "s".repeat(32);
+    let cfg = Config::from_lookup(|key| match key {
+        "WATCHR_JWT_SECRET" => Some(secret.clone()),
+        "WATCHR_AIOSTREAMS_URL" => Some(url.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = app(AppState::new(pool.clone(), cfg).unwrap());
+    let admin_token = admin(&app, &pool).await;
+    let (_, invite) = call(
+        &app,
+        Method::POST,
+        "/api/admin/invites",
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    let (_, neo) = register(&app, str_at(&invite, &["code"]), "Neo").await;
+    let neo_token = str_at(&neo, &["tokens", "access_token"]).to_string();
+
+    // Wait briefly for any background register ensure on admin, or provision admin explicitly.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/me/aiostreams",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Clear Neo's deferred row if any so Neo exercises the slow/failing path.
+    sqlx::query("DELETE FROM user_aiostreams WHERE user_id != 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Start slow/500 provisioning for Neo while verifying admin responds immediately (< 300ms).
+    let neo_call = tokio::spawn({
+        let app = app.clone();
+        let tok = neo_token.clone();
+        async move { call(&app, Method::POST, "/api/me/aiostreams", Some(&tok), None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let t0 = std::time::Instant::now();
+    let (admin_status, _) = call(
+        &app,
+        Method::POST,
+        "/api/me/aiostreams",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(admin_status, StatusCode::OK);
+    assert!(
+        t0.elapsed() < std::time::Duration::from_millis(300),
+        "already provisioned account blocked on lock ({:?})",
+        t0.elapsed()
+    );
+
+    let (neo_status, _) = neo_call.await.unwrap();
+    assert_eq!(neo_status, StatusCode::INTERNAL_SERVER_ERROR);
+}

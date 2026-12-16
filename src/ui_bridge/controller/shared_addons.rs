@@ -4,13 +4,15 @@
 
 use super::{open_in_browser, AppController};
 use crate::core::store::{
-    analyze_addon_mask, normalize_stremio_manifest_url, scrub_secrets_from_text,
-    LocalInstalledAddon,
+    analyze_addon_mask, normalize_and_validate_manifest, normalize_stremio_manifest_url,
+    scrub_secrets_from_text, LocalInstalledAddon,
 };
 use crate::SettingsExtras;
 use sha2::{Digest, Sha256};
 use slint::ComponentHandle;
+use std::collections::HashSet;
 use std::sync::{Arc, PoisonError};
+use watchr_shared::addon_url::validate_shared_addon_url;
 use watchr_shared::{AioStreamsAccount, SharedAddons};
 
 /// `https://host/stremio/configure` for an AIOStreams manifest URL.
@@ -38,6 +40,52 @@ fn split_publishable(
             analyze_addon_mask(&a.manifest_url, name).0
         });
     (public, private.len())
+}
+
+fn sanitize_shared_addons(raw: Vec<LocalInstalledAddon>) -> Vec<LocalInstalledAddon> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for mut addon in raw {
+        if addon.id.trim().is_empty() || !seen.insert(addon.id.clone()) {
+            continue;
+        }
+        let Ok((manifest_url, base_url)) = normalize_stremio_manifest_url(&addon.manifest_url)
+        else {
+            continue;
+        };
+        if validate_shared_addon_url(&manifest_url).is_err()
+            || validate_shared_addon_url(&base_url).is_err()
+        {
+            continue;
+        }
+        let Ok(manifest) = normalize_and_validate_manifest(addon.manifest) else {
+            continue;
+        };
+        addon.manifest_url = manifest_url;
+        addon.base_url = base_url;
+        addon.manifest = manifest;
+        addon.sort_order = out.len() as i64;
+        out.push(addon);
+    }
+    out
+}
+
+fn merge_personal_aiostreams(
+    addons: &mut Vec<LocalInstalledAddon>,
+    local: Vec<LocalInstalledAddon>,
+    personal_manifest: &str,
+) {
+    if personal_manifest.is_empty() {
+        return;
+    }
+    for mut own in local
+        .into_iter()
+        .filter(|a| a.manifest_url == personal_manifest)
+    {
+        addons.retain(|a| a.id != own.id);
+        own.sort_order = addons.len() as i64;
+        addons.push(own);
+    }
 }
 
 /// Changes only when what users would receive changes.
@@ -121,6 +169,7 @@ impl AppController {
         }
         match self.stremio.fetch_manifest(&manifest).await {
             Ok((manifest_url, base_url, raw)) => {
+                let _guard = self.addons_lock.lock().await;
                 // Stored as normalized by fetch_manifest: that is the URL to recognise later.
                 let stored = manifest_url.clone();
                 let installed = self
@@ -197,6 +246,7 @@ impl AppController {
 
     /// Non-admin accounts: installs the admin's list when a newer one exists.
     pub(super) async fn pull_shared_addons(self: &Arc<Self>) {
+        let _guard = self.addons_lock.lock().await;
         let session = self.server_session();
         if !session.is_connected() || session.is_admin() || session.role.is_empty() {
             return;
@@ -212,25 +262,20 @@ impl AppController {
                 return;
             }
         };
-        let mut addons: Vec<LocalInstalledAddon> = match serde_json::from_str(&shared.data) {
+        let raw_addons: Vec<LocalInstalledAddon> = match serde_json::from_str(&shared.data) {
             Ok(list) => list,
             Err(err) => {
                 tracing::warn!(target: "watchr::server", %err, "Liste d'addons partagée illisible");
                 return;
             }
         };
-        // The user's own AIOStreams addon survives the admin's list.
-        let personal = session.aiostreams_manifest;
-        for mut own in self
-            .local_addons()
-            .into_iter()
-            .filter(|a| !personal.is_empty() && a.manifest_url == personal)
-        {
-            if !addons.iter().any(|a| a.id == own.id) {
-                own.sort_order = addons.len() as i64;
-                addons.push(own);
-            }
-        }
+        let mut addons = sanitize_shared_addons(raw_addons);
+        // The user's own AIOStreams addon survives the admin's list even on id collision.
+        merge_personal_aiostreams(
+            &mut addons,
+            self.local_addons(),
+            &session.aiostreams_manifest,
+        );
         let at = shared.updated_at;
         let _ = self
             .run_store_write(move |store| store.replace_addons(addons))
@@ -313,5 +358,78 @@ mod tests {
             addons_fingerprint(&[addon("b", true, 0), addon("a", true, 1)])
         );
         assert_ne!(base, addons_fingerprint(&[addon("a", true, 0)]));
+    }
+
+    #[test]
+    fn sanitize_shared_addons_filters_invalid_private_and_duplicates() {
+        let make = |id: &str, url: &str, valid_manifest: bool| -> LocalInstalledAddon {
+            let manifest = if valid_manifest {
+                json!({"id": id, "name": id, "resources": ["catalog"]})
+            } else {
+                json!({"name": "missing-id-and-resources"})
+            };
+            serde_json::from_value(json!({
+                "id": id, "manifestUrl": url, "baseUrl": "", "manifest": manifest,
+                "enabled": true, "sortOrder": 99, "isDefault": false, "createdAt": "", "updatedAt": ""
+            }))
+            .unwrap()
+        };
+
+        let sanitized = sanitize_shared_addons(vec![
+            make(
+                "cinemeta",
+                "stremio://v3-cinemeta.strem.io/manifest.json",
+                true,
+            ),
+            // Duplicate id dropped
+            make(
+                "cinemeta",
+                "https://v3-cinemeta.strem.io/manifest.json",
+                true,
+            ),
+            // Private URL dropped
+            make(
+                "priv",
+                "https://torrentio.strem.fun/rd=SECRET/manifest.json",
+                true,
+            ),
+            // Bad scheme dropped
+            make("evil", "file:///etc/passwd", true),
+            // Invalid manifest dropped
+            make(
+                "broken",
+                "https://opensubtitles-v3.strem.io/manifest.json",
+                false,
+            ),
+        ]);
+
+        assert_eq!(sanitized.len(), 1);
+        assert_eq!(sanitized[0].id, "cinemeta");
+        assert_eq!(
+            sanitized[0].manifest_url,
+            "https://v3-cinemeta.strem.io/manifest.json"
+        );
+        assert_eq!(sanitized[0].base_url, "https://v3-cinemeta.strem.io");
+        assert_eq!(sanitized[0].sort_order, 0);
+    }
+
+    #[test]
+    fn personal_aiostreams_overrides_colliding_shared_id() {
+        let addon = |id: &str, url: &str| -> LocalInstalledAddon {
+            serde_json::from_value(json!({
+                "id": id, "manifestUrl": url, "baseUrl": "", "manifest": {"name": id},
+                "enabled": true, "sortOrder": 0, "isDefault": false, "createdAt": "", "updatedAt": ""
+            }))
+            .unwrap()
+        };
+        let personal = "https://aio.example/stremio/u/p/manifest.json";
+        let mut shared = vec![
+            addon("cinemeta", "https://v3-cinemeta.strem.io/manifest.json"),
+            addon("aiostreams", "https://public-aio.example/manifest.json"),
+        ];
+        merge_personal_aiostreams(&mut shared, vec![addon("aiostreams", personal)], personal);
+        assert_eq!(shared.len(), 2);
+        let aio = shared.iter().find(|a| a.id == "aiostreams").unwrap();
+        assert_eq!(aio.manifest_url, personal);
     }
 }

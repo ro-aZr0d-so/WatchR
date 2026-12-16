@@ -12,6 +12,7 @@ pub type ConnId = u64;
 pub type Outbox = Vec<(ConnId, ServerEvent)>;
 
 pub const MAX_MEMBERS: usize = 16;
+pub const MAX_ROOMS: usize = 256;
 pub const EMPTY_ROOM_TTL_MS: i64 = 60_000;
 pub const DRIFT_TOLERANCE_SECS: f64 = 1.0;
 const MAX_POSITION_SECS: f64 = 1e7;
@@ -161,6 +162,7 @@ impl Rooms {
     }
 
     /// Fails with `code_collision` if `code` is taken: retry with a new one.
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         &mut self,
         c: &Caller,
@@ -168,21 +170,41 @@ impl Rooms {
         media: RoomMedia,
         control: ControlMode,
         auto_pause: bool,
+        initial_position: f64,
+        initial_playing: bool,
         now: i64,
     ) -> Result<Outbox, PartyError> {
         validate_media(&media)?;
+        let position_secs = validate_position(initial_position)?;
+        self.gc(now);
         if self.rooms.contains_key(&code) {
             return Err(PartyError("code_collision", "room code already in use"));
         }
+        let prev_code = self.by_conn.get(&c.conn).cloned();
+        let would_free_old = prev_code
+            .as_ref()
+            .and_then(|old| self.rooms.get(old))
+            .is_some_and(|r| r.members.len() == 1 && r.members[0].conn == c.conn);
+        if self.rooms.len() >= MAX_ROOMS && !would_free_old {
+            return Err(PartyError(
+                "too_many_rooms",
+                "too many active watch parties",
+            ));
+        }
         let mut out = self.leave(c.conn, now);
+        if let Some(old) = prev_code
+            && self.rooms.get(&old).is_some_and(|r| r.members.is_empty())
+        {
+            self.rooms.remove(&old);
+        }
         let room = Room {
             code: code.clone(),
             host_id: c.user_id,
             control,
             auto_pause,
             media,
-            playing: false,
-            position_secs: 0.0,
+            playing: initial_playing,
+            position_secs,
             last_updated_ms: now,
             paused_for_buffering: false,
             members: vec![Member {
@@ -208,7 +230,8 @@ impl Rooms {
         if self.by_conn.get(&c.conn) == Some(&code) {
             return Ok(vec![(c.conn, ServerEvent::RoomState(room.snapshot(now)))]);
         }
-        if room.members.len() >= MAX_MEMBERS {
+        let already_member = room.members.iter().any(|m| m.user_id == c.user_id);
+        if !already_member && room.members.len() >= MAX_MEMBERS {
             return Err(PartyError("room_full", "this watch party is full"));
         }
         let mut out = self.leave(c.conn, now);
@@ -218,6 +241,19 @@ impl Rooms {
                 "no watch party with this code",
             ));
         };
+        let mut evicted = Vec::new();
+        room.members.retain(|m| {
+            if m.user_id == c.user_id && m.conn != c.conn {
+                evicted.push(m.conn);
+                false
+            } else {
+                true
+            }
+        });
+        for old_conn in evicted {
+            self.by_conn.remove(&old_conn);
+            out.push((old_conn, ServerEvent::RoomLeft { code: code.clone() }));
+        }
         room.members.push(Member {
             conn: c.conn,
             user_id: c.user_id,
@@ -225,6 +261,9 @@ impl Rooms {
             buffering: false,
         });
         room.empty_since = None;
+        if let Some(play) = room.maybe_resume(now) {
+            out.extend(room.broadcast(play));
+        }
         out.extend(room.broadcast_state(now));
         self.by_conn.insert(c.conn, code);
         Ok(out)
@@ -515,6 +554,8 @@ mod tests {
                 media(),
                 ControlMode::HostOnly,
                 true,
+                0.0,
+                false,
                 0,
             )
             .unwrap();
@@ -635,11 +676,142 @@ mod tests {
                     media(),
                     ControlMode::HostOnly,
                     true,
+                    0.0,
+                    false,
                     0
                 )
                 .err()
                 .map(|e| e.0),
             Some("code_collision")
         );
+    }
+
+    #[test]
+    fn room_create_caps_active_rooms_and_prunes_abandoned_room() {
+        let mut rooms = Rooms::default();
+        rooms
+            .create(
+                &caller(1, 1),
+                "OLD001".into(),
+                media(),
+                ControlMode::HostOnly,
+                true,
+                0.0,
+                false,
+                0,
+            )
+            .unwrap();
+        rooms
+            .create(
+                &caller(1, 1),
+                "NEW001".into(),
+                media(),
+                ControlMode::HostOnly,
+                true,
+                0.0,
+                false,
+                0,
+            )
+            .unwrap();
+        assert_eq!(rooms.len(), 1);
+
+        for idx in 2..=MAX_ROOMS as u64 {
+            rooms
+                .create(
+                    &caller(idx, idx as i64),
+                    format!("R{idx:05}"),
+                    media(),
+                    ControlMode::HostOnly,
+                    true,
+                    0.0,
+                    false,
+                    0,
+                )
+                .unwrap();
+        }
+        assert_eq!(rooms.len(), MAX_ROOMS);
+        assert_eq!(
+            rooms
+                .create(
+                    &caller(999, 999),
+                    "OVERFL".into(),
+                    media(),
+                    ControlMode::HostOnly,
+                    true,
+                    0.0,
+                    false,
+                    0,
+                )
+                .err()
+                .map(|e| e.0),
+            Some("too_many_rooms")
+        );
+        // Recreating from inside an exclusive room still succeeds because its old room is freed.
+        rooms
+            .create(
+                &caller(1, 1),
+                "REPLAC".into(),
+                media(),
+                ControlMode::HostOnly,
+                true,
+                0.0,
+                false,
+                0,
+            )
+            .unwrap();
+
+        rooms.leave(2, 100);
+        assert!(
+            rooms
+                .create(
+                    &caller(999, 999),
+                    "AFTER1".into(),
+                    media(),
+                    ControlMode::HostOnly,
+                    true,
+                    0.0,
+                    false,
+                    100 + EMPTY_ROOM_TTL_MS,
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn initial_playback_anchor_and_same_user_deduplication() {
+        let mut rooms = Rooms::default();
+        let out = rooms
+            .create(
+                &caller(1, 1),
+                "INIT01".into(),
+                media(),
+                ControlMode::HostOnly,
+                true,
+                1500.0,
+                true,
+                1_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            &out[0].1,
+            ServerEvent::RoomState(s) if s.playing && s.position_secs == 1500.0
+        ));
+
+        let out = rooms.join(&caller(2, 2), "INIT01", 2_000).unwrap();
+        assert!(out.iter().any(|(conn, ev)| matches!(
+            ev,
+            ServerEvent::RoomState(s) if *conn == 2 && s.playing && s.position_secs == 1501.0
+        )));
+
+        // Rejoining from another connection of user 2 replaces conn 2 cleanly.
+        let out = rooms.join(&caller(20, 2), "INIT01", 3_000).unwrap();
+        assert!(out.iter().any(|(conn, ev)| matches!(
+            ev,
+            ServerEvent::RoomLeft { code } if *conn == 2 && code == "INIT01"
+        )));
+        let snap = rooms.rooms["INIT01"].snapshot(3_000);
+        assert_eq!(snap.participants.len(), 2);
+        assert!(rooms.room_of(2).is_none());
+        assert!(rooms.room_of(20).is_some());
     }
 }

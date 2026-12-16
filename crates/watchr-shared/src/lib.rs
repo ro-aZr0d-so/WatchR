@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod addon_url;
 pub mod friends;
 pub mod sync;
 pub mod ws;
@@ -119,12 +120,23 @@ pub struct CreateInviteRequest {
 
 /// The user's own AIOStreams configuration (`POST /api/me/aiostreams`).
 /// `uuid` + `password` sign in on `configure_url` to add a debrid service.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AioStreamsAccount {
     pub manifest_url: String,
     pub configure_url: String,
     pub uuid: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for AioStreamsAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AioStreamsAccount")
+            .field("manifest_url", &"[redacted]")
+            .field("configure_url", &self.configure_url)
+            .field("uuid", &self.uuid)
+            .field("password", &"[redacted]")
+            .finish()
+    }
 }
 
 /// Addon list the admin publishes to every user (`/api/shared-addons`).
@@ -173,5 +185,20 @@ mod tests {
         let patch: PatchMeRequest = serde_json::from_str(r#"{"invisible":true}"#).unwrap();
         assert_eq!(patch.invisible, Some(true));
         assert!(patch.avatar_url.is_none() && patch.prefs.is_none());
+    }
+
+    #[test]
+    fn aiostreams_account_debug_redacts_secrets() {
+        let account = AioStreamsAccount {
+            manifest_url: "https://aio.example/stremio/uuid-1/SUPERSECRET_KEY/manifest.json".into(),
+            configure_url: "https://aio.example/stremio/configure".into(),
+            uuid: "uuid-1".into(),
+            password: "my-secret-password".into(),
+        };
+        let rendered = format!("{account:?}");
+        assert!(!rendered.contains("my-secret-password"));
+        assert!(!rendered.contains("SUPERSECRET_KEY"));
+        assert!(rendered.contains("uuid-1"));
+        assert!(rendered.contains("https://aio.example/stremio/configure"));
     }
 }

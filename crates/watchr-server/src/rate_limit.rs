@@ -50,7 +50,8 @@ impl<K: Hash + Eq> RateLimiter<K> {
 /// the proxy appends the address it saw, while earlier hops come from the client
 /// and can be forged.
 pub fn client_ip(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Option<IpAddr> {
-    if trust_proxy {
+    let peer = ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip());
+    if trust_proxy && peer.is_none_or(|ip| ip.is_loopback()) {
         let forwarded = headers
             .get_all("x-forwarded-for")
             .iter()
@@ -62,7 +63,7 @@ pub fn client_ip(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Op
             return forwarded;
         }
     }
-    ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip())
+    peer
 }
 
 #[cfg(test)]
@@ -94,6 +95,26 @@ mod tests {
             client_ip(&ext, &headers, true),
             Some("10.0.0.1".parse().unwrap()),
             "the hop the trusted proxy appended, not the forgeable first one"
+        );
+    }
+
+    #[test]
+    fn forwarded_header_is_ignored_for_non_loopback_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "10.0.0.99".parse().unwrap());
+
+        let mut loopback_ext = Extensions::new();
+        loopback_ext.insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+        assert_eq!(
+            client_ip(&loopback_ext, &headers, true),
+            Some("10.0.0.99".parse().unwrap())
+        );
+
+        let mut lan_ext = Extensions::new();
+        lan_ext.insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 4000))));
+        assert_eq!(
+            client_ip(&lan_ext, &headers, true),
+            Some("192.168.1.50".parse().unwrap())
         );
     }
 

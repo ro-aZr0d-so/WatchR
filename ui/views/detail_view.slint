@@ -276,7 +276,12 @@ component DetailInfoPane inherits Flickable {
                                     color: Theme.text-primary;
                                     font-size: 14px;
                                 }
-                                ft := TouchArea { clicked => { root.recommend(f.user-id); } }
+                                ft := TouchArea {
+                                    clicked => {
+                                        rec-menu.close();
+                                        root.recommend(f.user-id);
+                                    }
+                                }
                             }
                         }
                     }

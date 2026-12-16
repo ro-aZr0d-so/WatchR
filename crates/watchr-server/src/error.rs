@@ -9,6 +9,7 @@ pub enum AppError {
     BadRequest(&'static str),
     Unauthorized,
     Forbidden,
+    ForbiddenMsg(&'static str),
     NotFound,
     Conflict(&'static str),
     TooManyRequests,
@@ -27,6 +28,7 @@ impl IntoResponse for AppError {
                 "invalid or expired credentials",
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "not allowed"),
+            AppError::ForbiddenMsg(m) => (StatusCode::FORBIDDEN, "forbidden", m),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found"),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m),
             AppError::TooManyRequests => (

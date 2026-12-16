@@ -208,7 +208,8 @@ impl AppController {
         }
         let api = ServerApi::new(&session.url)?;
         let started = Utc::now().timestamp_millis();
-        let since = session.last_push_ms;
+        // Clamp `since` to `started` so a backward NTP clock step never skips local writes.
+        let since = session.last_push_ms.min(started);
         let pushes = self
             .run_store_write(move |store| {
                 store.repair_future_timestamps(started);

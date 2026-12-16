@@ -144,6 +144,36 @@ async fn requests_presence_activity_invisibility_and_blocking() {
     .await
     .0;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // Counter-blocking must not overwrite or remove Neo's block.
+    let status = call(
+        &p.app,
+        Method::POST,
+        &format!("/api/friends/{neo_id}/block"),
+        Some(&p.admin_token),
+        None,
+    )
+    .await
+    .0;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(list(&p, &p.neo_token).await[0]["status"], "blocked");
+    assert_eq!(
+        call(
+            &p.app,
+            Method::DELETE,
+            &remove_neo,
+            Some(&p.admin_token),
+            None,
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&p, &p.admin_token, json!({"username": "Neo"}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let remove_admin = format!("/api/friends/{}", p.admin_id);
     let status = call(
         &p.app,

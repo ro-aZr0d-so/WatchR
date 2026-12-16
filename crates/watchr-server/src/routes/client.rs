@@ -48,17 +48,20 @@ fn release_of(path: &Path) -> Option<ClientRelease> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     let size = meta.len();
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((m, s, sha)) = cache.as_ref()
-        && *m == modified
-        && *s == size
     {
-        return Some(ClientRelease {
-            sha256: sha.clone(),
-            size,
-        });
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((m, s, sha)) = cache.as_ref()
+            && *m == modified
+            && *s == size
+        {
+            return Some(ClientRelease {
+                sha256: sha.clone(),
+                size,
+            });
+        }
     }
     let sha256 = sha256_file(path)?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *cache = Some((modified, size, sha256.clone()));
     Some(ClientRelease { sha256, size })
 }

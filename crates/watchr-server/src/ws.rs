@@ -31,6 +31,8 @@ const IDLE_LIMIT: Duration = Duration::from_millis(600);
 /// refused so a flood cannot fill the other members' queues and drop their
 /// play/pause events.
 const CHATTY_PER_SEC: u32 = 5;
+const ROOM_OPS_WINDOW: Duration = Duration::from_secs(10);
+const ROOM_OPS_PER_WINDOW: u32 = 10;
 
 pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.max_message_size(MAX_MESSAGE_BYTES)
@@ -95,7 +97,8 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
     let mut last_seen = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
-    let mut chatty = ChatThrottle::default();
+    let mut chatty = FixedThrottle::new(Duration::from_secs(1), CHATTY_PER_SEC);
+    let mut room_ops = FixedThrottle::new(ROOM_OPS_WINDOW, ROOM_OPS_PER_WINDOW);
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -106,6 +109,13 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
                             if !chatty.allow(Instant::now()) =>
                         {
                             state.hub.send_to_conn(me.conn, error("rate_limited", "too many messages, slow down"));
+                        }
+                        Ok(
+                            ClientEvent::RoomCreate { .. }
+                            | ClientEvent::RoomJoin { .. }
+                            | ClientEvent::RoomInvite { .. },
+                        ) if !room_ops.allow(Instant::now()) => {
+                            state.hub.send_to_conn(me.conn, error("rate_limited", "too many room actions, slow down"));
                         }
                         Ok(event) => handle(state, me, event).await,
                         Err(_) => state.hub.send_to_conn(me.conn, error("bad_message", "unknown or malformed event")),
@@ -129,24 +139,34 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
     }
 }
 
-/// Fixed one-second window over chat messages and reactions.
-#[derive(Default)]
-struct ChatThrottle {
+/// Fixed-window per-connection rate limiter.
+struct FixedThrottle {
+    period: Duration,
+    limit: u32,
     window: Option<Instant>,
     count: u32,
 }
 
-impl ChatThrottle {
+impl FixedThrottle {
+    fn new(period: Duration, limit: u32) -> Self {
+        Self {
+            period,
+            limit,
+            window: None,
+            count: 0,
+        }
+    }
+
     fn allow(&mut self, now: Instant) -> bool {
         match self.window {
-            Some(start) if now.duration_since(start) < Duration::from_secs(1) => {}
+            Some(start) if now.duration_since(start) < self.period => {}
             _ => {
                 self.window = Some(now);
                 self.count = 0;
             }
         }
         self.count += 1;
-        self.count <= CHATTY_PER_SEC
+        self.count <= self.limit
     }
 }
 
@@ -211,6 +231,8 @@ async fn handle(state: &AppState, me: &Session, event: ClientEvent) {
             media,
             control,
             auto_pause_on_buffering,
+            position_secs,
+            playing,
         } => {
             let mut result = Err(PartyError("internal", "could not create the room"));
             for _ in 0..5 {
@@ -222,6 +244,8 @@ async fn handle(state: &AppState, me: &Session, event: ClientEvent) {
                         media.clone(),
                         control,
                         auto_pause_on_buffering,
+                        position_secs,
+                        playing,
                         now,
                     )
                 });
@@ -329,11 +353,20 @@ mod tests {
 
     #[test]
     fn chat_is_throttled_per_second() {
-        let mut t = ChatThrottle::default();
+        let mut t = FixedThrottle::new(Duration::from_secs(1), CHATTY_PER_SEC);
         let start = Instant::now();
         assert!((0..CHATTY_PER_SEC).all(|_| t.allow(start)));
         assert!(!t.allow(start));
         assert!(t.allow(start + Duration::from_millis(1001)));
+    }
+
+    #[test]
+    fn room_ops_are_throttled_per_10_seconds() {
+        let mut t = FixedThrottle::new(ROOM_OPS_WINDOW, ROOM_OPS_PER_WINDOW);
+        let start = Instant::now();
+        assert!((0..ROOM_OPS_PER_WINDOW).all(|_| t.allow(start)));
+        assert!(!t.allow(start));
+        assert!(t.allow(start + ROOM_OPS_WINDOW + Duration::from_millis(1)));
     }
 
     #[tokio::test]

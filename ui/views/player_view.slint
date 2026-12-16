@@ -251,7 +251,9 @@ export component PlayerView inherits Rectangle {
         TouchArea {
             mouse-cursor: root.hud-visible ? MouseCursor.default : MouseCursor.none;
             moved => {
-                focus.focus();
+                if !root.party-panel-open && !root.tracks-panel-open && !root.streams-panel-open {
+                    focus.focus();
+                }
                 root.wake();
             }
             clicked => {

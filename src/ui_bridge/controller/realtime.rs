@@ -57,6 +57,10 @@ enum LinkEnd {
     Lost,
 }
 
+fn unauthorized_retry_delay(streak: u32, backoff: Duration) -> Option<Duration> {
+    (streak > 1).then_some(backoff)
+}
+
 impl AppController {
     pub(super) fn start_realtime(self: &Arc<Self>) {
         let gen = self.realtime_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -115,6 +119,7 @@ impl AppController {
         mut rx: mpsc::UnboundedReceiver<ClientEvent>,
     ) {
         let mut backoff = MIN_BACKOFF;
+        let mut unauth_streak: u32 = 0;
         while self.realtime_gen.load(Ordering::Acquire) == gen {
             let session = self.server_session();
             let Some(url) = ws_url(&session.url).filter(|_| session.is_connected()) else {
@@ -126,10 +131,12 @@ impl AppController {
                 .await;
             if started.elapsed() >= STABLE_SESSION {
                 backoff = MIN_BACKOFF;
+                unauth_streak = 0;
             }
             match end {
                 LinkEnd::Stopped => return,
                 LinkEnd::Unauthorized => {
+                    unauth_streak = unauth_streak.saturating_add(1);
                     let Ok(api) = ServerApi::new(&session.url) else {
                         return;
                     };
@@ -141,9 +148,13 @@ impl AppController {
                     {
                         return;
                     }
-                    continue;
+                    if unauthorized_retry_delay(unauth_streak, backoff).is_none() {
+                        continue;
+                    }
                 }
-                LinkEnd::Lost => {}
+                LinkEnd::Lost => {
+                    unauth_streak = 0;
+                }
             }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -459,5 +470,12 @@ mod tests {
         assert!(!party_gone("room_full"));
         assert_eq!(ws_error_text("not_in_room"), "La séance n'existe plus.");
         assert!(!ws_error_text("whatever").is_empty());
+    }
+
+    #[test]
+    fn repeated_unauthorized_triggers_backoff() {
+        let b = Duration::from_secs(2);
+        assert_eq!(unauthorized_retry_delay(1, b), None);
+        assert_eq!(unauthorized_retry_delay(2, b), Some(b));
     }
 }

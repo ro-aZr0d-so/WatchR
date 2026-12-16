@@ -77,6 +77,39 @@ pub(in crate::ui_bridge) struct PartyInvite {
     media: RoomMedia,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoomStateTransition {
+    created_here: bool,
+    needs_initial_sync: bool,
+    guest_must_start: bool,
+    guest_must_resync: bool,
+}
+
+fn plan_room_transition(
+    prev_media: Option<&RoomMedia>,
+    prev_needs_initial_sync: bool,
+    room: &RoomState,
+    me: i64,
+) -> RoomStateTransition {
+    let joined = prev_media.is_none();
+    let is_host = room.host_id == me;
+    let created_here = joined && is_host;
+    let media_changed = prev_media.is_some_and(|m| m != &room.media);
+    let needs_initial_sync = if joined {
+        !created_here
+    } else if media_changed {
+        !is_host
+    } else {
+        prev_needs_initial_sync
+    };
+    RoomStateTransition {
+        created_here,
+        needs_initial_sync,
+        guest_must_start: (joined || media_changed) && !is_host,
+        guest_must_resync: !joined && !media_changed && !is_host,
+    }
+}
+
 impl AppController {
     /// Events to send after a reconnect so the room picks us up again.
     pub(super) fn party_resume_events(&self) -> Vec<ClientEvent> {
@@ -169,17 +202,16 @@ impl AppController {
 
     fn on_room_state(self: &Arc<Self>, room: RoomState) {
         let me = self.server_session().user_id;
-        let joined = {
+        let transition = {
             let mut party = self.party.lock().unwrap_or_else(|e| e.into_inner());
-            let joined = party.is_none();
-            let created_here = joined && room.host_id == me;
+            let prev_media = party.as_ref().map(|p| &p.room.media);
+            let prev_sync = party.as_ref().is_some_and(|p| p.needs_initial_sync);
+            let t = plan_room_transition(prev_media, prev_sync, &room, me);
             let next = PartyState {
                 anchored_at: Instant::now(),
                 last_heartbeat: party.as_ref().and_then(|p| p.last_heartbeat),
                 last_buffering: party.as_ref().is_some_and(|p| p.last_buffering),
-                needs_initial_sync: party
-                    .as_ref()
-                    .map_or(!created_here, |p| p.needs_initial_sync),
+                needs_initial_sync: t.needs_initial_sync,
                 chat: party
                     .as_mut()
                     .map(|p| std::mem::take(&mut p.chat))
@@ -188,7 +220,7 @@ impl AppController {
                 me,
             };
             *party = Some(next);
-            joined
+            t
         };
         if let Some(user_id) = self
             .party_pending_invite
@@ -199,9 +231,31 @@ impl AppController {
             self.realtime_send(ClientEvent::RoomInvite { user_id });
             self.show_toast("Invitation envoyée.");
         }
-        let guest_must_start = joined && self.with_party(|p| !p.is_host()).unwrap_or(false);
-        if guest_must_start {
+        if transition.created_here && self.playing_party_media() {
+            let st = self.player.get_state();
+            if st.video_ready {
+                let playing = !st.paused;
+                let pos = st.time_pos.max(0.0);
+                let diverges = self
+                    .with_party(|p| {
+                        p.room.playing != playing
+                            || (p.position_now() - pos).abs() > DRIFT_TOLERANCE_SECS
+                    })
+                    .unwrap_or(false);
+                if diverges {
+                    self.with_party(|p| p.anchor(playing, pos));
+                    self.realtime_send(if playing {
+                        ClientEvent::Play { position_secs: pos }
+                    } else {
+                        ClientEvent::Pause { position_secs: pos }
+                    });
+                }
+            }
+        }
+        if transition.guest_must_start {
             self.start_party_media();
+        } else if transition.guest_must_resync {
+            self.apply_party_position();
         }
         self.show_party_status();
     }
@@ -328,6 +382,45 @@ impl AppController {
         allowed
     }
 
+    pub(super) fn party_is_guest(&self) -> bool {
+        self.with_party(|p| !p.is_host()).unwrap_or(false)
+    }
+
+    pub(super) fn party_allows_episode_change(self: &Arc<Self>) -> bool {
+        if self.party_is_guest() {
+            self.show_toast("Seul l'hôte peut changer d'épisode pendant la séance.");
+            return false;
+        }
+        true
+    }
+
+    /// Host switching film/episode propagates the new media to the room.
+    pub(super) fn party_sync_media_if_host(&self, session: &super::ActiveMediaSession) {
+        let new_media = RoomMedia {
+            media_id: session.media_id.clone(),
+            media_type: session.media_type.clone(),
+            season: session.season,
+            episode: session.episode,
+            name: session.name.clone(),
+            stream_hint: None,
+        };
+        let should_send = self
+            .with_party(|p| {
+                if !p.is_host() {
+                    return false;
+                }
+                let m = &p.room.media;
+                m.media_id != new_media.media_id
+                    || m.media_type != new_media.media_type
+                    || m.season != new_media.season
+                    || m.episode != new_media.episode
+            })
+            .unwrap_or(false);
+        if should_send {
+            self.realtime_send(ClientEvent::RoomMedia { media: new_media });
+        }
+    }
+
     /// Shares a local play/pause (after the toggle) or seek with the room.
     pub(super) fn party_after_local(self: &Arc<Self>, event: ClientEvent) {
         if self.with_party(|_| ()).is_none() || !self.playing_party_media() {
@@ -378,10 +471,17 @@ impl AppController {
             .party_pending_invite
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(user_id);
+        let st = self.player.get_state();
         self.realtime_send(ClientEvent::RoomCreate {
             media,
             control: ControlMode::HostOnly,
             auto_pause_on_buffering: true,
+            position_secs: if st.video_ready {
+                st.time_pos.max(0.0)
+            } else {
+                0.0
+            },
+            playing: st.video_ready && !st.paused,
         });
     }
 
@@ -620,5 +720,30 @@ mod tests {
         assert!(party(1, 1, ControlMode::HostOnly).can_control());
         assert!(!party(1, 2, ControlMode::HostOnly).can_control());
         assert!(party(1, 2, ControlMode::Everyone).can_control());
+    }
+
+    #[test]
+    fn room_transition_plans_host_create_guest_resync_and_media_change() {
+        let p = party(1, 2, ControlMode::HostOnly);
+        let mut host_room = p.room.clone();
+        let t_create = plan_room_transition(None, false, &host_room, 1);
+        assert!(t_create.created_here);
+        assert!(!t_create.needs_initial_sync);
+        assert!(!t_create.guest_must_start);
+
+        let t_guest_join = plan_room_transition(None, false, &host_room, 2);
+        assert!(t_guest_join.needs_initial_sync);
+        assert!(t_guest_join.guest_must_start);
+        assert!(!t_guest_join.guest_must_resync);
+
+        let t_reconnect = plan_room_transition(Some(&p.room.media), false, &host_room, 2);
+        assert!(!t_reconnect.guest_must_start);
+        assert!(t_reconnect.guest_must_resync);
+
+        host_room.media.episode = Some(2);
+        let t_next_ep = plan_room_transition(Some(&p.room.media), false, &host_room, 2);
+        assert!(t_next_ep.needs_initial_sync);
+        assert!(t_next_ep.guest_must_start);
+        assert!(!t_next_ep.guest_must_resync);
     }
 }

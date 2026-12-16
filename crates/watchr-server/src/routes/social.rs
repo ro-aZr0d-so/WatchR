@@ -25,7 +25,9 @@ pub async fn send(
     let to = req.to_user_id;
     let rec = validate(req)?;
     if to == user.id || !are_friends(&state.db, user.id, to).await? {
-        return Err(AppError::Forbidden);
+        return Err(AppError::ForbiddenMsg(
+            "only friends can receive recommendations",
+        ));
     }
     let saved = social::insert(&state.db, user.id, to, rec).await?;
     state

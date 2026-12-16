@@ -107,6 +107,7 @@ component SettingsContentPane inherits Flickable {
     in-out property <string> backup-path: "";
     in property <string> backup-status: "";
     in property <bool> backup-busy: false;
+    private property <bool> aio-pw-visible: false;
 
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
@@ -124,6 +125,17 @@ component SettingsContentPane inherits Flickable {
     callback copied();
     callback export-backup(string);
     callback import-backup(string);
+
+    // Holds the AIOStreams password for clipboard copy even when the visible field is masked.
+    aio-pw-copy := WatchrInput {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        text: SettingsExtras.aio-password;
+    }
 
     content := VerticalLayout {
         width: parent.width;
@@ -522,7 +534,7 @@ component SettingsContentPane inherits Flickable {
                 Text { text: root.server.url; color: Theme.text-secondary; font-size: 14px; overflow: elide; }
                 HorizontalLayout {
                     spacing: 12px;
-                    code-field := WatchrInput { horizontal-stretch: 1; text: root.server.friend-code; }
+                    code-field := WatchrInput { horizontal-stretch: 1; read-only: true; text: root.server.friend-code; }
                     WatchrButton { label: "Copier mon code ami"; clicked => { code-field.copy-all(); root.copied(); } }
                 }
                 if root.server.last-sync != "": Text { text: root.server.last-sync; color: Theme.text-muted; font-size: 13px; }
@@ -565,13 +577,22 @@ component SettingsContentPane inherits Flickable {
             }
             if SettingsExtras.aio-uuid != "": HorizontalLayout {
                 spacing: 12px;
-                aio-uuid-field := WatchrInput { horizontal-stretch: 1; text: SettingsExtras.aio-uuid; }
+                aio-uuid-field := WatchrInput { horizontal-stretch: 1; read-only: true; text: SettingsExtras.aio-uuid; }
                 WatchrButton { label: "Copier l'UUID"; clicked => { aio-uuid-field.copy-all(); root.copied(); } }
             }
             if SettingsExtras.aio-uuid != "": HorizontalLayout {
                 spacing: 12px;
-                aio-pw-field := WatchrInput { horizontal-stretch: 1; text: SettingsExtras.aio-password; }
-                WatchrButton { label: "Copier le mot de passe"; clicked => { aio-pw-field.copy-all(); root.copied(); } }
+                aio-pw-field := WatchrInput {
+                    horizontal-stretch: 1;
+                    read-only: true;
+                    password: !root.aio-pw-visible;
+                    text: SettingsExtras.aio-password;
+                }
+                WatchrButton {
+                    label: root.aio-pw-visible ? "Masquer" : "Afficher";
+                    clicked => { root.aio-pw-visible = !root.aio-pw-visible; }
+                }
+                WatchrButton { label: "Copier le mot de passe"; clicked => { aio-pw-copy.copy-all(); root.copied(); } }
             }
             if SettingsExtras.aio-uuid != "": HorizontalLayout {
                 alignment: start;
@@ -606,14 +627,14 @@ component SettingsContentPane inherits Flickable {
                     clicked => { root.friend-add(friend-input.text); friend-input.text = ""; }
                 }
             }
-            SettingRow {
+            if root.server.is-admin: SettingRow {
                 label: "Inviter quelqu'un sur le serveur";
                 hint: "Crée un code à usage unique, valable 3 jours (réservé à l'admin). Ton ami le saisit dans « Créer un compte ».";
                 WatchrButton { label: "Créer un code"; clicked => { root.create-invite(); } }
             }
-            if root.server.created-invite != "": HorizontalLayout {
+            if root.server.is-admin && root.server.created-invite != "": HorizontalLayout {
                 spacing: 12px;
-                invite-field := WatchrInput { horizontal-stretch: 1; text: root.server.created-invite; }
+                invite-field := WatchrInput { horizontal-stretch: 1; read-only: true; text: root.server.created-invite; }
                 WatchrButton { label: "Copier"; primary: true; clicked => { invite-field.copy-all(); root.copied(); } }
             }
             if root.friends.length == 0: Text {
@@ -693,6 +714,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> backup-path: "";
     in property <string> backup-status: "";
     in property <bool> backup-busy: false;
+    private property <bool> aio-pw-visible: false;
 
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);

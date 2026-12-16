@@ -185,7 +185,11 @@ impl AppController {
                     return;
                 }
                 let weak = ctrl.ui_weak.clone();
+                let ctrl_ui = Arc::clone(&ctrl);
                 let _ = slint::invoke_from_event_loop(move || {
+                    if ctrl_ui.hero_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
                     if let Some(ui) = weak.upgrade() {
                         let mut extra = ui.get_hero_extra();
                         extra.logo = decoded_to_slint_image(&decoded);
@@ -207,7 +211,11 @@ impl AppController {
                 return;
             }
             let weak = ctrl.ui_weak.clone();
+            let ctrl_ui = Arc::clone(&ctrl);
             let _ = slint::invoke_from_event_loop(move || {
+                if ctrl_ui.hero_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
                 if let Some(ui) = weak.upgrade() {
                     let image = decoded_to_slint_image(&decoded);
                     let extras = ui.global::<crate::SettingsExtras>();
@@ -631,6 +639,7 @@ impl AppController {
                     })
                     .collect(),
                 shown: 0,
+                loading: false,
             };
         }
         self.fetch_explore_page(gen);
@@ -644,7 +653,12 @@ impl AppController {
     /// Fetches the pending page of every catalog of `explore_pages`, each addon
     /// independently: one failing or slow addon only adds an error line.
     fn fetch_explore_page(self: &Arc<Self>, gen: u64) {
-        let Ok(state) = self.explore_pages.lock().map(|s| s.clone()) else {
+        let Some(state) = self
+            .explore_pages
+            .lock()
+            .ok()
+            .and_then(|mut s| s.try_start_load())
+        else {
             return;
         };
         let addons = self.enabled_addons();
@@ -714,10 +728,10 @@ impl AppController {
                     return;
                 };
                 if ctrl.explore_gen.load(Ordering::Acquire) != gen {
+                    guard.loading = false;
                     return;
                 }
-                guard.pages = pages;
-                guard.shown = offset + batch.len();
+                guard.finish_load(pages, offset + batch.len());
             }
             let error = if errors.is_empty() {
                 String::new()
@@ -821,6 +835,60 @@ pub(super) struct ExplorePages {
     pages: Vec<ExplorePage>,
     /// Cards already in the grid, i.e. the row index of the next page.
     shown: usize,
+    loading: bool,
+}
+
+impl ExplorePages {
+    fn try_start_load(&mut self) -> Option<Self> {
+        if self.loading || self.pages.iter().all(|p| p.done) {
+            return None;
+        }
+        self.loading = true;
+        Some(self.clone())
+    }
+
+    fn finish_load(&mut self, pages: Vec<ExplorePage>, shown: usize) {
+        self.pages = pages;
+        self.shown = shown;
+        self.loading = false;
+    }
+}
+
+#[cfg(test)]
+mod explore_pages_tests {
+    use super::*;
+
+    #[test]
+    fn explore_pages_blocks_concurrent_load_more() {
+        let mut state = ExplorePages {
+            genre: None,
+            pages: vec![ExplorePage {
+                cat: CatalogRef {
+                    addon_id: "cinemeta".into(),
+                    addon_name: "Cinemeta".into(),
+                    media_type: "movie".into(),
+                    id: "top".into(),
+                    name: "Top".into(),
+                    label: "Top (Film - Cinemeta)".into(),
+                    supports_genre: false,
+                    genre_required: false,
+                    supports_skip: true,
+                    genres: Vec::new(),
+                },
+                fetched: 0,
+                failures: 0,
+                done: false,
+            }],
+            shown: 0,
+            loading: false,
+        };
+        let started = state.try_start_load();
+        assert!(started.is_some());
+        assert!(state.try_start_load().is_none());
+        let pages = started.unwrap().pages;
+        state.finish_load(pages, 20);
+        assert!(state.try_start_load().is_some());
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -203,6 +203,7 @@ impl StremioClient {
                 );
                 let http = self.http.clone();
                 let addon_id = addon.id.clone();
+                let ctype_owned = ctype.to_string();
                 join_set.spawn(async move {
                     let Ok(res) = http
                         .get(&url)
@@ -215,9 +216,10 @@ impl StremioClient {
                     if !res.status().is_success() {
                         return Vec::new();
                     }
-                    let Ok(val) = json_limited(res).await else {
+                    let Ok(mut val) = json_limited(res).await else {
                         return Vec::new();
                     };
+                    fill_missing_meta_type(&mut val, &ctype_owned);
                     parse_catalog_metas(&val, &addon_id)
                 });
             }
@@ -264,11 +266,8 @@ impl StremioClient {
                     build_stremio_resource_url(&addon.base_url, "meta", media_type, media_id, None);
                 if let Some((fetched_at, item_ttl, val)) = guard.get(&url) {
                     if fetched_at.elapsed() < *item_ttl {
-                        if let Some(meta_val) = val.get("meta").filter(|v| v.is_object()) {
-                            if let Ok(meta) = serde_json::from_value::<MetaDetail>(meta_val.clone())
-                            {
-                                return Ok(meta);
-                            }
+                        if let Some(meta) = parse_meta_detail(val, media_type) {
+                            return Ok(meta);
                         }
                         completed[idx] = true;
                         continue;
@@ -337,15 +336,13 @@ impl StremioClient {
                     let mut guard = self.cache.lock().await;
                     insert_cache_entry(&mut guard, url, CATALOG_TTL, val.clone());
                 }
-                if let Some(meta_val) = val.get("meta").filter(|v| v.is_object()) {
-                    if let Ok(meta) = serde_json::from_value::<MetaDetail>(meta_val.clone()) {
-                        if best.as_ref().is_none_or(|(b_idx, _)| idx < *b_idx) {
-                            best = Some((idx, meta));
-                        }
-                        grace_deadline.get_or_insert_with(|| {
-                            tokio::time::Instant::now() + Duration::from_millis(250)
-                        });
+                if let Some(meta) = parse_meta_detail(&val, media_type) {
+                    if best.as_ref().is_none_or(|(b_idx, _)| idx < *b_idx) {
+                        best = Some((idx, meta));
                     }
+                    grace_deadline.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + Duration::from_millis(250)
+                    });
                 }
             }
         }
@@ -1099,6 +1096,14 @@ async fn check_json_stream_error(res: reqwest::Response) -> Result<(), String> {
 }
 
 /// Some community addons omit `type` on their metas: it is the catalog's type.
+fn parse_meta_detail(root: &Value, fallback_type: &str) -> Option<MetaDetail> {
+    let mut obj = root.get("meta")?.as_object()?.clone();
+    if !obj.get("type").is_some_and(Value::is_string) {
+        obj.insert("type".into(), Value::String(fallback_type.to_string()));
+    }
+    serde_json::from_value(Value::Object(obj)).ok()
+}
+
 fn fill_missing_meta_type(root: &mut Value, media_type: &str) {
     let Some(metas) = root.get_mut("metas").and_then(Value::as_array_mut) else {
         return;
@@ -1369,6 +1374,10 @@ mod tests {
         let metas = parse_catalog_metas(&payload, "x");
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].media_type, "anime");
+
+        let detail_payload = serde_json::json!({ "meta": { "id": "tt1", "name": "A" } });
+        let meta = parse_meta_detail(&detail_payload, "movie").unwrap();
+        assert_eq!(meta.media_type, "movie");
     }
 
     #[test]

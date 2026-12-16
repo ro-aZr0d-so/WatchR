@@ -3,6 +3,26 @@ use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 
+/// Must run single-threaded at process startup before spawning Tokio/Slint threads.
+pub fn ensure_c_numeric_locale() {
+    #[cfg(unix)]
+    unsafe {
+        libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+    }
+}
+
+pub fn is_c_numeric_locale() -> bool {
+    #[cfg(unix)]
+    unsafe {
+        let cur = libc::setlocale(libc::LC_NUMERIC, ptr::null());
+        !cur.is_null() && matches!(CStr::from_ptr(cur).to_str().ok(), Some("C" | "POSIX"))
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 // Exact libmpv v2 C ABI constants verified against mpv/client.h & mpv/render.h & mpv/render_gl.h
 pub const MPV_FORMAT_STRING: c_int = 1;
 pub const MPV_FORMAT_FLAG: c_int = 3;
@@ -345,15 +365,8 @@ impl LibMpv {
     }
 
     pub fn create(&self) -> Result<*mut MpvHandle, String> {
-        // GTK init may reset LC_NUMERIC to system locale (e.g. fr_FR.UTF-8); ensure "C" before mpv_create.
-        #[cfg(unix)]
-        unsafe {
-            let cur = libc::setlocale(libc::LC_NUMERIC, ptr::null());
-            let already_c = !cur.is_null()
-                && matches!(CStr::from_ptr(cur).to_str().ok(), Some("C") | Some("POSIX"));
-            if !already_c {
-                libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
-            }
+        if !is_c_numeric_locale() {
+            tracing::warn!("LC_NUMERIC n'est pas à \"C\" lors de mpv_create()");
         }
         let handle = unsafe { (self.mpv_create)() };
         if handle.is_null() {
@@ -641,5 +654,16 @@ impl LibMpv {
             (self.mpv_render_context_set_update_callback)(render_ctx, None, ptr::null_mut());
             (self.mpv_render_context_free)(render_ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_c_numeric_locale_sets_c_locale() {
+        ensure_c_numeric_locale();
+        assert!(is_c_numeric_locale());
     }
 }

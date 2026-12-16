@@ -181,7 +181,7 @@ export component AddonsView inherits Rectangle {
                         }
                         Text {
                             text: root.confirm-publish
-                                ? "Les URL des addons (et les clés de debrid qu'elles contiennent) seront visibles par tous les comptes du serveur, et remplaceront leurs addons."
+                                ? "Les URL publiques des addons remplaceront la liste des autres comptes du serveur (tes addons contenant une clé privée restent sur ton appareil)."
                                 : "Les autres comptes ne peuvent pas modifier les addons : ils reçoivent la liste que tu leur envoies.";
                             color: Theme.text-secondary;
                             font-size: 13px;
@@ -228,7 +228,12 @@ export component AddonsView inherits Rectangle {
                             horizontal-stretch: 1;
                             text <=> root.manifest-url-input;
                             placeholder: "Coller l'URL d'un manifeste (https://.../manifest.json ou stremio://...)";
-                            accepted(u) => { root.install-addon(u); }
+                            accepted(u) => {
+                                if !root.installing && u != "" {
+                                    root.install-addon(u);
+                                    root.manifest-url-input = "";
+                                }
+                            }
                         }
                         WatchrButton {
                             label: root.installing ? "Installation..." : "Installer l'addon";
@@ -245,7 +250,12 @@ export component AddonsView inherits Rectangle {
                         WatchrInput {
                             text <=> root.manifest-url-input;
                             placeholder: "URL manifeste (https://... ou stremio://...)";
-                            accepted(u) => { root.install-addon(u); }
+                            accepted(u) => {
+                                if !root.installing && u != "" {
+                                    root.install-addon(u);
+                                    root.manifest-url-input = "";
+                                }
+                            }
                         }
                         HorizontalLayout {
                             alignment: end;

@@ -438,8 +438,11 @@ impl AppController {
                 }
             };
 
+            let allow_addons = c.server_session().can_manage_addons();
             let report = match c
-                .run_store_write(move |store| store.import_backup(payload))
+                .run_store_write(move |store| {
+                    store.import_backup_with_options(payload, allow_addons)
+                })
                 .await
             {
                 Ok(r) => r,

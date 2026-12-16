@@ -20,6 +20,7 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .await?;
     restrict_permissions(path);
     migrate(&pool).await?;
+    restrict_permissions(path);
     Ok(pool)
 }
 
@@ -46,11 +47,58 @@ async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 fn restrict_permissions(path: &Path) {
     #[cfg(unix)]
     {
+        use std::ffi::OsString;
         use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-            tracing::warn!(error = %err, "could not restrict database permissions to 0600");
+
+        let mut targets = vec![path.to_path_buf()];
+        for suffix in ["-wal", "-shm"] {
+            let mut os: OsString = path.as_os_str().to_os_string();
+            os.push(suffix);
+            targets.push(os.into());
+        }
+        for target in targets {
+            match std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(path = %target.display(), error = %err, "could not restrict database permissions to 0600");
+                }
+            }
         }
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn database_and_wal_files_are_restricted_to_0600() {
+        let dir = std::env::temp_dir().join(format!(
+            "watchr-db-perm-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        let pool = connect(&db_path).await.unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_os_string();
+            p.push(suffix);
+            let path = std::path::PathBuf::from(p);
+            if path.exists() {
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "unexpected mode for {}", path.display());
+            }
+        }
+        assert!(db_path.exists());
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

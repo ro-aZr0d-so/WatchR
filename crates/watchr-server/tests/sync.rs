@@ -117,6 +117,29 @@ async fn older_writes_lose_and_come_back_as_stale() {
     .await;
     assert_eq!(res["stale"]["addons"]["data"], "v2");
 
+    let seq_before: i64 = sqlx::query_scalar("SELECT value FROM sync_seq WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (_, res) = push(
+        &app,
+        &token,
+        json!({
+            "history": [episode(4_000, 60.0)],
+            "addons": {"data": "v1", "updated_at": 8_000}
+        }),
+    )
+    .await;
+    assert_eq!(res["applied"], 0);
+    let seq_after: i64 = sqlx::query_scalar("SELECT value FROM sync_seq WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        seq_after, seq_before,
+        "stale pushes must not advance sync_seq"
+    );
+
     let state = pull(&app, &token, "since=0").await;
     assert_eq!(state["history"][0]["position_secs"], 600.0);
 }

@@ -42,4 +42,20 @@ async fn admin_publishes_and_users_read_shared_addons() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"], data);
     assert_eq!(body["updated_at"], published["updated_at"]);
+
+    for bad_payload in [
+        json!([{"id": "x", "manifestUrl": "https://addon.example/eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoia2V5In0.sig123456/manifest.json"}]),
+        json!([{"id": "x", "manifestUrl": "https://torrentio.strem.fun/realdebrid=SECRET/manifest.json"}]),
+        json!([{"id": "x", "manifestUrl": "https://addon.example/manifest.json?token=abc"}]),
+        json!([{"id": "x", "manifestUrl": "file:///etc/passwd"}]),
+        json!([{"id": "x", "manifestUrl": "https://x/manifest.json", "baseUrl": "https://x/rd=123"}]),
+        json!(["not-an-object"]),
+    ] {
+        let (status, _) = publish(p.admin_token.clone(), bad_payload.to_string()).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "server must reject {bad_payload}"
+        );
+    }
 }

@@ -226,7 +226,9 @@ export component CalendarView inherits Rectangle {
                     width: parent.width - 24px;
                     text: root.filter-mode == "upcoming"
                         ? "Aucun épisode à venir pour les séries suivies."
-                        : "Aucune sortie récente (30 jours) dans ta bibliothèque.";
+                        : root.filter-mode == "recent"
+                            ? "Aucune sortie récente (30 jours) dans ta bibliothèque."
+                            : "Aucun épisode disponible pour les séries suivies.";
                     color: Theme.text-muted;
                     font-size: 15px;
                     wrap: word-wrap;

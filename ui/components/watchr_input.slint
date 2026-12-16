@@ -4,6 +4,7 @@ export component WatchrInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "";
     in property <bool> password: false;
+    in property <bool> read-only: false;
     callback accepted(string);
     callback edited(string);
 
@@ -39,6 +40,7 @@ export component WatchrInput inherits Rectangle {
         color: Theme.text-primary;
         font-size: 13px;
         single-line: true;
+        read-only: root.read-only;
         input-type: root.password ? InputType.password : InputType.text;
         accepted => {
             root.accepted(self.text);

@@ -90,6 +90,7 @@ export component TopBar inherits Rectangle {
     callback logout();
 
     property <bool> tight: root.width < 760px;
+    property <length> pad-h: root.phone ? 10px : (root.tight ? 14px : (root.width < 1080px ? 24px : 44px));
     property <length> btn: root.phone ? 32px : 36px;
 
     height: root.phone ? 48px : 52px;
@@ -101,8 +102,8 @@ export component TopBar inherits Rectangle {
         y: 0;
         width: parent.width;
         height: parent.height;
-        padding-left: root.phone ? 10px : (root.tight ? 14px : (root.width < 1080px ? 24px : 44px));
-        padding-right: root.phone ? 10px : (root.tight ? 14px : (root.width < 1080px ? 24px : 44px));
+        padding-left: root.pad-h;
+        padding-right: root.pad-h;
         spacing: root.phone ? 8px : (root.tight ? 10px : 18px);
 
         // History + logo
@@ -300,11 +301,14 @@ export component TopBar inherits Rectangle {
         }
     }
 
-    // Search pill, truly centred: as wide as the space left by the larger side group allows.
-    property <length> side: Math.max(left-group.preferred-width, right-group.preferred-width) + (root.tight ? 14px : (root.width < 1080px ? 24px : 44px)) + 12px;
+    // Search pill, centred when space allows and bounded between left-group and right-group.
+    property <length> slot-left: root.pad-h + left-group.preferred-width + 8px;
+    property <length> slot-right: root.width - root.pad-h - right-group.preferred-width - 8px;
+    property <length> avail: Math.max(40px, root.slot-right - root.slot-left);
+    property <length> side: Math.max(left-group.preferred-width, right-group.preferred-width) + root.pad-h + 12px;
     Rectangle {
-        width: Math.clamp(root.width - 2 * root.side, 90px, 640px);
-        x: Math.max(left-group.preferred-width + 20px, (root.width - self.width) / 2);
+        width: Math.min(root.avail, Math.clamp(root.width - 2 * root.side, 90px, 640px));
+        x: Math.clamp((root.width - self.width) / 2, root.slot-left, Math.max(root.slot-left, root.slot-right - self.width));
         y: (root.height - self.height) / 2;
             height: root.phone ? 34px : 38px;
             border-radius: self.height / 2;

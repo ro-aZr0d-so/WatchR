@@ -347,6 +347,7 @@ impl AppController {
                     if let Ok(mut guard) = ctrl.active_session.lock() {
                         *guard = Some(session.clone());
                     }
+                    ctrl.party_sync_media_if_host(&session);
                     if let Ok(mut guard) = ctrl.last_open_request.lock() {
                         *guard = Some(req.clone());
                     }
@@ -391,6 +392,9 @@ impl AppController {
                     let _ = ctrl
                         .rt
                         .spawn_blocking(move || {
+                            if c.stream_open_gen.load(Ordering::Acquire) != open_gen {
+                                return;
+                            }
                             let res = player.open(req, "");
                             if !res.ok {
                                 if let Some(err) = res.error {
@@ -605,8 +609,10 @@ impl AppController {
                     .and_then(|g| g.as_ref().and_then(|s| s.next_episode.clone()));
 
                 let settings = ctrl.current_settings();
-                let should_autoplay =
-                    state.eof_reached && settings.auto_play_next_episode && next_ep_opt.is_some();
+                let should_autoplay = state.eof_reached
+                    && settings.auto_play_next_episode
+                    && next_ep_opt.is_some()
+                    && !ctrl.party_is_guest();
 
                 ctrl.finish_active_session(&state, !should_autoplay);
                 if !should_autoplay {

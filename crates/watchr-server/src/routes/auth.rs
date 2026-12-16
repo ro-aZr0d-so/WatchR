@@ -56,6 +56,19 @@ pub async fn register(
     let username = validate_username(&req.username)?.to_string();
     validate_password(&req.password)?;
     let code = normalize_invite(&req.invite_code);
+    let invite_valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM invite_codes
+             WHERE code = ?1 AND used_at IS NULL AND expires_at > ?2
+         )",
+    )
+    .bind(&code)
+    .bind(now_ms())
+    .fetch_one(&state.db)
+    .await?;
+    if !invite_valid {
+        return Err(AppError::BadRequest("invalid, used or expired invite code"));
+    }
     // Hash before opening the transaction so the write lock is held briefly.
     let password_hash = hash_password(req.password).await?;
 

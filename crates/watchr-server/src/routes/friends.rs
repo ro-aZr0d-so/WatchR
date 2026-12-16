@@ -189,9 +189,25 @@ pub async fn block(
     if other == user.id {
         return Err(AppError::BadRequest("you cannot block yourself"));
     }
-    user_card(&state, other).await?;
     let now = now_ms();
     let mut tx = state.db.begin().await?;
+    // A user blocked by `other` cannot overwrite that block (404, like an unknown user).
+    let blocked_by_other: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM friendships
+         WHERE requester_id = ?1 AND addressee_id = ?2 AND status = 'blocked')",
+    )
+    .bind(other)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let target_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)")
+            .bind(other)
+            .fetch_one(&mut *tx)
+            .await?;
+    if blocked_by_other || !target_exists {
+        return Err(AppError::NotFound);
+    }
     sqlx::query(
         "DELETE FROM friendships
          WHERE (requester_id = ?1 AND addressee_id = ?2) OR (requester_id = ?2 AND addressee_id = ?1)",

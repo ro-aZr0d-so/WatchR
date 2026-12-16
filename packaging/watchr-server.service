@@ -12,6 +12,7 @@ ExecStart=%h/.local/share/watchr-server/watchr-server
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
+UMask=0077
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=%h/.local/share/watchr-server

@@ -447,23 +447,6 @@ fn percent_encode_component(input: &str) -> String {
     out
 }
 
-fn has_opaque_config_segment(manifest_url: &str) -> bool {
-    let Ok(parsed) = Url::parse(manifest_url) else {
-        return false;
-    };
-    for seg in parsed.path().split('/') {
-        let s = seg.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("manifest.json") {
-            continue;
-        }
-        // Long opaque/base64/encrypted config tokens (Comet, MediaFusion, AIOStreams, TorBox Official)
-        if s.len() >= 24 && !s.contains('.') {
-            return true;
-        }
-    }
-    false
-}
-
 pub fn analyze_addon_mask(manifest_url: &str, name: &str) -> (bool, String) {
     let hostname = Url::parse(manifest_url)
         .ok()
@@ -473,29 +456,8 @@ pub fn analyze_addon_mask(manifest_url: &str, name: &str) -> (bool, String) {
     let lower_url = manifest_url.to_ascii_lowercase();
     let lower_name = name.to_ascii_lowercase();
     let has_torbox = lower_url.contains("torbox") || lower_name.contains("torbox");
-    let has_key_param = [
-        "torbox=",
-        "torbox%3d",
-        "realdebrid=",
-        "realdebrid%3d",
-        "alldebrid=",
-        "alldebrid%3d",
-        "premiumize=",
-        "premiumize%3d",
-        "debridlink=",
-        "debridlink%3d",
-        "offcloud=",
-        "easydebrid=",
-        "pikpak=",
-        "apikey=",
-        "api_key=",
-        "token=",
-        "secret=",
-    ]
-    .iter()
-    .any(|needle| lower_url.contains(needle));
-
-    let has_secret = has_torbox || has_key_param || has_opaque_config_segment(manifest_url);
+    let has_secret =
+        has_torbox || watchr_shared::addon_url::addon_url_has_private_config(manifest_url);
 
     let mut parts = Vec::new();
     if !hostname.is_empty() {
@@ -1559,6 +1521,7 @@ impl LocalStandaloneStore {
                 self.log_db_err("upsert_library", err);
             }
         }
+        self.delete_tombstone("library", &item_key);
         Ok(item)
     }
 
@@ -1678,6 +1641,7 @@ impl LocalStandaloneStore {
                 self.log_db_err("upsert_progress", err);
             }
         }
+        self.delete_tombstone("progress", &key);
         Ok(item)
     }
 
@@ -1719,6 +1683,10 @@ impl LocalStandaloneStore {
                     "INSERT INTO progress (key, pos, data) VALUES (?1, ?2, ?3)
                      ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, data = excluded.data",
                     params![key, pos, to_json(item)?],
+                )?;
+                tx.execute(
+                    "DELETE FROM sync_tombstones WHERE kind = 'progress' AND item_key = ?1",
+                    params![key],
                 )?;
             }
             tx.commit()
@@ -1854,6 +1822,15 @@ impl LocalStandaloneStore {
         })
     }
 
+    fn delete_tombstone(&self, kind: &str, key: &str) {
+        if let Err(err) = self.db.execute(
+            "DELETE FROM sync_tombstones WHERE kind = ?1 AND item_key = ?2",
+            params![kind, key],
+        ) {
+            self.log_db_err("delete_tombstone", err);
+        }
+    }
+
     /// Forgets removals already pushed (recorded up to `until_ms`).
     pub fn clear_tombstones_until(&self, until_ms: i64) {
         if let Err(err) = self.db.execute(
@@ -1903,7 +1880,17 @@ impl LocalStandaloneStore {
                 }
             }
         }
-        fixed.len()
+        let repaired_tombstones = match self.db.execute(
+            "UPDATE sync_tombstones SET deleted_at = ?1 WHERE deleted_at > ?2",
+            params![now_ms, now_ms + TOLERANCE_MS],
+        ) {
+            Ok(n) => n,
+            Err(err) => {
+                self.log_db_err("repair_future_timestamps(tombstones)", err);
+                0
+            }
+        };
+        fixed.len() + repaired_tombstones
     }
 
     /// Progress and library items changed at or after `since_ms` (re-sending
@@ -1963,6 +1950,7 @@ impl LocalStandaloneStore {
                         .map(drop)
                         .map_err(|err| self.log_db_err("merge_remote_progress", err))
                 })
+                .map(|()| self.delete_tombstone("progress", key))
             }
             None if local.is_some() => self
                 .db
@@ -2008,6 +1996,7 @@ impl LocalStandaloneStore {
                         self.log_db_err("merge_remote_library", err);
                     }
                 }
+                self.delete_tombstone("library", key);
             }
             None if local.is_some() => {
                 if let Err(err) = self
@@ -2065,26 +2054,33 @@ impl LocalStandaloneStore {
         })
     }
 
+    #[cfg(test)]
     pub fn import_backup(&mut self, payload: Value) -> Value {
+        self.import_backup_with_options(payload, true)
+    }
+
+    pub fn import_backup_with_options(&mut self, payload: Value, allow_addons: bool) -> Value {
         let mut imported_addons = 0usize;
         let mut imported_library = 0usize;
         let mut imported_progress = 0usize;
         let mut imported_settings = false;
 
-        if let Some(addons) = payload.get("addons").and_then(|v| v.as_array()) {
-            for entry in addons {
-                let raw_manifest_url = entry
-                    .get("manifestUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let Some(manifest) = entry.get("manifest").cloned() else {
-                    continue;
-                };
-                if let Ok((manifest_url, base_url)) =
-                    normalize_stremio_manifest_url(raw_manifest_url)
-                {
-                    if self.upsert_addon(manifest_url, base_url, manifest).is_ok() {
-                        imported_addons += 1;
+        if allow_addons {
+            if let Some(addons) = payload.get("addons").and_then(|v| v.as_array()) {
+                for entry in addons {
+                    let raw_manifest_url = entry
+                        .get("manifestUrl")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let Some(manifest) = entry.get("manifest").cloned() else {
+                        continue;
+                    };
+                    if let Ok((manifest_url, base_url)) =
+                        normalize_stremio_manifest_url(raw_manifest_url)
+                    {
+                        if self.upsert_addon(manifest_url, base_url, manifest).is_ok() {
+                            imported_addons += 1;
+                        }
                     }
                 }
             }
@@ -2156,6 +2152,52 @@ mod tests {
         assert!(store.merge_remote_progress(key, Some(item("2000-01-01T00:00:00Z")), now + 1_000));
         let reopened = LocalStandaloneStore::open(&tmp);
         assert!(item_updated_ms(&reopened.list_progress()[0]) <= now + 1_000);
+    }
+
+    #[test]
+    fn future_tombstones_are_repaired_and_reupsert_clears_tombstone() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-tombstone-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let mut store = LocalStandaloneStore::open(&tmp);
+        store.update_settings(json!({
+            "watchrServer": {
+                "url": "https://watchr.example",
+                "username": "neo",
+                "userId": 1,
+                "accessToken": "tok",
+                "refreshToken": "ref"
+            }
+        }));
+        store
+            .upsert_library(json!({"id": "tt0133093", "type": "movie", "name": "Matrix"}))
+            .unwrap();
+        assert!(store.remove_library("movie", "tt0133093"));
+        assert_eq!(store.pending_tombstones().len(), 1);
+
+        // Re-inserting clears the stale tombstone.
+        store
+            .upsert_library(json!({"id": "tt0133093", "type": "movie", "name": "Matrix"}))
+            .unwrap();
+        assert!(store.pending_tombstones().is_empty());
+
+        // A tombstone recorded far in the future is repaired and then cleared cleanly.
+        assert!(store.remove_library("movie", "tt0133093"));
+        let now = Utc::now().timestamp_millis();
+        store
+            .db
+            .execute(
+                "UPDATE sync_tombstones SET deleted_at = ?1",
+                params![now + 3_600_000],
+            )
+            .unwrap();
+        assert_eq!(store.repair_future_timestamps(now), 1);
+        assert_eq!(store.repair_future_timestamps(now), 0);
+        store.clear_tombstones_until(now);
+        assert!(store.pending_tombstones().is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2275,6 +2317,19 @@ mod tests {
             "Comet",
         );
         assert!(secret_comet);
+
+        for bypass_url in [
+            "https://addon.example/eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoia2V5In0.sig123456/manifest.json",
+            "https://torrentio.strem.fun/sizefilter=5.5GB|ed=SECRET/manifest.json",
+            "https://addon.example/rd%3Dabcdef/manifest.json",
+            "https://addon.example/key=short/manifest.json",
+        ] {
+            let (masked, _) = analyze_addon_mask(bypass_url, "Addon");
+            assert!(masked, "expected masked: {bypass_url}");
+        }
+        let (public, _) =
+            analyze_addon_mask("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta");
+        assert!(!public);
     }
 
     #[test]
@@ -2856,6 +2911,32 @@ mod tests {
         let settings = dst.typed_settings();
         assert_eq!(settings.subtitle_scale, 140);
         assert!(!settings.respect_addon_order);
+
+        let mut dst_restricted = LocalStandaloneStore::open(&dst_dir);
+        let report_no_addons = dst_restricted.import_backup_with_options(
+            json!({
+                "addons": [{
+                    "manifestUrl": "https://other.example.com/manifest.json",
+                    "manifest": {
+                        "id": "org.other.addon",
+                        "version": "1.0.0",
+                        "name": "Other",
+                        "resources": ["stream"],
+                        "types": ["movie"]
+                    }
+                }],
+                "library": [{ "id": "tt0133093", "type": "movie", "name": "The Matrix" }]
+            }),
+            false,
+        );
+        assert_eq!(
+            report_no_addons
+                .get("imported")
+                .and_then(|v| v.get("addons"))
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        assert!(dst_restricted.find_addon("org.other.addon").is_none());
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);

@@ -33,21 +33,39 @@ fn account(base: &str, uuid: String, password: String, manifest_url: String) -> 
     }
 }
 
-/// The user's account, created on first call. `None` when no instance is configured.
-pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStreamsAccount>> {
-    let Some(base) = state.cfg.aiostreams_url.as_deref() else {
-        return Ok(None);
-    };
-    // shortcut: one lock for every account, fine for a handful of users creating theirs once.
-    let _creating = state.aiostreams_lock.lock().await;
+fn valid_aio_segment(s: &str) -> bool {
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+}
+
+async fn load_existing(
+    state: &AppState,
+    user_id: i64,
+    base: &str,
+) -> AppResult<Option<AioStreamsAccount>> {
     let existing: Option<(String, String, String)> = sqlx::query_as(
         "SELECT uuid, password, manifest_url FROM user_aiostreams WHERE user_id = ?1",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
     .await?;
-    if let Some((uuid, password, manifest)) = existing {
-        return Ok(Some(account(base, uuid, password, manifest)));
+    Ok(existing.map(|(uuid, password, manifest)| account(base, uuid, password, manifest)))
+}
+
+/// The user's account, created on first call. `None` when no instance is configured.
+pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStreamsAccount>> {
+    let Some(base) = state.cfg.aiostreams_url.as_deref() else {
+        return Ok(None);
+    };
+    if let Some(acc) = load_existing(state, user_id, base).await? {
+        return Ok(Some(acc));
+    }
+    // Double-checked under lock so already-provisioned users never wait on another user's HTTP call.
+    let _creating = state.aiostreams_lock.lock().await;
+    if let Some(acc) = load_existing(state, user_id, base).await? {
+        return Ok(Some(acc));
     }
 
     let password = hex(&random_bytes::<16>().map_err(|_| AppError::Internal)?);
@@ -64,11 +82,16 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
             AppError::Internal
         })?;
     let status = res.status();
+    if !status.is_success() {
+        tracing::warn!(%status, "AIOStreams returned non-success status");
+        return Err(AppError::Internal);
+    }
     let created = res
         .json::<CreateResponse>()
         .await
         .ok()
         .and_then(|r| r.data)
+        .filter(|c| valid_aio_segment(&c.uuid) && valid_aio_segment(&c.encrypted_password))
         .ok_or_else(|| {
             tracing::warn!(%status, "AIOStreams refused the configuration");
             AppError::Internal
@@ -89,11 +112,5 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
     .execute(&state.db)
     .await?;
     tracing::info!(user_id, "AIOStreams configuration created");
-    let (uuid, password, manifest): (String, String, String) = sqlx::query_as(
-        "SELECT uuid, password, manifest_url FROM user_aiostreams WHERE user_id = ?1",
-    )
-    .bind(user_id)
-    .fetch_one(&state.db)
-    .await?;
-    Ok(Some(account(base, uuid, password, manifest)))
+    load_existing(state, user_id, base).await
 }

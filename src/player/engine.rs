@@ -278,7 +278,10 @@ impl EmbeddedMpvPlayer {
         let raw = lib.create()?;
 
         // Core embedded single-window configuration (hardware decoding + full codecs, zero external window)
-        lib.set_option_string(raw, "vo", "libmpv")?;
+        if let Err(err) = lib.set_option_string(raw, "vo", "libmpv") {
+            lib.terminate_destroy(raw);
+            return Err(err);
+        }
         let _ = lib.set_option_string(raw, "video-timing-offset", "0");
 
         let _ = lib.set_option_string(raw, "idle", "yes");
@@ -307,7 +310,10 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_option_string(raw, "sub-auto", "no");
         let _ = lib.set_option_string(raw, "sub-font-size", "44");
 
-        lib.initialize(raw)?;
+        if let Err(err) = lib.initialize(raw) {
+            lib.terminate_destroy(raw);
+            return Err(err);
+        }
 
         // Observe playback properties for the React HUD.
         // aid/sid use MPV_FORMAT_STRING so "no" (subtitles disabled) is received cleanly.

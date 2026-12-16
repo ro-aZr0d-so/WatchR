@@ -92,7 +92,35 @@ pub async fn publish_shared_addons(
         return Err(AppError::BadRequest("data: at most 1 MiB"));
     }
     match serde_json::from_str::<serde_json::Value>(&req.data) {
-        Ok(serde_json::Value::Array(list)) if list.len() <= MAX_SHARED_ADDONS => {}
+        Ok(serde_json::Value::Array(list)) if list.len() <= MAX_SHARED_ADDONS => {
+            for item in &list {
+                let Some(obj) = item.as_object() else {
+                    return Err(AppError::BadRequest(
+                        "data: each shared addon must be a JSON object",
+                    ));
+                };
+                let Some(manifest_url) = obj.get("manifestUrl").and_then(|v| v.as_str()) else {
+                    return Err(AppError::BadRequest("data: missing or invalid manifestUrl"));
+                };
+                if watchr_shared::addon_url::validate_shared_addon_url(manifest_url).is_err() {
+                    return Err(AppError::BadRequest(
+                        "data: invalid or private addon manifestUrl",
+                    ));
+                }
+                if let Some(base_val) = obj.get("baseUrl") {
+                    let Some(base_url) = base_val.as_str() else {
+                        return Err(AppError::BadRequest("data: invalid baseUrl"));
+                    };
+                    if !base_url.is_empty()
+                        && watchr_shared::addon_url::validate_shared_addon_url(base_url).is_err()
+                    {
+                        return Err(AppError::BadRequest(
+                            "data: invalid or private addon baseUrl",
+                        ));
+                    }
+                }
+            }
+        }
         _ => {
             return Err(AppError::BadRequest(
                 "data: JSON array of at most 100 addons",

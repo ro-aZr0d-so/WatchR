@@ -23,6 +23,14 @@ use watchr_shared::ws::ClientEvent;
 
 impl AppController {
     pub(super) fn bind_ui_callbacks(self: &Arc<Self>, ui: &MainWindow) {
+        self.bind_nav_and_catalog_callbacks(ui);
+        self.bind_detail_callbacks(ui);
+        self.bind_addons_and_settings_callbacks(ui);
+        self.bind_social_and_party_callbacks(ui);
+        self.bind_player_callbacks(ui);
+    }
+
+    fn bind_nav_and_catalog_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let weak_fs = ui.as_weak();
             ui.window().on_winit_window_event(move |win, event| {
@@ -447,6 +455,9 @@ impl AppController {
                 }
             });
         }
+    }
+
+    fn bind_detail_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
@@ -730,7 +741,9 @@ impl AppController {
                 ctrl.apply_stream_filters(q.as_str(), l.as_str(), s.as_str());
             });
         }
+    }
 
+    fn bind_addons_and_settings_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let weak = ui.as_weak();
             ui.on_filter_addons(move || {
@@ -895,11 +908,15 @@ impl AppController {
                     ctrl.show_toast("Client ID et Client Secret Trakt requis.");
                     return;
                 }
+                let auth_gen = ctrl.trakt_auth_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 let c = Arc::clone(&ctrl);
                 let w = weak.clone();
                 ctrl.rt.spawn(async move {
                     match trakt::request_device_code(&cid).await {
                         Ok(dev) => {
+                            if c.trakt_auth_gen.load(Ordering::Acquire) != auth_gen {
+                                return;
+                            }
                             let code = dev.user_code.clone();
                             let url = dev.verification_url.clone();
                             let w2 = w.clone();
@@ -914,10 +931,13 @@ impl AppController {
                                 }
                             });
 
-                            let interval = dev.interval.max(4);
+                            let mut interval = dev.interval.max(4);
                             let max_polls = (dev.expires_in / interval).min(60);
                             for _ in 0..max_polls {
                                 tokio::time::sleep(Duration::from_secs(interval)).await;
+                                if c.trakt_auth_gen.load(Ordering::Acquire) != auth_gen {
+                                    return;
+                                }
                                 match trakt::poll_device_token(&cid, &csec, &dev.device_code).await
                                 {
                                     Ok(TraktPollResult::Ok(tok)) => {
@@ -947,18 +967,54 @@ impl AppController {
                                         c.show_toast("Compte Trakt connecté !");
                                         return;
                                     }
-                                    Ok(TraktPollResult::Pending)
-                                    | Ok(TraktPollResult::SlowDown) => continue,
+                                    Ok(TraktPollResult::Pending) => continue,
+                                    Ok(TraktPollResult::SlowDown) => {
+                                        interval = (interval + 5).min(60);
+                                        continue;
+                                    }
                                     Ok(TraktPollResult::Expired) | Err(_) => break,
                                 }
                             }
-                            c.show_toast("Autorisation Trakt expirée.");
+                            if c.trakt_auth_gen.load(Ordering::Acquire) == auth_gen {
+                                c.show_toast("Autorisation Trakt expirée.");
+                            }
                         }
-                        Err(err) => c.show_toast(err),
+                        Err(err) => {
+                            if c.trakt_auth_gen.load(Ordering::Acquire) == auth_gen {
+                                c.show_toast(err);
+                            }
+                        }
                     }
                 });
             });
         }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_disconnect_trakt(move || {
+                ctrl.trakt_auth_gen.fetch_add(1, Ordering::AcqRel);
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    if let Ok(mut store) = c.store.lock() {
+                        store.update_settings(json!({
+                            "trakt": {
+                                "enabled": false,
+                                "clientId": "",
+                                "clientSecret": "",
+                                "accessToken": "",
+                                "refreshToken": "",
+                                "tokenExpiresAt": 0,
+                                "username": "",
+                            }
+                        }));
+                    }
+                    c.refresh_local_views();
+                    c.show_toast("Trakt déconnecté.");
+                });
+            });
+        }
+    }
+
+    fn bind_social_and_party_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let ctrl = Arc::clone(self);
             ui.on_server_connect(move |url, username, password, invite| {
@@ -1029,30 +1085,9 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_party_set_everyone(move |on| ctrl.set_party_everyone_controls(on));
         }
-        {
-            let ctrl = Arc::clone(self);
-            ui.on_disconnect_trakt(move || {
-                let c = Arc::clone(&ctrl);
-                ctrl.store_worker.enqueue(move || {
-                    if let Ok(mut store) = c.store.lock() {
-                        store.update_settings(json!({
-                            "trakt": {
-                                "enabled": false,
-                                "clientId": "",
-                                "clientSecret": "",
-                                "accessToken": "",
-                                "refreshToken": "",
-                                "tokenExpiresAt": 0,
-                                "username": "",
-                            }
-                        }));
-                    }
-                    c.refresh_local_views();
-                    c.show_toast("Trakt déconnecté.");
-                });
-            });
-        }
+    }
 
+    fn bind_player_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
@@ -1180,10 +1215,13 @@ impl AppController {
             });
         }
         {
-            let p = Arc::clone(&self.player);
-            let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_cycle_speed(move || {
-                let cur = p.get_state().speed;
+                if ctrl.party_active() {
+                    ctrl.show_toast("Vitesse verrouillée à 1x pendant une Watch Party.");
+                    return;
+                }
+                let cur = ctrl.player.get_state().speed;
                 let next = if cur < 1.15 {
                     1.25
                 } else if cur < 1.4 {
@@ -1193,8 +1231,8 @@ impl AppController {
                 } else {
                     1.0
                 };
-                let p2 = Arc::clone(&p);
-                rt.spawn_blocking(move || {
+                let p2 = Arc::clone(&ctrl.player);
+                ctrl.rt.spawn_blocking(move || {
                     let _ = p2.set_speed(next);
                 });
             });
@@ -1250,6 +1288,9 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             ui.on_player_next_episode(move || {
+                if !ctrl.party_allows_episode_change() {
+                    return;
+                }
                 let next_ep = ctrl
                     .active_session
                     .lock()
@@ -1272,6 +1313,7 @@ impl AppController {
                 };
                 let state = ctrl.player.get_state();
                 ctrl.finish_active_session(&state, true);
+                ctrl.leave_party();
                 if state.time_pos > 2.0 {
                     req.start_time = Some(state.time_pos);
                 }

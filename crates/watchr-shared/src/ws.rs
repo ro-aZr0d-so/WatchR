@@ -96,6 +96,10 @@ pub enum ClientEvent {
         control: ControlMode,
         #[serde(default = "yes")]
         auto_pause_on_buffering: bool,
+        #[serde(default)]
+        position_secs: f64,
+        #[serde(default)]
+        playing: bool,
     },
     #[serde(rename = "room:join")]
     RoomJoin { code: String },

@@ -33,7 +33,7 @@ export component LibraryView inherits Rectangle {
     property <bool> history: root.active-tab == "history";
     property <length> card-w: root.phone ? 150px : (root.compact ? 176px : 212px);
     // Leaves the grid at least ~one row when the window is short.
-    property <bool> show-continue: !root.history && root.continue-items.length > 0 && root.height >= 760px;
+    property <bool> show-continue: !root.history && root.continue-items.length > 0 && root.height >= 620px;
 
     background: transparent;
     init => { root.filter-changed(); }
@@ -213,11 +213,7 @@ export component LibraryView inherits Rectangle {
             items: root.items;
             phone: root.phone;
             activated(m) => {
-                if root.history {
-                    root.resume-play(m);
-                } else {
-                    root.open-detail(m);
-                }
+                root.open-detail(m);
             }
         }
     }
