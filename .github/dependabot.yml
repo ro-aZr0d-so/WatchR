@@ -1,0 +1,7 @@
+# Keeps the pinned base images (sha256 digests) up to date.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /crates/watchr-server
+    schedule:
+      interval: weekly

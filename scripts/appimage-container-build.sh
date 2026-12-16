@@ -16,7 +16,16 @@ install -m 755 /work/target-portable/release/watchr-rust "$OUT_DIR/watchr-rust"
 
 # Left to the host, like the AppImage excludelist: libc, C++ runtime, graphics
 # drivers, display server, audio server and font stack must match the host.
-EXCLUDE='^(ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libnsl|libstdc\+\+|libgcc_s|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm|libvulkan|libX|libxcb|libxkbcommon|libwayland|libasound|libpulse|libjack|libpipewire|libfontconfig|libfreetype|libharfbuzz|libexpat|libz|libuuid|libdbus|libsystemd|libudev|libgpg-error|libcom_err)[.-]'
+HOST_EXACT='ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libnsl|libstdc\+\+|libgcc_s|libz|libuuid|libexpat|libdbus|libsystemd|libudev|libgpg-error|libcom_err|libfontconfig|libfreetype|libharfbuzz|libasound|libjack|libpipewire'
+# Families: every library of the name (libX11, libXext, libxcb-shm, libpulsecommon-16.1, libva-drm...).
+HOST_FAMILY='libGL|libEGL|libOpenGL|libgbm|libdrm|libvulkan|libX|libxcb|libxkbcommon|libwayland|libpulse|libva|libvdpau|libdecor'
+EXCLUDE="^(($HOST_EXACT)[.-]|($HOST_FAMILY)[^/]*\\.so)"
+for name in libX11.so.6 libxcb-shm.so.0 libpulsecommon-16.1.so libva-drm.so.2 libvdpau.so.1 libdecor-0.so.0 libm.so.6; do
+  [[ "$name" =~ $EXCLUDE ]] || { echo "Erreur : $name serait embarquée (EXCLUDE)" >&2; exit 1; }
+done
+for name in libmpg123.so.0 libmount.so.1 libavcodec.so.59 libvorbis.so.0 libzstd.so.1; do
+  [[ "$name" =~ $EXCLUDE ]] && { echo "Erreur : $name serait exclue (EXCLUDE)" >&2; exit 1; }
+done
 
 MPV="$(dpkg -L libmpv2 | grep -E '/libmpv\.so\.2$' | head -1)"
 cp -L "$MPV" "$OUT_DIR/lib/libmpv.so.2"
