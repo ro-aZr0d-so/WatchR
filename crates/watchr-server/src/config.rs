@@ -17,6 +17,8 @@ pub struct Config {
     pub trust_proxy: bool,
     pub bootstrap_invite: Option<String>,
     pub auth_rate_per_min: u32,
+    /// Desktop AppImage offered to clients for download and self-update.
+    pub client_appimage: Option<PathBuf>,
 }
 
 pub const MIN_SECRET_LEN: usize = 32;
@@ -62,6 +64,7 @@ impl Config {
             trust_proxy: parse(&var, "WATCHR_TRUST_PROXY", "false")?,
             bootstrap_invite,
             auth_rate_per_min: parse(&var, "WATCHR_AUTH_RATE_PER_MIN", "10")?,
+            client_appimage: var("WATCHR_CLIENT_APPIMAGE").map(PathBuf::from),
         })
     }
 }

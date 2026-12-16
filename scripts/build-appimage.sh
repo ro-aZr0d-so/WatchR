@@ -3,6 +3,7 @@
 # Portable by default: compiled in a Debian 12 container (glibc 2.36) with libmpv bundled,
 # so it runs on most distros from 2023 on. WATCHR_PORTABLE=0 builds on the host instead
 # (needs the host's libmpv.so.2 and glibc at runtime).
+# WATCHR_PUBLISH_TO=<path> also copies the result where watchr-server serves it.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -124,3 +125,10 @@ rm -f "$OUT"
 ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"
+
+# Optional: publish to a watchr-server (WATCHR_CLIENT_APPIMAGE) so clients update themselves.
+if [[ -n "${WATCHR_PUBLISH_TO:-}" ]]; then
+  install -m 644 "$OUT" "${WATCHR_PUBLISH_TO}.tmp"
+  mv -f "${WATCHR_PUBLISH_TO}.tmp" "$WATCHR_PUBLISH_TO"
+  echo "[WatchR] Publié pour les mises à jour : $WATCHR_PUBLISH_TO"
+fi

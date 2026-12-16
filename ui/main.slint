@@ -55,6 +55,10 @@ export component MainWindow inherits Window {
     in-out property <string> settings-section: "interface";
     callback server-create-invite();
     callback friends-refresh();
+    // "" | available | downloading | ready
+    in-out property <string> update-status: "";
+    callback update-install();
+    callback update-restart();
     in-out property <[PartyMemberData]> party-members;
     in-out property <[PartyChatData]> party-chat;
     in-out property <bool> party-is-host;
@@ -312,6 +316,43 @@ export component MainWindow inherits Window {
                             root.explore-query = q;
                             root.navigate("explore");
                             root.explore-search-changed(q);
+                        }
+                    }
+
+                    if root.update-status != "": Rectangle {
+                        min-height: 44px;
+                        background: Theme.accent-soft;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 12px;
+                            Text {
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                text: root.update-status == "downloading" ? "Téléchargement de la mise à jour…"
+                                    : root.update-status == "ready" ? "Mise à jour installée. Redémarre WatchR pour l'utiliser."
+                                    : "Une nouvelle version de WatchR est disponible sur ton serveur.";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            if root.update-status == "available": WatchrButton {
+                                y: (parent.height - self.height) / 2;
+                                label: "Mettre à jour";
+                                primary: true;
+                                clicked => { root.update-install(); }
+                            }
+                            if root.update-status == "ready": WatchrButton {
+                                y: (parent.height - self.height) / 2;
+                                label: "Redémarrer";
+                                primary: true;
+                                clicked => { root.update-restart(); }
+                            }
                         }
                     }
 

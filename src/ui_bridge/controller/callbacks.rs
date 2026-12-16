@@ -885,6 +885,10 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_friends_refresh(move || ctrl.refresh_friends());
             let ctrl = Arc::clone(self);
+            ui.on_update_install(move || ctrl.install_update());
+            let ctrl = Arc::clone(self);
+            ui.on_update_restart(move || ctrl.restart_app());
+            let ctrl = Arc::clone(self);
             ui.on_show_toast(move |msg| ctrl.show_toast(msg.to_string()));
             let ctrl = Arc::clone(self);
             ui.on_server_sync(move || ctrl.spawn_server_sync(true));

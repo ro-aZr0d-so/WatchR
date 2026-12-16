@@ -7,6 +7,7 @@ mod deep_link;
 mod detail;
 mod playback;
 mod realtime;
+mod self_update;
 mod server_sync;
 mod trakt_sync;
 mod watch_party;

@@ -104,6 +104,13 @@ pub struct CreateInviteRequest {
     pub expires_in_hours: Option<u32>,
 }
 
+/// Desktop AppImage published by the server (`GET /api/client/latest`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClientRelease {
+    pub sha256: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Invite {
     pub code: String,

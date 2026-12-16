@@ -23,6 +23,8 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 libloading = "0.8"
 libc = "0.2"
+# Verifies self-updates of the AppImage (already used by watchr-server).
+sha2 = "0.11"
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 tracing = "0.1"

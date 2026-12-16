@@ -1,5 +1,6 @@
 mod admin;
 mod auth;
+mod client;
 mod friends;
 mod me;
 mod sync;
@@ -29,11 +30,13 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/admin/invites",
             post(admin::create_invite).get(admin::list_invites),
-        );
+        )
+        .route("/client/latest", get(client::latest));
 
     let mut app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws", get(crate::ws::upgrade))
+        .route("/download/WatchR.AppImage", get(client::download))
         .nest("/api", api)
         .layer(TraceLayer::new_for_http());
     if let Some(cors) = cors_layer(&state.cfg.cors_origins) {

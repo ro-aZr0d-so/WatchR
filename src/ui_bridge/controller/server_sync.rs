@@ -388,6 +388,7 @@ impl AppController {
 
     pub(super) fn on_server_connected(self: &Arc<Self>) {
         self.start_realtime();
+        self.check_for_update();
     }
 
     pub(super) fn on_server_disconnected(self: &Arc<Self>) {
