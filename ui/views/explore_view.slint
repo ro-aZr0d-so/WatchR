@@ -1,17 +1,23 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
 import { PosterGrid } from "../components/poster_grid.slint";
-import { WatchrInput } from "../components/watchr_input.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { ChipSection, IconButton, ImdbBadge, PageTitle, PillSelect, PillTabs, Skeleton } from "../components/kit.slint";
 
 // Stremio-style Discover: type tabs + genre select, poster grid, sticky preview panel.
 // First click selects (preview), second click on the same poster opens the detail page.
 export component ExploreView inherits Rectangle {
     in-out property <string> search-query: "";
-    in-out property <string> selected-type: "movie";
+    in-out property <string> selected-type: "all";
+    // Labels of the catalog selector; index 0 is "Par défaut".
+    in property <[string]> catalogs: ["Par défaut"];
+    in-out property <int> catalog-index: 0;
+    in-out property <int> sort-index: 0;
+    in-out property <string> grid-filter;
+    callback view-changed();
     in-out property <string> selected-genre: "Tous";
     in-out property <int> genre-index: 0;
-    in property <[string]> genres: ["Tous", "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller"];
+    in property <[string]> genres: ["Tous"];
     in property <[MediaCardData]> items;
     in property <bool> loading: false;
     in property <bool> preview-in-library: false;
@@ -39,6 +45,24 @@ export component ExploreView inherits Rectangle {
     callback preview-trailer();
     callback toggle-watched(MediaCardData);
 
+    property <[string]> type-keys: ["all", "movie", "series", "channel"];
+
+    function set-type(i: int) {
+        root.selected-type = root.type-keys[i];
+        root.reset-catalog();
+    }
+    function reset-catalog() {
+        root.catalog-index = 0;
+        root.reset-genre();
+    }
+    function reset-genre() {
+        root.genre-index = 0;
+        root.selected-genre = "Tous";
+        root.has-preview = false;
+        root.search-query = "";
+        root.filter-changed(root.selected-type, root.selected-genre);
+    }
+
     property <bool> split-preview: root.width >= 980px;
     property <bool> compact: root.width < 760px;
     property <bool> phone: root.width < 580px;
@@ -57,7 +81,7 @@ export component ExploreView inherits Rectangle {
             horizontal-stretch: 1;
             spacing: root.phone ? 12px : (root.compact ? 14px : 20px);
 
-            if !root.phone: HorizontalLayout {
+            HorizontalLayout {
                 spacing: 12px;
                 PageTitle {
                     title: "Découvrir";
@@ -65,101 +89,101 @@ export component ExploreView inherits Rectangle {
                     icon: @image-url("../../assets/icons/compass.svg");
                 }
                 Rectangle { horizontal-stretch: 1; }
-                PillTabs {
+                if !root.phone: PillTabs {
                     compact: root.compact;
-                    labels: ["Films", "Séries"];
-                    current: root.selected-type == "series" ? 1 : 0;
-                    changed(i) => {
-                        root.selected-type = i == 1 ? "series" : "movie";
-                        root.has-preview = false;
-                        root.filter-changed(root.selected-type, root.selected-genre);
-                    }
+                    labels: ["Tout", "Films", "Séries", "Chaînes"];
+                    current: root.selected-type == "movie" ? 1 : root.selected-type == "series" ? 2 : root.selected-type == "channel" ? 3 : 0;
+                    changed(i) => { root.set-type(i); }
                 }
             }
-
-            if root.phone: VerticalLayout {
-                spacing: 10px;
-                PageTitle {
-                    title: "Découvrir";
-                    compact: true;
-                    icon: @image-url("../../assets/icons/compass.svg");
-                }
+            if root.phone: Flickable {
+                height: 40px;
                 HorizontalLayout {
                     alignment: start;
                     PillTabs {
                         compact: true;
-                        labels: ["Films", "Séries"];
-                        current: root.selected-type == "series" ? 1 : 0;
+                        labels: ["Tout", "Films", "Séries", "Chaînes"];
+                        current: root.selected-type == "movie" ? 1 : root.selected-type == "series" ? 2 : root.selected-type == "channel" ? 3 : 0;
+                        changed(i) => { root.set-type(i); }
+                    }
+                }
+            }
+
+            // Wide: one row. Narrower: catalog + genre, then sort + filter.
+            filters := GridLayout {
+                spacing: root.compact ? 8px : 12px;
+                Row {
+                    PillSelect {
+                        horizontal-stretch: 2;
+                        min-width: 150px;
+                        prefix: "Catalogue : ";
+                        options: root.catalogs;
+                        current <=> root.catalog-index;
+                        changed(i) => { root.reset-genre(); }
+                    }
+                    PillSelect {
+                        horizontal-stretch: 1;
+                        min-width: 150px;
+                        prefix: "Genre : ";
+                        options: root.genres;
+                        current <=> root.genre-index;
                         changed(i) => {
-                            root.selected-type = i == 1 ? "series" : "movie";
+                            root.selected-genre = root.genres[i];
                             root.has-preview = false;
+                            root.search-query = "";
                             root.filter-changed(root.selected-type, root.selected-genre);
                         }
                     }
-                }
-            }
-
-            if !root.compact: HorizontalLayout {
-                spacing: 12px;
-                alignment: start;
-                PillSelect {
-                    width: 210px;
-                    prefix: "Genre : ";
-                    options: root.genres;
-                    current <=> root.genre-index;
-                    changed(i) => {
-                        root.selected-genre = root.genres[i];
-                        root.has-preview = false;
-                        root.filter-changed(root.selected-type, root.selected-genre);
+                    if root.width >= 1200px: PillSelect {
+                        horizontal-stretch: 1;
+                        min-width: 150px;
+                        prefix: "Tri : ";
+                        options: ["Défaut", "Mieux notés", "Plus récents", "A → Z"];
+                        current <=> root.sort-index;
+                        changed(i) => { root.view-changed(); }
+                    }
+                    if root.width >= 1200px: WatchrInput {
+                        horizontal-stretch: 2;
+                        min-width: 160px;
+                        height: 46px;
+                        text <=> root.grid-filter;
+                        placeholder: "Filtrer la grille...";
+                        edited(q) => { root.view-changed(); }
                     }
                 }
-                WatchrInput {
-                    horizontal-stretch: 1;
-                    min-width: 160px;
-                    max-width: 340px;
-                    text <=> root.search-query;
-                    placeholder: "Filtrer par titre...";
-                    accepted(q) => { root.search-changed(q); }
+                if root.width < 1200px: Row {
+                    PillSelect {
+                        horizontal-stretch: 1;
+                        min-width: 150px;
+                        prefix: "Tri : ";
+                        options: ["Défaut", "Mieux notés", "Plus récents", "A → Z"];
+                        current <=> root.sort-index;
+                        changed(i) => { root.view-changed(); }
+                    }
+                    WatchrInput {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        height: 46px;
+                        text <=> root.grid-filter;
+                        placeholder: "Filtrer la grille...";
+                        edited(q) => { root.view-changed(); }
+                    }
                 }
             }
 
-            if root.compact && !root.phone: HorizontalLayout {
+            if root.search-query != "": HorizontalLayout {
                 spacing: 10px;
-                PillSelect {
-                    horizontal-stretch: 1;
-                    prefix: "Genre : ";
-                    options: root.genres;
-                    current <=> root.genre-index;
-                    changed(i) => {
-                        root.selected-genre = root.genres[i];
-                        root.has-preview = false;
-                        root.filter-changed(root.selected-type, root.selected-genre);
-                    }
+                alignment: start;
+                Text {
+                    text: "Résultats de recherche pour « " + root.search-query + " »";
+                    color: Theme.text-secondary;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
-                WatchrInput {
-                    horizontal-stretch: 1;
-                    text <=> root.search-query;
-                    placeholder: "Filtrer par titre...";
-                    accepted(q) => { root.search-changed(q); }
-                }
-            }
-
-            if root.phone: VerticalLayout {
-                spacing: 8px;
-                PillSelect {
-                    prefix: "Genre : ";
-                    options: root.genres;
-                    current <=> root.genre-index;
-                    changed(i) => {
-                        root.selected-genre = root.genres[i];
-                        root.has-preview = false;
-                        root.filter-changed(root.selected-type, root.selected-genre);
-                    }
-                }
-                WatchrInput {
-                    text <=> root.search-query;
-                    placeholder: "Filtrer par titre...";
-                    accepted(q) => { root.search-changed(q); }
+                WatchrButton {
+                    label: "Effacer";
+                    clicked => { root.reset-genre(); }
                 }
             }
 
@@ -399,6 +423,12 @@ export component ExploreView inherits Rectangle {
                         active: root.preview-watched;
                         clicked => { root.toggle-watched(root.preview); }
                     }
+                    IconButton {
+                        size: 44px;
+                        icon: @image-url("../../assets/icons/info.svg");
+                        label: "Ouvrir la fiche";
+                        clicked => { root.open-detail(root.preview); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {
                         width: watch-row.preferred-width + 40px;
@@ -417,14 +447,14 @@ export component ExploreView inherits Rectangle {
                                 height: 15px;
                                 colorize: #ffffff;
                             }
-                            Text { text: "Regarder"; color: #ffffff; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                            Text { text: "Voir les sources"; color: #ffffff; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                         }
                         play-t := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.open-detail(root.preview); }
                         }
                         accessible-role: button;
-                        accessible-label: "Regarder";
+                        accessible-label: "Voir les sources";
                     }
                 }
             }

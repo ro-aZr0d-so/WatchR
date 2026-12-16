@@ -1,7 +1,7 @@
+use super::explore_catalogs::{catalogs_for, compare, CatalogRef};
 use super::{AppController, CardTarget, HERO_SLIDES};
 use crate::core::models::CatalogMeta;
 use crate::core::store::scrub_secrets_from_text;
-use crate::core::stremio::catalog_supports_extra;
 use crate::ui_bridge::formatters::{catalog_meta_to_card, decoded_to_slint_image, string_model};
 use crate::{CatalogRailData, MainWindow, MediaCardData};
 use serde_json::json;
@@ -502,11 +502,65 @@ impl AppController {
         }
     }
 
-    pub(super) fn load_explore(self: &Arc<Self>, media_type: &str, genre: &str) {
+    /// Fills the catalog and genre selectors of Discover for `media_type`.
+    /// Runs on the UI thread.
+    pub(super) fn refresh_explore_selectors(
+        &self,
+        ui: &MainWindow,
+        media_type: &str,
+        catalog_index: i32,
+    ) {
+        let refs = catalogs_for(&self.enabled_addons(), media_type);
+        let mut labels = vec!["Par défaut".to_string()];
+        labels.extend(refs.iter().map(|c| c.label.clone()));
+        let genres = usize::try_from(catalog_index - 1)
+            .ok()
+            .and_then(|i| refs.get(i))
+            .filter(|c| !c.genres.is_empty())
+            .map(|c| c.genres.clone())
+            .unwrap_or_else(|| {
+                DEFAULT_GENRES
+                    .iter()
+                    .skip(1)
+                    .map(|g| g.to_string())
+                    .collect()
+            });
+        let mut genre_options = vec!["Tous".to_string()];
+        genre_options.extend(genres);
+        ui.set_explore_catalogs(string_model(&labels));
+        ui.set_explore_genres(string_model(&genre_options));
+    }
+
+    /// Loads Discover: the chosen catalog, or by default the first catalog of the
+    /// type (one per type, interleaved, for "all"). Genre is applied when supported.
+    pub(super) fn load_explore(
+        self: &Arc<Self>,
+        media_type: &str,
+        genre: &str,
+        catalog_index: i32,
+    ) {
         let gen = self.explore_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let addons = self.enabled_addons();
-        let mtype = media_type.to_string();
-        let genre_str = genre.to_string();
+        let genre = (genre != "Tous" && !genre.is_empty()).then(|| genre.to_string());
+        let refs = catalogs_for(&addons, media_type);
+        let chosen: Vec<CatalogRef> = match usize::try_from(catalog_index - 1) {
+            Ok(i) => refs.get(i).cloned().into_iter().collect(),
+            Err(_) => {
+                let types: &[&str] = if media_type == "all" {
+                    &["movie", "series"]
+                } else {
+                    std::slice::from_ref(&media_type)
+                };
+                types
+                    .iter()
+                    .filter_map(|t| {
+                        refs.iter()
+                            .find(|c| c.media_type == *t && (genre.is_none() || c.supports_genre))
+                            .cloned()
+                    })
+                    .collect()
+            }
+        };
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
@@ -516,64 +570,53 @@ impl AppController {
 
         let ctrl = Arc::clone(self);
         self.rt.spawn(async move {
-            let extra = if genre_str != "Tous" && !genre_str.is_empty() {
-                Some(json!({ "genre": genre_str }))
-            } else {
-                None
-            };
-
-            let mut results = Vec::new();
-            for addon in addons.iter().filter(|a| a.enabled) {
-                let Some(catalogs) = addon.manifest.get("catalogs").and_then(|v| v.as_array())
-                else {
+            let mut lists = Vec::new();
+            for cat in &chosen {
+                let Some(addon) = addons.iter().find(|a| a.id == cat.addon_id) else {
                     continue;
                 };
-                let matching = catalogs.iter().find(|c| {
-                    c.get("type").and_then(|v| v.as_str()) == Some(mtype.as_str())
-                        && (extra.is_none() || catalog_supports_extra(c, "genre"))
-                });
-                let Some(cat) = matching else {
-                    continue;
-                };
-                let Some(cid) = cat.get("id").and_then(|v| v.as_str()) else {
-                    continue;
-                };
+                let extra = genre
+                    .as_ref()
+                    .filter(|_| cat.supports_genre)
+                    .map(|g| json!({ "genre": g }));
                 if let Ok(items) = ctrl
                     .stremio
-                    .fetch_catalog(addon, &mtype, cid, extra.as_ref())
+                    .fetch_catalog(addon, &cat.media_type, &cat.id, extra.as_ref())
                     .await
                 {
-                    results = items;
-                    break;
+                    lists.push(items);
                 }
             }
-
             if ctrl.explore_gen.load(Ordering::Acquire) != gen {
                 return;
             }
-            let batch: Vec<CatalogMeta> = results.into_iter().take(60).collect();
-            let poster_jobs: Vec<(usize, String)> = batch
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| {
-                    m.poster
-                        .as_ref()
-                        .filter(|u| !u.is_empty())
-                        .map(|u| (i, u.clone()))
-                })
-                .collect();
-
-            let weak_ui = ctrl.ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak_ui.upgrade() {
-                    let cards: Vec<MediaCardData> =
-                        batch.iter().map(catalog_meta_to_card).collect();
-                    ui.set_explore_loading(false);
-                    ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
-                }
-            });
-            ctrl.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
+            let batch: Vec<CatalogMeta> = interleave(lists).into_iter().take(60).collect();
+            ctrl.show_explore_batch(gen, batch);
         });
+    }
+
+    /// Sets Discover's source model and loads its posters.
+    fn show_explore_batch(self: &Arc<Self>, gen: u64, batch: Vec<CatalogMeta>) {
+        let poster_jobs: Vec<(usize, String)> = batch
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                m.poster
+                    .as_ref()
+                    .filter(|u| !u.is_empty())
+                    .map(|u| (i, u.clone()))
+            })
+            .collect();
+        let weak_ui = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_ui.upgrade() {
+                let cards: Vec<MediaCardData> = batch.iter().map(catalog_meta_to_card).collect();
+                ui.set_explore_loading(false);
+                ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
+                apply_explore_view(&ui);
+            }
+        });
+        self.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
     }
 
     pub(super) fn search_explore(
@@ -584,7 +627,7 @@ impl AppController {
     ) {
         let trimmed = query.trim().to_string();
         if trimmed.is_empty() {
-            self.load_explore(&media_type, &genre);
+            self.load_explore(&media_type, &genre, 0);
             return;
         }
         let gen = self.explore_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -611,27 +654,67 @@ impl AppController {
                 return;
             }
             let batch: Vec<CatalogMeta> = items.into_iter().take(60).collect();
-            let poster_jobs: Vec<(usize, String)> = batch
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| {
-                    m.poster
-                        .as_ref()
-                        .filter(|u| !u.is_empty())
-                        .map(|u| (i, u.clone()))
-                })
-                .collect();
-
-            let weak_ui = ctrl.ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak_ui.upgrade() {
-                    let cards: Vec<MediaCardData> =
-                        batch.iter().map(catalog_meta_to_card).collect();
-                    ui.set_explore_loading(false);
-                    ui.set_explore_items(ModelRc::from(Rc::new(VecModel::from(cards))));
-                }
-            });
-            ctrl.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
+            ctrl.show_explore_batch(gen, batch);
         });
+    }
+}
+
+const DEFAULT_GENRES: [&str; 14] = [
+    "Tous",
+    "Action",
+    "Adventure",
+    "Animation",
+    "Comedy",
+    "Crime",
+    "Documentary",
+    "Drama",
+    "Fantasy",
+    "Horror",
+    "Mystery",
+    "Romance",
+    "Sci-Fi",
+    "Thriller",
+];
+
+/// Round-robin merge, so "Tout" alternates films and series.
+fn interleave<T>(lists: Vec<Vec<T>>) -> Vec<T> {
+    let mut iters: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        for it in &mut iters {
+            out.extend(it.next());
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// Grid shown by Discover: the source model filtered by title and sorted, as
+/// adapters so poster loading keeps updating the source rows.
+pub(super) fn apply_explore_view(ui: &MainWindow) {
+    use slint::{FilterModel, SortModel};
+    let query = ui.get_explore_grid_filter().trim().to_lowercase();
+    let filtered = FilterModel::new(ui.get_explore_items(), move |m: &MediaCardData| {
+        query.is_empty() || m.title.to_lowercase().contains(&query)
+    });
+    let sort = ui.get_explore_sort_index();
+    let view: ModelRc<MediaCardData> = if sort == 0 {
+        ModelRc::new(filtered)
+    } else {
+        ModelRc::new(SortModel::new(filtered, move |a, b| compare(sort, a, b)))
+    };
+    ui.set_explore_view_items(view);
+}
+
+#[cfg(test)]
+mod interleave_tests {
+    #[test]
+    fn alternates_and_keeps_leftovers() {
+        assert_eq!(
+            super::interleave(vec![vec![1, 3, 5, 6], vec![2, 4]]),
+            vec![1, 2, 3, 4, 5, 6]
+        );
     }
 }

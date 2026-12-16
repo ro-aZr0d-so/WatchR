@@ -1,11 +1,12 @@
 import { Theme } from "../theme.slint";
 import { MediaCardData } from "../types.slint";
 import { PosterGrid } from "../components/poster_grid.slint";
+import { MediaCard } from "../components/media_card.slint";
 import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { PillTabs, PillSelect, PageTitle } from "../components/kit.slint";
 
-// Stremio-style Library: list/history tabs, type tabs, sort, title filter.
-// Filtering and sorting happen in Rust (library-filter) and come back as `items`.
+// Library: type tabs with counts, sort and title filter, "Continuer la lecture"
+// then the FAVORIS grid (or the history). Filtering and sorting happen in Rust.
 export component LibraryView inherits Rectangle {
     in-out property <string> active-tab: "watchlist";
     in-out property <string> media-type: "all";
@@ -14,6 +15,10 @@ export component LibraryView inherits Rectangle {
     in property <[MediaCardData]> watchlist-items;
     in property <[MediaCardData]> history-items;
     in property <[MediaCardData]> items;
+    // In-progress titles matching the type and title filters.
+    in property <[MediaCardData]> continue-items;
+    // Number of titles for Tout, Films, Séries in the current list.
+    in property <[int]> counts: [0, 0, 0];
     property <[string]> sort-keys: ["recent", "title", "rating"];
 
     callback filter-changed();
@@ -25,6 +30,10 @@ export component LibraryView inherits Rectangle {
     property <bool> compact: root.width < 960px;
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 24px : (root.width >= 1800px ? 60px : 44px)));
+    property <bool> history: root.active-tab == "history";
+    property <length> card-w: root.phone ? 112px : (root.compact ? 130px : 148px);
+    // Leaves the grid at least ~one row when the window is short.
+    property <bool> show-continue: !root.history && root.continue-items.length > 0 && root.height >= 620px;
 
     background: transparent;
     init => { root.filter-changed(); }
@@ -33,7 +42,7 @@ export component LibraryView inherits Rectangle {
         padding-left: root.pad;
         padding-right: root.pad;
         padding-top: root.phone ? 14px : (root.width < 760px ? 18px : 26px);
-        spacing: root.phone ? 12px : (root.compact ? 14px : 20px);
+        spacing: root.phone ? 12px : (root.compact ? 14px : 18px);
 
         HorizontalLayout {
             spacing: 12px;
@@ -41,97 +50,83 @@ export component LibraryView inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 4px;
                 PageTitle {
-                    title: "Bibliothèque";
+                    title: root.history ? "Historique" : "Bibliothèque";
                     compact: root.phone;
                     icon: @image-url("../../assets/icons/bookmark.svg");
                 }
                 if !root.phone: Text {
-                    text: "Ta liste et ton historique, enregistrés sur cet ordinateur.";
+                    text: root.history ? "Tout ce que tu as regardé." : "Tes titres en cours et tes favoris.";
                     color: Theme.text-secondary;
                     font-size: 14px;
                     overflow: elide;
                 }
             }
-            if root.active-tab == "history" && root.history-items.length > 0: WatchrButton {
+            if root.history && root.history-items.length > 0: WatchrButton {
                 y: (parent.height - self.height) / 2;
                 label: root.phone ? "Vider" : "Vider l'historique";
                 danger: true;
                 clicked => { root.clear-history(); }
             }
-        }
-
-        if !root.compact: HorizontalLayout {
-            spacing: 12px;
-            PillTabs {
-                labels: ["Ma liste (" + root.watchlist-items.length + ")", "Historique (" + root.history-items.length + ")"];
-                current: root.active-tab == "history" ? 1 : 0;
-                changed(i) => {
-                    root.active-tab = i == 1 ? "history" : "watchlist";
+            WatchrButton {
+                y: (parent.height - self.height) / 2;
+                label: root.history ? "Bibliothèque" : "Historique";
+                active: root.history;
+                clicked => {
+                    root.active-tab = root.history ? "watchlist" : "history";
                     root.filter-changed();
                 }
-            }
-            PillTabs {
-                labels: ["Tout", "Films", "Séries"];
-                current: root.media-type == "movie" ? 1 : (root.media-type == "series" ? 2 : 0);
-                changed(i) => {
-                    root.media-type = i == 1 ? "movie" : (i == 2 ? "series" : "all");
-                    root.filter-changed();
-                }
-            }
-            PillSelect {
-                width: 195px;
-                prefix: "Tri : ";
-                options: ["Récents", "A → Z", "Note"];
-                current: root.sort-mode == "title" ? 1 : (root.sort-mode == "rating" ? 2 : 0);
-                changed(i) => {
-                    root.sort-mode = root.sort-keys[i];
-                    root.filter-changed();
-                }
-            }
-            WatchrInput {
-                min-width: 140px;
-                max-width: 320px;
-                horizontal-stretch: 1;
-                text <=> root.query;
-                placeholder: "Filtrer par titre...";
-                edited(q) => { root.filter-changed(); }
-                accepted(q) => { root.filter-changed(); }
             }
         }
 
-        if root.compact: VerticalLayout {
-            spacing: 8px;
-            Flickable {
-                height: root.phone ? 40px : 48px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    PillTabs {
-                        compact: root.phone;
-                        labels: ["Ma liste (" + root.watchlist-items.length + ")", "Historique (" + root.history-items.length + ")"];
-                        current: root.active-tab == "history" ? 1 : 0;
-                        changed(i) => {
-                            root.active-tab = i == 1 ? "history" : "watchlist";
-                            root.filter-changed();
-                        }
-                    }
-                    PillTabs {
-                        compact: root.phone;
-                        labels: ["Tout", "Films", "Séries"];
-                        current: root.media-type == "movie" ? 1 : (root.media-type == "series" ? 2 : 0);
-                        changed(i) => {
-                            root.media-type = i == 1 ? "movie" : (i == 2 ? "series" : "all");
-                            root.filter-changed();
+        GridLayout {
+            spacing: root.compact ? 8px : 12px;
+            Row {
+                Flickable {
+                    colspan: root.compact ? 2 : 1;
+                    height: root.phone ? 40px : 48px;
+                    min-width: 120px;
+                    horizontal-stretch: 2;
+                    HorizontalLayout {
+                        alignment: start;
+                        PillTabs {
+                            compact: root.phone;
+                            labels: ["Tout (" + root.counts[0] + ")", "Films (" + root.counts[1] + ")", "Séries (" + root.counts[2] + ")"];
+                            current: root.media-type == "movie" ? 1 : (root.media-type == "series" ? 2 : 0);
+                            changed(i) => {
+                                root.media-type = i == 1 ? "movie" : (i == 2 ? "series" : "all");
+                                root.filter-changed();
+                            }
                         }
                     }
                 }
-            }
-            if !root.phone: HorizontalLayout {
-                spacing: 10px;
-                PillSelect {
-                    width: 175px;
+                if !root.compact: PillSelect {
+                    horizontal-stretch: 1;
+                    min-width: 170px;
+                    max-width: 300px;
                     prefix: "Tri : ";
-                    options: ["Récents", "A → Z", "Note"];
+                    options: ["Ajoutés récemment", "A → Z", "Note"];
+                    current: root.sort-mode == "title" ? 1 : (root.sort-mode == "rating" ? 2 : 0);
+                    changed(i) => {
+                        root.sort-mode = root.sort-keys[i];
+                        root.filter-changed();
+                    }
+                }
+                if !root.compact: WatchrInput {
+                    horizontal-stretch: 1;
+                    min-width: 140px;
+                    max-width: 380px;
+                    height: 46px;
+                    text <=> root.query;
+                    placeholder: "Rechercher dans la bibliothèque...";
+                    edited(q) => { root.filter-changed(); }
+                }
+            }
+            if root.compact: Row {
+                PillSelect {
+                    horizontal-stretch: 1;
+                    min-width: 150px;
+                    prefix: "Tri : ";
+                    options: ["Ajoutés récemment", "A → Z", "Note"];
                     current: root.sort-mode == "title" ? 1 : (root.sort-mode == "rating" ? 2 : 0);
                     changed(i) => {
                         root.sort-mode = root.sort-keys[i];
@@ -140,34 +135,54 @@ export component LibraryView inherits Rectangle {
                 }
                 WatchrInput {
                     horizontal-stretch: 1;
+                    min-width: 120px;
+                    height: 46px;
                     text <=> root.query;
-                    placeholder: "Filtrer par titre...";
+                    placeholder: "Rechercher...";
                     edited(q) => { root.filter-changed(); }
-                    accepted(q) => { root.filter-changed(); }
-                }
-            }
-            if root.phone: VerticalLayout {
-                spacing: 8px;
-                PillSelect {
-                    prefix: "Tri : ";
-                    options: ["Récents", "A → Z", "Note"];
-                    current: root.sort-mode == "title" ? 1 : (root.sort-mode == "rating" ? 2 : 0);
-                    changed(i) => {
-                        root.sort-mode = root.sort-keys[i];
-                        root.filter-changed();
-                    }
-                }
-                WatchrInput {
-                    text <=> root.query;
-                    placeholder: "Filtrer par titre...";
-                    edited(q) => { root.filter-changed(); }
-                    accepted(q) => { root.filter-changed(); }
                 }
             }
         }
 
+        if root.show-continue: VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 10px;
+            Text {
+                text: "CONTINUER LA LECTURE";
+                color: Theme.text-muted;
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 1px;
+            }
+            Flickable {
+                vertical-stretch: 0;
+                height: Math.round(root.card-w * 1.48 / 1px) * 1px + 54px;
+                content-height: self.height;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    for item in root.continue-items: MediaCard {
+                        card-width: root.card-w;
+                        item: item;
+                        show-play: true;
+                        status: "En cours";
+                        clicked(m) => { root.resume-play(m); }
+                    }
+                }
+            }
+        }
+
+        if !root.history: Text {
+            text: "FAVORIS";
+            color: Theme.text-muted;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+
         if root.items.length == 0: Rectangle {
             vertical-stretch: 1;
+            min-height: 120px;
             VerticalLayout {
                 alignment: center;
                 spacing: 16px;
@@ -175,7 +190,7 @@ export component LibraryView inherits Rectangle {
                     width: parent.width - 24px;
                     text: root.query != "" || root.media-type != "all"
                         ? "Aucun titre ne correspond à ces filtres."
-                        : (root.active-tab == "watchlist" ? "Ta liste est vide. Ajoute des titres avec le bouton ✓." : "Tu n'as encore rien regardé.");
+                        : (root.history ? "Tu n'as encore rien regardé." : "Aucun favori pour l'instant. Ajoute des titres avec le bouton +.");
                     color: Theme.text-muted;
                     font-size: 15px;
                     wrap: word-wrap;
@@ -197,7 +212,7 @@ export component LibraryView inherits Rectangle {
             items: root.items;
             phone: root.phone;
             activated(m) => {
-                if root.active-tab == "history" {
+                if root.history {
                     root.resume-play(m);
                 } else {
                     root.open-detail(m);

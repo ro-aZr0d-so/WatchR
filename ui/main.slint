@@ -98,7 +98,14 @@ export component MainWindow inherits Window {
 
     // Explore
     in-out property <string> explore-query: "";
-    in-out property <string> explore-type: "movie";
+    in-out property <string> explore-type: "all";
+    in-out property <[string]> explore-catalogs: ["Par défaut"];
+    in-out property <int> explore-catalog-index: 0;
+    in-out property <[string]> explore-genres: ["Tous"];
+    in-out property <int> explore-sort-index: 0;
+    in-out property <string> explore-grid-filter;
+    in-out property <[MediaCardData]> explore-view-items;
+    callback explore-view-changed();
     in-out property <string> explore-genre: "Tous";
     in-out property <int> explore-genre-index: 0;
     in-out property <[MediaCardData]> explore-items;
@@ -126,6 +133,8 @@ export component MainWindow inherits Window {
     in-out property <[MediaCardData]> history-items;
     in-out property <[MediaCardData]> library-view-items;
     in-out property <string> library-tab: "watchlist";
+    in-out property <[MediaCardData]> library-continue-items;
+    in-out property <[int]> library-counts: [0, 0, 0];
     in-out property <string> library-type: "all";
     in-out property <string> library-sort: "recent";
     in-out property <string> library-query;
@@ -460,7 +469,13 @@ export component MainWindow inherits Window {
                             selected-type <=> root.explore-type;
                             selected-genre <=> root.explore-genre;
                             genre-index <=> root.explore-genre-index;
-                            items: root.explore-items;
+                            catalogs: root.explore-catalogs;
+                            catalog-index <=> root.explore-catalog-index;
+                            genres: root.explore-genres;
+                            sort-index <=> root.explore-sort-index;
+                            grid-filter <=> root.explore-grid-filter;
+                            view-changed => { root.explore-view-changed(); }
+                            items: root.explore-view-items;
                             loading: root.explore-loading;
                             preview-in-library: root.explore-preview-in-library;
                             preview-logo: root.explore-preview-logo;
@@ -491,6 +506,8 @@ export component MainWindow inherits Window {
                             watchlist-items: root.watchlist-items;
                             history-items: root.history-items;
                             items: root.library-view-items;
+                            continue-items: root.library-continue-items;
+                            counts: root.library-counts;
                             active-tab <=> root.library-tab;
                             media-type <=> root.library-type;
                             sort-mode <=> root.library-sort;

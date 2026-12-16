@@ -7,6 +7,8 @@ export component MediaCard inherits Rectangle {
     in property <bool> focused: false;
     in property <length> card-width: 164px;
     in property <bool> show-play: false;
+    // Replaces the Film/Série badge, e.g. "En cours".
+    in property <string> status;
     in property <bool> show-dismiss: false;
     callback clicked(MediaCardData);
     callback dismissed(MediaCardData);
@@ -79,13 +81,13 @@ export component MediaCard inherits Rectangle {
                 width: type-txt.preferred-width + 10px;
                 height: 20px;
                 border-radius: 5px;
-                background: #0e131dcc;
+                background: root.status != "" ? Theme.accent : #0e131dcc;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: root.status != "" ? transparent : Theme.border-subtle;
 
                 type-txt := Text {
-                    text: root.item.media-type == "series" ? "Série" : "Film";
-                    color: Theme.text-secondary;
+                    text: root.status != "" ? root.status : root.item.media-type == "series" ? "Série" : "Film";
+                    color: root.status != "" ? #ffffff : Theme.text-secondary;
                     font-size: 10px;
                     font-weight: 600;
                     horizontal-alignment: center;

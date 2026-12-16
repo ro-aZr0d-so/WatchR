@@ -5,6 +5,7 @@ mod catalog;
 mod continue_watching;
 mod deep_link;
 mod detail;
+mod explore_catalogs;
 mod nav_history;
 mod playback;
 mod realtime;
@@ -29,7 +30,7 @@ use crate::ui_bridge::formatters::{
 use crate::{AddonItemData, MainWindow, MediaCardData};
 use serde_json::json;
 use slint::winit_030::{winit, WinitWindowAccessor};
-use slint::{ComponentHandle, FilterModel, Image, ModelRc, SortModel, VecModel};
+use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -369,7 +370,15 @@ impl AppController {
             controller.on_server_connected();
         }
         controller.load_discover();
-        controller.load_explore("movie", "Tous");
+        let _ = slint::invoke_from_event_loop({
+            let ctrl = Arc::clone(&controller);
+            move || {
+                if let Some(ui) = ctrl.ui_weak.upgrade() {
+                    ctrl.refresh_explore_selectors(&ui, "all", 0);
+                }
+            }
+        });
+        controller.load_explore("all", "Tous", 0);
 
         controller
     }
@@ -839,6 +848,19 @@ pub(super) fn apply_addons_view(ui: &MainWindow) {
 
 /// Rebuilds the visible Library grid (tab, type, title filter, sort) as live views over the
 /// source models, so posters hydrated later still show up.
+/// Titles per tab of the Library: all, films, series.
+fn library_counts(items: impl Iterator<Item = MediaCardData>) -> [i32; 3] {
+    items.fold([0, 0, 0], |mut c, m| {
+        c[0] += 1;
+        match m.media_type.as_str() {
+            "movie" => c[1] += 1,
+            "series" => c[2] += 1,
+            _ => {}
+        }
+        c
+    })
+}
+
 pub(super) fn apply_library_view(ui: &MainWindow) {
     let source = if ui.get_library_tab() == "history" {
         ui.get_history_items()
@@ -847,10 +869,17 @@ pub(super) fn apply_library_view(ui: &MainWindow) {
     };
     let media_type = ui.get_library_type().to_string();
     let query = ui.get_library_query().trim().to_lowercase();
-    let filtered = FilterModel::new(source, move |m: &MediaCardData| {
+    let counts = library_counts(source.iter());
+    ui.set_library_counts(ModelRc::from(Rc::new(VecModel::from(counts.to_vec()))));
+    let matches = move |m: &MediaCardData| {
         (media_type == "all" || m.media_type == media_type.as_str())
             && (query.is_empty() || m.title.to_lowercase().contains(&query))
-    });
+    };
+    ui.set_library_continue_items(ModelRc::new(FilterModel::new(
+        ui.get_continue_items(),
+        matches.clone(),
+    )));
+    let filtered = FilterModel::new(source, matches);
     let view: ModelRc<MediaCardData> = match ui.get_library_sort().as_str() {
         "title" => ModelRc::new(SortModel::new(
             filtered,
@@ -868,4 +897,24 @@ pub(super) fn apply_library_view(ui: &MainWindow) {
         _ => ModelRc::new(filtered),
     };
     ui.set_library_view_items(view);
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    #[test]
+    fn counts_titles_by_type() {
+        let card = |t: &str| MediaCardData {
+            media_type: t.into(),
+            ..Default::default()
+        };
+        let items = vec![
+            card("movie"),
+            card("series"),
+            card("movie"),
+            card("channel"),
+        ];
+        assert_eq!(library_counts(items.into_iter()), [4, 2, 1]);
+    }
 }

@@ -148,8 +148,18 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_explore_filter_changed(move |mtype, genre| {
-                ctrl.load_explore(mtype.as_str(), genre.as_str());
+                let Some(ui) = weak.upgrade() else { return };
+                let catalog = ui.get_explore_catalog_index();
+                ctrl.refresh_explore_selectors(&ui, mtype.as_str(), catalog);
+                ctrl.load_explore(mtype.as_str(), genre.as_str(), catalog);
+            });
+            let weak = ui.as_weak();
+            ui.on_explore_view_changed(move || {
+                if let Some(ui) = weak.upgrade() {
+                    super::catalog::apply_explore_view(&ui);
+                }
             });
         }
 
