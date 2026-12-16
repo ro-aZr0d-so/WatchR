@@ -1,7 +1,8 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use watchr_shared::{CreateInviteRequest, Invite, Role};
+use watchr_shared::ws::ServerEvent;
+use watchr_shared::{CreateInviteRequest, Invite, Role, SharedAddons};
 
 use crate::AppState;
 use crate::auth::{AuthUser, require_admin};
@@ -74,4 +75,62 @@ pub async fn list_invites(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows.into_iter().map(Invite::from).collect()))
+}
+
+const MAX_SHARED_ADDONS_BYTES: usize = 1024 * 1024;
+const MAX_SHARED_ADDONS: usize = 100;
+
+/// Admin: replaces the addon list every user's client installs, and tells the
+/// connected clients to pick it up.
+pub async fn publish_shared_addons(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Json(req): Json<SharedAddons>,
+) -> AppResult<Json<SharedAddons>> {
+    require_admin(&state.db, user).await?;
+    if req.data.len() > MAX_SHARED_ADDONS_BYTES {
+        return Err(AppError::BadRequest("data: at most 1 MiB"));
+    }
+    match serde_json::from_str::<serde_json::Value>(&req.data) {
+        Ok(serde_json::Value::Array(list)) if list.len() <= MAX_SHARED_ADDONS => {}
+        _ => {
+            return Err(AppError::BadRequest(
+                "data: JSON array of at most 100 addons",
+            ));
+        }
+    }
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO shared_addons (id, data, updated_at, updated_by) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET
+            data = excluded.data, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+    )
+    .bind(&req.data)
+    .bind(now)
+    .bind(user.id)
+    .execute(&state.db)
+    .await?;
+    tracing::info!(admin_id = user.id, "shared addons published");
+    state
+        .hub
+        .broadcast(&ServerEvent::AddonsUpdated { updated_at: now });
+    Ok(Json(SharedAddons {
+        data: req.data,
+        updated_at: now,
+    }))
+}
+
+/// Any user: the shared addon list, `null` until the admin publishes one.
+pub async fn shared_addons(
+    _user: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Option<SharedAddons>>> {
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT data, updated_at FROM shared_addons WHERE id = 1")
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(Json(row.map(|(data, updated_at)| SharedAddons {
+        data,
+        updated_at,
+    })))
 }

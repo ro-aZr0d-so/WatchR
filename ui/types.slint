@@ -96,6 +96,16 @@ export struct CalendarEpisodeData {
     is-upcoming: bool,
 }
 
+// One cell of the month grid (6 weeks × 7 days, Monday first).
+export struct CalendarDayData {
+    day: int,
+    in-month: bool,
+    is-today: bool,
+    // At most 3 episodes; `more` counts the others.
+    episodes: [CalendarEpisodeData],
+    more: int,
+}
+
 export struct PlayerStateData {
     status: string,
     title: string,
@@ -211,6 +221,9 @@ export struct ServerStateData {
     created-invite: string,
     // First letter of the username, for avatars.
     initial: string,
+    is-admin: bool,
+    // Admin, or no account: the Addons section is shown.
+    can-manage-addons: bool,
 }
 
 export struct TraktStateData {

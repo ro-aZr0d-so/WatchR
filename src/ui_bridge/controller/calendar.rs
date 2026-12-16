@@ -1,7 +1,8 @@
 use super::AppController;
 use crate::core::models::{LibraryEntry, MetaDetail, ProgressEntry};
-use crate::{CalendarEpisodeData, MainWindow};
-use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
+use crate::{CalendarDayData, CalendarEpisodeData, MainWindow};
+use chrono::{Datelike, Duration as ChronoDuration, Local, Months, NaiveDate, Utc};
+use slint::Model;
 use slint::{FilterModel, ModelRc, VecModel};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -98,6 +99,72 @@ pub(super) fn apply_calendar_view(ui: &MainWindow) {
         calendar_matches_mode(ep.is_upcoming, &mode)
     });
     ui.set_calendar_visible_items(ModelRc::new(filtered));
+
+    let items: Vec<CalendarEpisodeData> = ui.get_calendar_items().iter().collect();
+    let (label, days) = month_grid(
+        &items,
+        Local::now().date_naive(),
+        ui.get_calendar_month_offset(),
+    );
+    ui.set_calendar_month_label(label.into());
+    ui.set_calendar_days(ModelRc::from(Rc::new(VecModel::from(days))));
+}
+
+const MONTHS: [&str; 12] = [
+    "Janvier",
+    "Février",
+    "Mars",
+    "Avril",
+    "Mai",
+    "Juin",
+    "Juillet",
+    "Août",
+    "Septembre",
+    "Octobre",
+    "Novembre",
+    "Décembre",
+];
+const EPISODES_PER_DAY: usize = 3;
+
+/// The month `offset` months from `today`'s, as 42 cells starting on a Monday,
+/// with the episodes released each day.
+fn month_grid(
+    items: &[CalendarEpisodeData],
+    today: NaiveDate,
+    offset: i32,
+) -> (String, Vec<CalendarDayData>) {
+    let this_month = today.with_day(1).unwrap_or(today);
+    let shift = Months::new(offset.unsigned_abs());
+    let first = if offset >= 0 {
+        this_month.checked_add_months(shift)
+    } else {
+        this_month.checked_sub_months(shift)
+    }
+    .unwrap_or(this_month);
+    let start = first - ChronoDuration::days(i64::from(first.weekday().num_days_from_monday()));
+    let days = (0..42)
+        .map(|i| {
+            let date = start + ChronoDuration::days(i);
+            let key = date.format("%Y-%m-%d").to_string();
+            let eps: Vec<CalendarEpisodeData> = items
+                .iter()
+                .filter(|e| e.released == key.as_str())
+                .cloned()
+                .collect();
+            let more = eps.len().saturating_sub(EPISODES_PER_DAY);
+            CalendarDayData {
+                day: date.day() as i32,
+                in_month: date.month() == first.month(),
+                is_today: date == today,
+                episodes: ModelRc::from(Rc::new(VecModel::from(
+                    eps.into_iter().take(EPISODES_PER_DAY).collect::<Vec<_>>(),
+                ))),
+                more: i32::try_from(more).unwrap_or(0),
+            }
+        })
+        .collect();
+    let label = format!("{} {}", MONTHS[first.month0() as usize], first.year());
+    (label, days)
 }
 
 fn calendar_matches_mode(is_upcoming: bool, mode: &str) -> bool {
@@ -224,5 +291,19 @@ mod tests {
         assert!(calendar_matches_mode(collected[1].is_upcoming, "upcoming"));
         assert!(!calendar_matches_mode(collected[0].is_upcoming, "upcoming"));
         assert!(calendar_matches_mode(collected[0].is_upcoming, "recent"));
+        assert!(calendar_matches_mode(collected[0].is_upcoming, "month"));
+
+        let (label, days) = month_grid(&collected, today, 0);
+        assert_eq!(label, "Décembre 2026");
+        assert_eq!(days.len(), 42);
+        // 1 December 2026 is a Tuesday: the grid starts on Monday 30 November.
+        assert_eq!((days[0].day, days[0].in_month), (30, false));
+        assert_eq!((days[1].day, days[1].in_month), (1, true));
+        assert_eq!(days[1].episodes.row_count(), 1, "recent episode on the 1st");
+        assert!(days[15].is_today);
+        assert_eq!(days[20].episodes.row_count(), 1, "next episode on the 20th");
+        let (label, empty) = month_grid(&[], today, -12);
+        assert_eq!(label, "Décembre 2025");
+        assert!(empty.iter().all(|d| d.episodes.row_count() == 0));
     }
 }

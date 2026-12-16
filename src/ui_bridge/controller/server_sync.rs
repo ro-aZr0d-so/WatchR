@@ -111,6 +111,9 @@ impl AppController {
                 last_push_ms: 0,
                 last_sync_ms: 0,
                 login_dismissed: false,
+                role: auth.user.role.as_str().to_string(),
+                shared_addons_at: 0,
+                published_addons_hash: String::new(),
             };
             let stored = session.clone();
             ctrl.update_server_session(move |s| *s = stored).await;
@@ -237,6 +240,7 @@ impl AppController {
                 break;
             }
         }
+        self.pull_shared_addons().await;
         let (cursor, last_push_ms) = (session.cursor, session.last_push_ms);
         self.update_server_session(move |s| {
             if s.is_connected() {

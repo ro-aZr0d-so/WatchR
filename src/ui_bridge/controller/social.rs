@@ -47,7 +47,14 @@ impl AppController {
                 .await
             {
                 ctrl.show_profile(&profile);
+                let role = profile.role.as_str().to_string();
                 *ctrl.profile.lock().unwrap_or_else(|e| e.into_inner()) = Some(profile);
+                if ctrl.server_session().role != role {
+                    ctrl.update_server_session(move |s| s.role = role).await;
+                    ctrl.show_server_state("", false);
+                    ctrl.refresh_local_views();
+                    ctrl.pull_shared_addons().await;
+                }
             }
             ctrl.refresh_recommendations().await;
         });

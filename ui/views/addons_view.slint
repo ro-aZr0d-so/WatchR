@@ -100,6 +100,11 @@ export component AddonsView inherits Rectangle {
     in property <bool> has-cinemeta: true;
     in property <bool> has-opensubtitles: false;
     in property <bool> has-watchhub: false;
+    // Server admin: may send the addon list to every user.
+    in property <bool> is-admin: false;
+    in property <bool> unpublished: false;
+    callback publish();
+    property <bool> confirm-publish: false;
 
     callback filter-addons();
     callback install-addon(string);
@@ -150,6 +155,59 @@ export component AddonsView inherits Rectangle {
                     label: root.phone ? "Cinemeta" : "Restaurer Cinemeta";
                     active: true;
                     clicked => { root.restore-cinemeta(); }
+                }
+            }
+
+            if root.is-admin: Rectangle {
+                height: share-box.preferred-height;
+                border-radius: Theme.radius-lg;
+                background: root.unpublished ? #f254261a : Theme.bg-surface;
+                border-width: 1px;
+                border-color: root.unpublished ? #f2542680 : Theme.border-subtle;
+
+                share-box := HorizontalLayout {
+                    padding: root.compact ? 14px : 18px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: root.unpublished ? "Modifications non envoyées" : "Les utilisateurs ont tes addons à jour";
+                            color: root.unpublished ? Theme.accent-hover : Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.confirm-publish
+                                ? "Les URL des addons (et les clés de debrid qu'elles contiennent) seront visibles par tous les comptes du serveur, et remplaceront leurs addons."
+                                : "Les autres comptes ne peuvent pas modifier les addons : ils reçoivent la liste que tu leur envoies.";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if !root.confirm-publish: WatchrButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "Envoyer aux utilisateurs";
+                        primary: root.unpublished;
+                        clicked => { root.confirm-publish = true; }
+                    }
+                    if root.confirm-publish: WatchrButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "Annuler";
+                        clicked => { root.confirm-publish = false; }
+                    }
+                    if root.confirm-publish: WatchrButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "Confirmer l'envoi";
+                        primary: true;
+                        clicked => {
+                            root.confirm-publish = false;
+                            root.publish();
+                        }
+                    }
                 }
             }
 

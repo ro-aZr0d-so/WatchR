@@ -1461,6 +1461,25 @@ impl LocalStandaloneStore {
         self.list_public_addons()
     }
 
+    /// Replaces every installed addon (shared list published by the server admin).
+    pub fn replace_addons(&mut self, addons: Vec<LocalInstalledAddon>) {
+        let res = (|| -> rusqlite::Result<()> {
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute("DELETE FROM addons", [])?;
+            for addon in &addons {
+                tx.execute(
+                    "INSERT INTO addons (id, sort_order, data) VALUES (?1, ?2, ?3)",
+                    params![addon.id, addon.sort_order, to_json(addon)?],
+                )?;
+            }
+            tx.commit()
+        })();
+        match res {
+            Ok(()) => self.state.addons = addons,
+            Err(err) => self.log_db_err("replace_addons", err),
+        }
+    }
+
     pub fn remove_addon(&mut self, id: &str) -> bool {
         let before = self.state.addons.len();
         self.state.addons.retain(|a| a.id != id);

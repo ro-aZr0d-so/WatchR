@@ -12,9 +12,12 @@ mod realtime;
 mod self_update;
 mod server_sync;
 mod settings_search;
+mod shared_addons;
 mod social;
 mod trakt_sync;
 mod watch_party;
+
+const ADDONS_ADMIN_ONLY: &str = "Seul l'admin du serveur peut gérer les addons.";
 
 pub use deep_link::{parse_cli_deep_links, DeepLink};
 
@@ -397,6 +400,10 @@ impl AppController {
     pub fn handle_deep_link(self: &Arc<Self>, link: DeepLink) {
         match link {
             DeepLink::AddonManifest(url) => {
+                if !self.server_session().can_manage_addons() {
+                    self.show_toast(ADDONS_ADMIN_ONLY);
+                    return;
+                }
                 if let Ok(mut prev) = self.previous_page.lock() {
                     *prev = "addons".into();
                 }
@@ -717,6 +724,7 @@ impl AppController {
         };
 
         let mpv_info = self.player.check_info();
+        let addons_unpublished = self.addons_unpublished();
 
         let continue_urls: Vec<(usize, String)> = progress
             .iter()
@@ -760,6 +768,7 @@ impl AppController {
             ui.set_has_opensubtitles(has_opensubtitles);
             ui.set_has_watchhub(has_watchhub);
             ui.set_addons(ModelRc::from(Rc::new(VecModel::from(addon_items))));
+            ui.set_addons_unpublished(addons_unpublished);
             apply_addons_view(&ui);
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));

@@ -550,6 +550,8 @@ pub fn server_to_ui(
         last_sync: last_sync.into(),
         status_message: status_message.into(),
         created_invite: SharedString::default(),
+        is_admin: session.is_connected() && session.is_admin(),
+        can_manage_addons: session.can_manage_addons(),
         initial: session
             .username
             .chars()

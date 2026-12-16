@@ -8,7 +8,7 @@ mod sync;
 
 use axum::Router;
 use axum::http::{HeaderValue, Method, header};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -34,6 +34,8 @@ pub fn router(state: AppState) -> Router {
             "/admin/invites",
             post(admin::create_invite).get(admin::list_invites),
         )
+        .route("/admin/shared-addons", put(admin::publish_shared_addons))
+        .route("/shared-addons", get(admin::shared_addons))
         .route("/client/latest", get(client::latest));
 
     let mut app = Router::new()

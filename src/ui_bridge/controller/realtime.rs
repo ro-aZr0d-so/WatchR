@@ -220,6 +220,11 @@ impl AppController {
                 self.rt
                     .spawn(async move { ctrl.refresh_recommendations().await });
             }
+            ServerEvent::AddonsUpdated { .. } => {
+                let ctrl = Arc::clone(self);
+                self.rt
+                    .spawn(async move { ctrl.pull_shared_addons().await });
+            }
             ServerEvent::Error { message, .. } => {
                 self.show_toast(scrub_secrets_from_text(&message, ""));
             }

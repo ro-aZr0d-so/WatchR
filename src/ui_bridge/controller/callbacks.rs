@@ -44,6 +44,10 @@ impl AppController {
             let weak = ui.as_weak();
             ui.on_navigate(move |page| {
                 let page_str = page.to_string();
+                if page_str == "addons" && !ctrl.server_session().can_manage_addons() {
+                    ctrl.show_toast(super::ADDONS_ADMIN_ONLY);
+                    return;
+                }
                 if let Ok(mut prev) = ctrl.previous_page.lock() {
                     *prev = page_str.clone();
                 }
@@ -155,6 +159,8 @@ impl AppController {
                 ctrl.refresh_explore_selectors(&ui, mtype.as_str(), catalog);
                 ctrl.load_explore(mtype.as_str(), genre.as_str(), catalog);
             });
+            let publisher = Arc::clone(self);
+            ui.on_publish_shared_addons(move || publisher.publish_shared_addons());
             let more = Arc::clone(self);
             ui.on_explore_load_more(move || more.load_more_explore());
             let weak = ui.as_weak();

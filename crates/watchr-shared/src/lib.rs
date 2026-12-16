@@ -117,6 +117,16 @@ pub struct CreateInviteRequest {
     pub expires_in_hours: Option<u32>,
 }
 
+/// Addon list the admin publishes to every user (`/api/shared-addons`).
+/// `data` is the client's JSON array of installed addons.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedAddons {
+    pub data: String,
+    /// Unix milliseconds, set by the server on publish.
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 /// Desktop AppImage published by the server (`GET /api/client/latest`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientRelease {

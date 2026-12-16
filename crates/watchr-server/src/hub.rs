@@ -94,6 +94,14 @@ impl Hub {
         }
     }
 
+    /// Every live connection of every user.
+    pub fn broadcast(&self, event: &ServerEvent) {
+        let conns = self.conns.read().unwrap_or_else(PoisonError::into_inner);
+        for c in conns.values() {
+            push(c, event.clone());
+        }
+    }
+
     pub fn deliver(&self, outbox: Outbox) {
         if outbox.is_empty() {
             return;

@@ -9,35 +9,41 @@ component NavItem inherits Rectangle {
     callback clicked();
 
     width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
-    height: root.compact ? 46px : 56px;
-    border-radius: root.compact ? 12px : 16px;
+    animate width { duration: 220ms; easing: ease-in-out; }
+    height: root.compact ? 46px : 52px;
+    border-radius: root.compact ? 12px : 14px;
     background: root.active ? #f2542626 : (touch.has-hover ? Theme.bg-elevated : transparent);
+    animate background { duration: 120ms; }
     border-width: 1px;
     border-color: root.active ? #f2542680 : transparent;
+    clip: true;
 
     Image {
-        x: root.expanded ? 16px : (parent.width - self.width) / 2;
+        // Icon stays put while the rail opens, so it never jumps.
+        x: ((root.compact ? 46px : 58px) - self.width) / 2;
         source: root.icon;
-        width: root.compact ? 20px : 24px;
-        height: root.compact ? 20px : 24px;
+        width: root.compact ? 20px : 22px;
+        height: root.compact ? 20px : 22px;
         colorize: root.active ? Theme.accent-hover : (touch.has-hover ? Theme.text-primary : Theme.text-secondary);
     }
-    if root.expanded: Text {
-        x: 50px;
-        width: parent.width - 58px;
+    Text {
+        x: root.compact ? 46px : 56px;
+        width: Math.max(0px, parent.width - self.x - 10px);
         text: root.label;
         color: root.active ? Theme.text-primary : Theme.text-secondary;
         font-size: root.compact ? 14px : 15px;
         font-weight: root.active ? 700 : 500;
         overflow: elide;
         vertical-alignment: center;
+        opacity: root.expanded ? 1 : 0;
+        animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
     }
 
     // Active indicator on the rail edge
     if root.active: Rectangle {
-        x: root.compact ? -10px : -15px;
+        x: 0;
         y: (parent.height - self.height) / 2;
-        width: 4px;
+        width: 3px;
         height: 22px;
         border-radius: 2px;
         background: Theme.accent;
@@ -56,13 +62,15 @@ export component Sidebar inherits Rectangle {
     in property <string> current-page: "discover";
     in property <bool> libmpv-ready: true;
     in property <bool> compact: false;
+    in property <bool> show-addons: true;
     in-out property <bool> expanded: false;
     callback navigate(string);
 
     width: root.expanded ? (root.compact ? 196px : 230px) : (root.compact ? 68px : 88px);
-    animate width { duration: 160ms; easing: ease-out; }
+    animate width { duration: 220ms; easing: ease-in-out; }
     background: #0b1019;
     border-width: 0px;
+    clip: true;
 
     Rectangle {
         x: parent.width - 1px;
@@ -71,31 +79,87 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: root.compact ? 14px : 20px;
+        padding-top: root.compact ? 14px : 18px;
         padding-bottom: root.compact ? 14px : 22px;
         spacing: root.compact ? 6px : 8px;
         alignment: start;
 
+        // Logo + name; the whole block toggles the menu.
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: root.compact ? 44px : 56px;
-                height: root.compact ? 44px : 56px;
-                border-radius: root.compact ? 12px : 16px;
-                background: Theme.bg-surface;
-                border-width: 1px;
-                border-color: Theme.border-subtle;
-                drop-shadow-blur: 18px;
-                drop-shadow-color: #f2542640;
-                Image {
-                    source: @image-url("../../assets/icon.png");
-                    width: root.compact ? 28px : 36px;
-                    height: root.compact ? 28px : 36px;
+                width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
+                animate width { duration: 220ms; easing: ease-in-out; }
+                height: root.compact ? 44px : 52px;
+                clip: true;
+                Rectangle {
+                    x: ((root.compact ? 46px : 58px) - self.width) / 2;
+                    width: root.compact ? 40px : 48px;
+                    height: self.width;
+                    border-radius: root.compact ? 11px : 14px;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-color: #f2542640;
+                    Image {
+                        source: @image-url("../../assets/icon.png");
+                        width: parent.width * 0.64;
+                        height: self.width;
+                    }
+                }
+                Text {
+                    x: root.compact ? 54px : 66px;
+                    text: "WatchR";
+                    color: Theme.text-primary;
+                    font-size: root.compact ? 17px : 19px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                    opacity: root.expanded ? 1 : 0;
+                    animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
                 }
             }
         }
 
-        Rectangle { height: root.compact ? 8px : 16px; }
+        // Menu toggle: full-width row with icon + label, highlighted on hover.
+        HorizontalLayout {
+            alignment: center;
+            toggle := Rectangle {
+                width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
+                animate width { duration: 220ms; easing: ease-in-out; }
+                height: root.compact ? 36px : 40px;
+                border-radius: 10px;
+                background: toggle-t.pressed ? #f2542633 : (toggle-t.has-hover ? #f254261f : transparent);
+                border-width: 1px;
+                border-color: toggle-t.has-hover ? #f2542666 : Theme.border-subtle;
+                animate background, border-color { duration: 120ms; }
+                clip: true;
+                Image {
+                    x: ((root.compact ? 46px : 58px) - self.width) / 2;
+                    source: @image-url("../../assets/icons/panel-left.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: toggle-t.has-hover ? Theme.accent-hover : Theme.text-secondary;
+                }
+                Text {
+                    x: root.compact ? 46px : 56px;
+                    text: "Réduire le menu";
+                    color: toggle-t.has-hover ? Theme.text-primary : Theme.text-muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    opacity: root.expanded ? 1 : 0;
+                    animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
+                }
+                toggle-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.expanded = !root.expanded; }
+                }
+                accessible-role: button;
+                accessible-label: root.expanded ? "Réduire le menu" : "Ouvrir le menu (Ctrl+B)";
+            }
+        }
+
+        Rectangle { height: root.compact ? 6px : 10px; }
 
         for page in [
             { id: "discover", label: "Accueil", icon: @image-url("../../assets/icons/home.svg") },
@@ -103,10 +167,10 @@ export component Sidebar inherits Rectangle {
             { id: "library", label: "Bibliothèque", icon: @image-url("../../assets/icons/bookmark.svg") },
             { id: "social", label: "Amis & Watch Party", icon: @image-url("../../assets/icons/users.svg") },
             { id: "calendar", label: "Calendrier", icon: @image-url("../../assets/icons/calendar.svg") },
-            { id: "addons", label: "Catalogue", icon: @image-url("../../assets/icons/puzzle.svg") },
+            { id: "addons", label: "Addons", icon: @image-url("../../assets/icons/puzzle.svg") },
         ]: HorizontalLayout {
             alignment: center;
-            NavItem {
+            if page.id != "addons" || root.show-addons: NavItem {
                 expanded: root.expanded;
                 compact: root.compact;
                 icon: page.icon;
@@ -132,32 +196,12 @@ export component Sidebar inherits Rectangle {
                 clicked => { root.navigate("settings"); }
             }
         }
-        HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 36px;
-                height: 36px;
-                border-radius: 18px;
-                background: chev.has-hover ? Theme.bg-elevated : transparent;
-                Image {
-                    source: root.expanded ? @image-url("../../assets/icons/chevron-left.svg") : @image-url("../../assets/icons/chevron-right.svg");
-                    width: 18px;
-                    height: 18px;
-                    colorize: Theme.text-muted;
-                }
-                chev := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.expanded = !root.expanded; }
-                }
-                accessible-role: button;
-                accessible-label: root.expanded ? "Replier le menu" : "Déplier le menu";
-            }
-        }
     }
 }
 
 export component BottomNavBar inherits Rectangle {
     in property <string> current-page: "discover";
+    in property <bool> show-addons: true;
     callback navigate(string);
 
     height: 58px;
@@ -185,10 +229,12 @@ export component BottomNavBar inherits Rectangle {
             { id: "library", label: "Bibliothèque", icon: @image-url("../../assets/icons/bookmark.svg") },
             { id: "social", label: "Amis & Watch Party", icon: @image-url("../../assets/icons/users.svg") },
             { id: "calendar", label: "Calendrier", icon: @image-url("../../assets/icons/calendar.svg") },
-            { id: "addons", label: "Catalogue", icon: @image-url("../../assets/icons/puzzle.svg") },
+            { id: "addons", label: "Addons", icon: @image-url("../../assets/icons/puzzle.svg") },
             { id: "settings", label: "Paramètres", icon: @image-url("../../assets/icons/settings.svg") },
         ]: Rectangle {
-            horizontal-stretch: 1;
+            visible: page.id != "addons" || root.show-addons;
+            horizontal-stretch: self.visible ? 1 : 0;
+            max-width: self.visible ? 9999px : 0px;
             background: nav-touch.has-hover ? #ffffff0a : transparent;
             border-radius: 10px;
 

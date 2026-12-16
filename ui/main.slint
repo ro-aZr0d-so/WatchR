@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import {
     AddonItemData,
+    CalendarDayData,
     CalendarEpisodeData,
     CatalogRailData,
     EpisodeItemData,
@@ -180,7 +181,10 @@ export component MainWindow inherits Window {
     in-out property <[CalendarEpisodeData]> calendar-items;
     in-out property <[CalendarEpisodeData]> calendar-visible-items;
     in-out property <bool> calendar-loading: false;
-    in-out property <string> calendar-filter: "upcoming";
+    in-out property <string> calendar-filter: "month";
+    in-out property <int> calendar-month-offset: 0;
+    in-out property <string> calendar-month-label;
+    in-out property <[CalendarDayData]> calendar-days;
     callback calendar-filter-changed();
     callback refresh-calendar();
     callback open-calendar-episode(CalendarEpisodeData);
@@ -220,6 +224,21 @@ export component MainWindow inherits Window {
 
     // Callbacks
     callback navigate(string);
+    in-out property <bool> sidebar-expanded: false;
+    // Admin: the local addon list differs from the one last sent to users.
+    in-out property <bool> addons-unpublished: false;
+    callback publish-shared-addons();
+    // Discover filtered on series (calendar and library shortcuts).
+    function discover-series() {
+        root.explore-query = "";
+        root.explore-type = "series";
+        root.explore-type-index = 2;
+        root.explore-catalog-index = 0;
+        root.explore-genre = "Tous";
+        root.explore-genre-index = 0;
+        root.navigate("explore");
+        root.explore-filter-changed("series", "Tous");
+    }
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
     callback hero-goto(int);
@@ -302,6 +321,10 @@ export component MainWindow inherits Window {
         init => { self.focus(); }
 
         key-pressed(event) => {
+            if !root.player-open && event.modifiers.control && (event.text == "b" || event.text == "B") {
+                root.sidebar-expanded = !root.sidebar-expanded;
+                return accept;
+            }
             if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
                 return accept;
@@ -324,6 +347,8 @@ export component MainWindow inherits Window {
                     current-page: root.current-page;
                     libmpv-ready: root.settings.libmpv-available;
                     compact: compact;
+                    expanded <=> root.sidebar-expanded;
+                    show-addons: root.server.can-manage-addons;
                     navigate(p) => { root.navigate(p); }
                 }
 
@@ -574,11 +599,15 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             filter-mode <=> root.calendar-filter;
                             items: root.calendar-visible-items;
+                            all-count: root.calendar-items.length;
+                            days: root.calendar-days;
+                            month-label: root.calendar-month-label;
+                            month-offset <=> root.calendar-month-offset;
                             loading: root.calendar-loading;
                             filter-changed => { root.calendar-filter-changed(); }
                             refresh-calendar => { root.refresh-calendar(); }
                             open-episode(ep) => { root.open-calendar-episode(ep); }
-                            go-discover => { root.navigate("explore"); }
+                            go-discover => { root.discover-series(); }
                         }
 
                         if root.current-page == "detail": DetailView {
@@ -630,7 +659,7 @@ export component MainWindow inherits Window {
                             filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
                         }
 
-                        if root.current-page == "addons": AddonsView {
+                        if root.current-page == "addons" && root.server.can-manage-addons: AddonsView {
                             width: parent.width;
                             height: parent.height;
                             addons: root.addons;
@@ -647,6 +676,9 @@ export component MainWindow inherits Window {
                             move-addon(id, dir) => { root.move-addon(id, dir); }
                             remove-addon(id) => { root.remove-addon(id); }
                             restore-cinemeta => { root.restore-cinemeta(); }
+                            is-admin: root.server.is-admin;
+                            unpublished: root.addons-unpublished;
+                            publish => { root.publish-shared-addons(); }
                         }
 
                         if root.current-page == "settings": SettingsView {
@@ -685,6 +717,7 @@ export component MainWindow inherits Window {
 
             if phone: BottomNavBar {
                 current-page: root.current-page;
+                show-addons: root.server.can-manage-addons;
                 navigate(p) => { root.navigate(p); }
             }
         }

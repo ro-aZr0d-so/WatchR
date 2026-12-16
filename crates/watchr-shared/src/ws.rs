@@ -158,6 +158,9 @@ pub enum ServerEvent {
     },
     #[serde(rename = "notify:friend_accepted")]
     FriendAccepted { user_id: i64, username: String },
+    /// The admin published a new shared addon list.
+    #[serde(rename = "notify:addons_updated")]
+    AddonsUpdated { updated_at: i64 },
     #[serde(rename = "notify:recommendation")]
     Recommendation(crate::friends::Recommendation),
     #[serde(rename = "notify:party_invite")]

@@ -1,11 +1,16 @@
 import { Theme } from "../theme.slint";
-import { CalendarEpisodeData } from "../types.slint";
+import { CalendarDayData, CalendarEpisodeData } from "../types.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
 import { IconButton, PageTitle, PillTabs, Skeleton } from "../components/kit.slint";
 
 export component CalendarView inherits Rectangle {
-    in-out property <string> filter-mode: "upcoming";
+    in-out property <string> filter-mode: "month";
     in property <[CalendarEpisodeData]> items;
+    // Episodes of every followed series, whatever the mode.
+    in property <int> all-count;
+    in property <[CalendarDayData]> days;
+    in property <string> month-label;
+    in-out property <int> month-offset: 0;
     in property <bool> loading: false;
 
     callback filter-changed();
@@ -59,22 +64,160 @@ export component CalendarView inherits Rectangle {
                 alignment: start;
                 PillTabs {
                     compact: root.phone;
-                    labels: ["À venir", "Récents (30 j)", "Tout"];
-                    current: root.filter-mode == "recent" ? 1 : (root.filter-mode == "all" ? 2 : 0);
+                    labels: ["Mois", "À venir", "Récents (30 j)", "Tout"];
+                    current: root.filter-mode == "upcoming" ? 1 : root.filter-mode == "recent" ? 2 : (root.filter-mode == "all" ? 3 : 0);
                     changed(i) => {
-                        root.filter-mode = i == 1 ? "recent" : (i == 2 ? "all" : "upcoming");
+                        root.filter-mode = i == 1 ? "upcoming" : (i == 2 ? "recent" : (i == 3 ? "all" : "month"));
                         root.filter-changed();
                     }
                 }
             }
         }
 
-        if root.loading && root.items.length == 0: VerticalLayout {
+        if root.filter-mode == "month": VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                IconButton {
+                    size: 34px;
+                    icon: @image-url("../../assets/icons/chevron-left.svg");
+                    label: "Mois précédent";
+                    clicked => { root.month-offset -= 1; root.filter-changed(); }
+                }
+                Text {
+                    min-width: 150px;
+                    text: root.month-label;
+                    color: Theme.text-primary;
+                    font-size: root.phone ? 16px : 19px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    size: 34px;
+                    icon: @image-url("../../assets/icons/chevron-right.svg");
+                    label: "Mois suivant";
+                    clicked => { root.month-offset += 1; root.filter-changed(); }
+                }
+                if root.month-offset != 0: WatchrButton {
+                    label: "Aujourd'hui";
+                    clicked => { root.month-offset = 0; root.filter-changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.loading: Text {
+                    text: "Chargement…";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Empty calendar until series are in the library.
+            if !root.loading && root.all-count == 0: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Ajoute des séries à ta bibliothèque : leurs prochains épisodes s'afficheront ici.";
+                    color: Theme.text-secondary;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                WatchrButton {
+                    label: "Découvrir des séries";
+                    active: true;
+                    clicked => { root.go-discover(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                for name in (root.phone ? ["L", "M", "M", "J", "V", "S", "D"] : ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]): Text {
+                    horizontal-stretch: 1;
+                    width: 0px;
+                    text: name;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+            }
+
+            grid := Rectangle {
+                vertical-stretch: 1;
+                min-height: 6 * 58px;
+                property <length> gap: 6px;
+                property <length> cell-w: (self.width - 6 * self.gap) / 7;
+                property <length> cell-h: (self.height - 5 * self.gap) / 6;
+
+                for day[i] in root.days: Rectangle {
+                    x: Math.mod(i, 7) * (grid.cell-w + grid.gap);
+                    y: Math.floor(i / 7) * (grid.cell-h + grid.gap);
+                    width: grid.cell-w;
+                    height: grid.cell-h;
+                    border-radius: 10px;
+                    background: day.is-today ? #f254261a : (day.in-month ? Theme.bg-surface : transparent);
+                    border-width: 1px;
+                    border-color: day.is-today ? Theme.accent : (day.episodes.length > 0 ? #f2542655 : Theme.border-subtle);
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: root.phone ? 4px : 7px;
+                        spacing: 3px;
+                        alignment: start;
+                        Text {
+                            text: day.day;
+                            color: day.is-today ? Theme.accent-hover : (day.in-month ? Theme.text-primary : Theme.text-muted);
+                            font-size: root.phone ? 11px : 13px;
+                            font-weight: day.is-today ? 800 : 600;
+                        }
+                        if root.phone && day.episodes.length > 0: Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                        if !root.phone: VerticalLayout {
+                            spacing: 3px;
+                            for ep in day.episodes: Rectangle {
+                                height: 20px;
+                                border-radius: 5px;
+                                background: ep-t.has-hover ? Theme.accent : (ep.is-upcoming ? Theme.accent-soft : Theme.bg-elevated);
+                                Text {
+                                    x: 6px;
+                                    width: parent.width - 10px;
+                                    text: ep.series-name + " · " + ep.code;
+                                    color: ep-t.has-hover ? #ffffff : (ep.is-upcoming ? Theme.accent-hover : Theme.text-secondary);
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                ep-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-episode(ep); }
+                                }
+                            }
+                            if day.more > 0: Text {
+                                text: "+" + day.more;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.filter-mode != "month" && root.loading && root.items.length == 0: VerticalLayout {
             spacing: 10px;
             for i in 5: Skeleton { height: 74px; }
         }
 
-        if !root.loading && root.items.length == 0: Rectangle {
+        if root.filter-mode != "month" && !root.loading && root.items.length == 0: Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 alignment: center;
@@ -100,7 +243,7 @@ export component CalendarView inherits Rectangle {
             }
         }
 
-        if root.items.length > 0: Flickable {
+        if root.filter-mode != "month" && root.items.length > 0: Flickable {
             vertical-stretch: 1;
 
             VerticalLayout {

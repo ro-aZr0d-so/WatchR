@@ -347,9 +347,24 @@ pub struct WatchrServerSettings {
     pub last_sync_ms: i64,
     /// The user chose "Continuer sans compte" on the login screen.
     pub login_dismissed: bool,
+    /// Server role, `admin` or `user` (empty until known).
+    pub role: String,
+    /// `updated_at` of the shared addon list last applied or published.
+    pub shared_addons_at: i64,
+    /// Fingerprint of the addon list last published by this admin.
+    pub published_addons_hash: String,
 }
 
 impl WatchrServerSettings {
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+
+    /// Addons are managed locally without an account, and only by the admin with one.
+    pub fn can_manage_addons(&self) -> bool {
+        !self.is_connected() || self.is_admin()
+    }
+
     pub fn is_connected(&self) -> bool {
         !self.url.trim().is_empty() && !self.refresh_token.trim().is_empty()
     }

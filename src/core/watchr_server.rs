@@ -10,7 +10,7 @@ use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
-use watchr_shared::{CreateInviteRequest, Invite, PatchMeRequest, UserProfile};
+use watchr_shared::{CreateInviteRequest, Invite, PatchMeRequest, SharedAddons, UserProfile};
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
@@ -233,6 +233,24 @@ impl ServerApi {
                 res.status().as_u16()
             )))
         }
+    }
+
+    pub async fn shared_addons(&self, token: String) -> Result<Option<SharedAddons>, ApiError> {
+        self.send(
+            self.http
+                .get(self.url("/api/shared-addons"))
+                .bearer_auth(token),
+        )
+        .await
+    }
+
+    pub async fn publish_shared_addons(
+        &self,
+        token: String,
+        body: &SharedAddons,
+    ) -> Result<SharedAddons, ApiError> {
+        let req = self.http.put(self.url("/api/admin/shared-addons"));
+        self.send(req.bearer_auth(token).json(body)).await
     }
 
     pub async fn pull(&self, access_token: String, since: i64) -> Result<PullResponse, ApiError> {
