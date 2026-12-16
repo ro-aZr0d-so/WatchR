@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod friends;
 pub mod sync;
+pub mod ws;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

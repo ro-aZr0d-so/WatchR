@@ -74,6 +74,9 @@ pub async fn patch_me(
     .bind(user.id)
     .execute(&state.db)
     .await?;
+    if req.invisible.is_some() {
+        crate::friends::broadcast_presence(&state, user.id).await;
+    }
     Ok(Json(load_profile(&state.db, user.id).await?))
 }
 

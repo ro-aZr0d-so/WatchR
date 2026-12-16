@@ -111,3 +111,103 @@ pub async fn invited_user(app: &Router, admin_token: &str, name: &str) -> (Strin
         body["user"]["id"].as_i64().unwrap(),
     )
 }
+
+pub type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Opens `/ws` and authenticates.
+pub async fn ws_connect(addr: SocketAddr, token: &str) -> Ws {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
+    ws_send(
+        &mut ws,
+        json!({"type": "auth", "data": {"access_token": token}}),
+    )
+    .await;
+    expect(&mut ws, "auth:ok").await;
+    ws
+}
+
+pub async fn ws_send(ws: &mut Ws, event: Value) {
+    use futures_util::SinkExt;
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        event.to_string().into(),
+    ))
+    .await
+    .unwrap();
+}
+
+/// `data` of the next `kind` event, skipping any other. Panics after 3 s.
+pub async fn expect(ws: &mut Ws, kind: &str) -> Value {
+    expect_where(ws, kind, |_| true).await
+}
+
+pub async fn expect_where(ws: &mut Ws, kind: &str, accept: impl Fn(&Value) -> bool) -> Value {
+    use futures_util::StreamExt;
+    let wait = async {
+        loop {
+            let msg = ws.next().await.expect("socket closed").unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let event: Value = serde_json::from_str(text.as_str()).unwrap();
+                if event["type"] == kind && accept(&event["data"]) {
+                    return event["data"].clone();
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), wait)
+        .await
+        .unwrap_or_else(|_| panic!("no {kind} event received"))
+}
+
+pub async fn me(app: &Router, token: &str) -> Value {
+    call(app, Method::GET, "/api/me", Some(token), None).await.1
+}
+
+/// Admin "Morpheus" and "Neo", friends, plus a live server.
+pub struct Pair {
+    pub app: Router,
+    pub addr: SocketAddr,
+    pub admin_token: String,
+    pub admin_id: i64,
+    pub neo_token: String,
+    pub neo_id: i64,
+}
+
+pub async fn pair(befriend: bool) -> Pair {
+    let (state, pool) = state().await;
+    let app = app(state.clone());
+    let addr = serve(state).await;
+    let admin_token = admin(&app, &pool).await;
+    let admin_id = me(&app, &admin_token).await["id"].as_i64().unwrap();
+    let (neo_token, neo_id) = invited_user(&app, &admin_token, "Neo").await;
+    if befriend {
+        let (status, _) = call(
+            &app,
+            Method::POST,
+            "/api/friends/request",
+            Some(&admin_token),
+            Some(json!({"username": "neo"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = call(
+            &app,
+            Method::POST,
+            &format!("/api/friends/{admin_id}/accept"),
+            Some(&neo_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    Pair {
+        app,
+        addr,
+        admin_token,
+        admin_id,
+        neo_token,
+        neo_id,
+    }
+}

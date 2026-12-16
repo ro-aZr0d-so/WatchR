@@ -6,9 +6,13 @@ pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod friends;
+pub mod hub;
+pub mod party;
 pub mod rate_limit;
 mod routes;
 pub mod util;
+mod ws;
 
 use std::sync::Arc;
 
@@ -23,6 +27,7 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub jwt: Arc<auth::JwtKeys>,
     pub limiter: Arc<rate_limit::RateLimiter>,
+    pub hub: Arc<hub::Hub>,
 }
 
 impl AppState {
@@ -32,6 +37,7 @@ impl AppState {
             jwt: Arc::new(auth::JwtKeys::new(&cfg.jwt_secret)?),
             limiter: Arc::new(rate_limit::RateLimiter::new(cfg.auth_rate_per_min)),
             cfg: Arc::new(cfg),
+            hub: Arc::default(),
         })
     }
 }

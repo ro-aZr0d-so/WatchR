@@ -34,6 +34,14 @@ pub fn invite_code() -> Result<String, getrandom::Error> {
         .join("-"))
 }
 
+/// Six-character watch party code (30 bits).
+pub fn room_code() -> Result<String, getrandom::Error> {
+    Ok(random_bytes::<6>()?
+        .iter()
+        .map(|b| CODE_ALPHABET[usize::from(b & 31)] as char)
+        .collect())
+}
+
 /// Four-digit discriminator of a friend code, 1000–9999.
 pub fn friend_tag() -> Result<u32, getrandom::Error> {
     Ok(1000 + u32::from_le_bytes(random_bytes::<4>()?) % 9000)
@@ -52,6 +60,7 @@ mod tests {
                 .all(|part| part.len() == 4 && part.bytes().all(|b| CODE_ALPHABET.contains(&b)))
         );
         assert_ne!(code, invite_code().unwrap());
+        assert_eq!(room_code().unwrap().len(), 6);
         assert!((1000..=9999).contains(&friend_tag().unwrap()));
         assert_eq!(hex(&[0, 15, 255]), "000fff");
     }

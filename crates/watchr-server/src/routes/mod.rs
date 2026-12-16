@@ -1,11 +1,12 @@
 mod admin;
 mod auth;
+mod friends;
 mod me;
 mod sync;
 
 use axum::Router;
 use axum::http::{HeaderValue, Method, header};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -18,6 +19,11 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me::get_me).patch(me::patch_me))
+        .route("/friends", get(friends::list))
+        .route("/friends/request", post(friends::request))
+        .route("/friends/{id}/accept", post(friends::accept))
+        .route("/friends/{id}/block", post(friends::block))
+        .route("/friends/{id}", delete(friends::remove))
         .route("/sync/pull", get(sync::pull))
         .route("/sync/push", post(sync::push))
         .route(
@@ -27,6 +33,7 @@ pub fn router(state: AppState) -> Router {
 
     let mut app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/ws", get(crate::ws::upgrade))
         .nest("/api", api)
         .layer(TraceLayer::new_for_http());
     if let Some(cors) = cors_layer(&state.cfg.cors_origins) {

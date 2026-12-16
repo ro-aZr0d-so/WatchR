@@ -47,6 +47,7 @@ async fn run() -> Result<(), String> {
 
     let bind = cfg.bind;
     let state = AppState::new(pool, cfg)?;
+    tokio::spawn(expire_empty_rooms(state.hub.clone()));
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|err| format!("cannot listen on {bind}: {err}"))?;
@@ -70,6 +71,17 @@ async fn purge_expired_tokens(pool: sqlx::SqlitePool) {
             .await
         {
             tracing::warn!(error = %err, "refresh token purge failed");
+        }
+    }
+}
+
+async fn expire_empty_rooms(hub: std::sync::Arc<watchr_server::hub::Hub>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(15));
+    loop {
+        tick.tick().await;
+        let removed = hub.with_rooms(|rooms| rooms.gc(now_ms()));
+        if removed > 0 {
+            tracing::debug!(removed, "expired empty watch party rooms");
         }
     }
 }
