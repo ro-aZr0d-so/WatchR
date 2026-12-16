@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { SettingsData, TraktStateData } from "../types.slint";
+import { ServerStateData, SettingsData, TraktStateData } from "../types.slint";
 import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { PillTabs, Toggle } from "../components/kit.slint";
 
@@ -98,6 +98,7 @@ component ShortcutRow inherits HorizontalLayout {
 component SettingsContentPane inherits Flickable {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
+    in-out property <ServerStateData> server;
     in property <string> section: "interface";
     in property <bool> compact: false;
     in-out property <string> backup-path: "";
@@ -107,6 +108,9 @@ component SettingsContentPane inherits Flickable {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback server-connect(string, string, string, string);
+    callback server-disconnect();
+    callback server-sync();
     callback export-backup(string);
     callback import-backup(string);
 
@@ -123,6 +127,7 @@ component SettingsContentPane inherits Flickable {
                     : root.section == "player" ? "Lecteur"
                     : root.section == "device" ? "Lecture et application"
                     : root.section == "trakt" ? "Trakt"
+                    : root.section == "server" ? "Serveur WatchR"
                     : root.section == "shortcuts" ? "Raccourcis" : "Aide et à propos";
                 color: Theme.text-primary;
                 font-size: root.compact ? 24px : 30px;
@@ -437,6 +442,55 @@ component SettingsContentPane inherits Flickable {
             ShortcutRow { keys: "Échap"; action: "Fermer le panneau ou le lecteur"; }
         }
 
+        if root.section == "server": SettingCard {
+            title: root.server.connected ? "Connecté en tant que " + root.server.friend-code : "Serveur WatchR";
+
+            if !root.server.connected: VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Optionnel : synchronise ta progression et ta bibliothèque entre tes appareils grâce à ton propre serveur WatchR. Sans serveur, tout reste sur cet appareil.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                WatchrInput { text <=> root.server.url; placeholder: "Adresse du serveur (https://…)"; }
+                WatchrInput { text <=> root.server.username; placeholder: "Nom d'utilisateur"; }
+                WatchrInput { text <=> root.server.password; placeholder: "Mot de passe"; password: true; }
+                WatchrInput { text <=> root.server.invite-code; placeholder: "Code d'invitation (seulement pour créer un compte)"; }
+                HorizontalLayout {
+                    alignment: start;
+                    WatchrButton {
+                        label: root.server.busy ? "Connexion…" : root.server.invite-code != "" ? "Créer le compte" : "Se connecter";
+                        primary: true;
+                        disabled: root.server.busy;
+                        clicked => { root.server-connect(root.server.url, root.server.username, root.server.password, root.server.invite-code); }
+                    }
+                }
+            }
+            if root.server.connected: VerticalLayout {
+                spacing: 12px;
+                Text { text: root.server.url; color: Theme.text-secondary; font-size: 14px; overflow: elide; }
+                if root.server.last-sync != "": Text { text: root.server.last-sync; color: Theme.text-muted; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    WatchrButton {
+                        label: root.server.busy ? "Synchronisation…" : "Synchroniser maintenant";
+                        primary: true;
+                        disabled: root.server.busy;
+                        clicked => { root.server-sync(); }
+                    }
+                    WatchrButton { label: "Se déconnecter"; danger: true; clicked => { root.server-disconnect(); } }
+                }
+            }
+            if root.server.status-message != "": Text {
+                text: root.server.status-message;
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+
         if root.section == "about": SettingCard {
             title: "WatchR Desktop";
             Text { text: "Application Rust (Slint + libmpv)"; color: Theme.text-secondary; font-size: 15px; }
@@ -453,6 +507,7 @@ component SettingsContentPane inherits Flickable {
 export component SettingsView inherits Rectangle {
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
+    in-out property <ServerStateData> server;
     in-out property <string> section: "interface";
     in-out property <string> backup-path: "";
     in property <string> backup-status: "";
@@ -461,6 +516,9 @@ export component SettingsView inherits Rectangle {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback server-connect(string, string, string, string);
+    callback server-disconnect();
+    callback server-sync();
     callback export-backup(string);
     callback import-backup(string);
 
@@ -509,6 +567,7 @@ export component SettingsView inherits Rectangle {
             MenuItem { label: "Lecture et application"; icon: @image-url("../../assets/icons/play.svg"); active: root.section == "device"; clicked => { root.section = "device"; } }
             Rectangle { height: 10px; }
             MenuHeader { text: "COMPTE"; }
+            MenuItem { label: "Serveur WatchR"; icon: @image-url("../../assets/icons/refresh-cw.svg"); active: root.section == "server"; clicked => { root.section = "server"; } }
             MenuItem { label: "Trakt"; icon: @image-url("../../assets/icons/check.svg"); active: root.section == "trakt"; clicked => { root.section = "trakt"; } }
             Rectangle { height: 10px; }
             MenuHeader { text: "AIDE"; }
@@ -520,6 +579,7 @@ export component SettingsView inherits Rectangle {
             horizontal-stretch: 1;
             settings <=> root.settings;
             trakt <=> root.trakt;
+            server <=> root.server;
             section: root.section;
             compact: false;
             backup-path <=> root.backup-path;
@@ -528,6 +588,9 @@ export component SettingsView inherits Rectangle {
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
+            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+            server-disconnect => { root.server-disconnect(); }
+            server-sync => { root.server-sync(); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
         }
@@ -546,18 +609,20 @@ export component SettingsView inherits Rectangle {
                 alignment: start;
                 PillTabs {
                     compact: root.phone;
-                    labels: ["Interface", "Lecteur", "Appareil", "Trakt", "Raccourcis", "À propos"];
+                    labels: ["Interface", "Lecteur", "Appareil", "Serveur", "Trakt", "Raccourcis", "À propos"];
                     current: root.section == "player" ? 1
                         : root.section == "device" ? 2
-                        : root.section == "trakt" ? 3
-                        : root.section == "shortcuts" ? 4
-                        : root.section == "about" ? 5 : 0;
+                        : root.section == "server" ? 3
+                        : root.section == "trakt" ? 4
+                        : root.section == "shortcuts" ? 5
+                        : root.section == "about" ? 6 : 0;
                     changed(i) => {
                         root.section = i == 1 ? "player"
                             : i == 2 ? "device"
-                            : i == 3 ? "trakt"
-                            : i == 4 ? "shortcuts"
-                            : i == 5 ? "about" : "interface";
+                            : i == 3 ? "server"
+                            : i == 4 ? "trakt"
+                            : i == 5 ? "shortcuts"
+                            : i == 6 ? "about" : "interface";
                     }
                 }
             }
@@ -567,6 +632,7 @@ export component SettingsView inherits Rectangle {
             vertical-stretch: 1;
             settings <=> root.settings;
             trakt <=> root.trakt;
+            server <=> root.server;
             section: root.section;
             compact: true;
             backup-path <=> root.backup-path;
@@ -575,6 +641,9 @@ export component SettingsView inherits Rectangle {
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
+            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+            server-disconnect => { root.server-disconnect(); }
+            server-sync => { root.server-sync(); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
         }

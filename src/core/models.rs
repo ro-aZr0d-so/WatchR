@@ -322,6 +322,31 @@ pub struct UserSettings {
     pub hardware_decoding: String,
     pub hdr_tone_mapping: bool,
     pub trakt: TraktSettings,
+    pub watchr_server: WatchrServerSettings,
+}
+
+/// Session on a self-hosted watchr-server. Stored with the other settings in the
+/// 0600 database; excluded from JSON backups. Empty tokens: not connected.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WatchrServerSettings {
+    pub url: String,
+    pub username: String,
+    pub friend_code: String,
+    pub user_id: i64,
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Server sync cursor (`since` of the next pull).
+    pub cursor: i64,
+    /// Local changes newer than this (Unix ms) still have to be pushed.
+    pub last_push_ms: i64,
+    pub last_sync_ms: i64,
+}
+
+impl WatchrServerSettings {
+    pub fn is_connected(&self) -> bool {
+        !self.url.trim().is_empty() && !self.refresh_token.trim().is_empty()
+    }
 }
 
 impl Default for UserSettings {
@@ -339,6 +364,7 @@ impl Default for UserSettings {
             hardware_decoding: "auto-safe".into(),
             hdr_tone_mapping: true,
             trakt: TraktSettings::default(),
+            watchr_server: WatchrServerSettings::default(),
         }
     }
 }

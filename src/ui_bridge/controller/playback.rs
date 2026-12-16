@@ -509,6 +509,7 @@ impl AppController {
         refresh_views: bool,
     ) {
         self.persist_progress(state, refresh_views);
+        self.spawn_server_sync(false);
         let closed_session = self
             .active_session
             .lock()

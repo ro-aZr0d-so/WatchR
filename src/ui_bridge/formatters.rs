@@ -418,6 +418,34 @@ pub fn settings_to_ui(
     }
 }
 
+pub fn server_to_ui(
+    session: &crate::core::models::WatchrServerSettings,
+    status_message: &str,
+    busy: bool,
+) -> crate::ServerStateData {
+    use chrono::TimeZone;
+    let last_sync = (session.last_sync_ms > 0)
+        .then(|| {
+            chrono::Local
+                .timestamp_millis_opt(session.last_sync_ms)
+                .single()
+        })
+        .flatten()
+        .map(|t| format!("Dernière synchronisation : {}", t.format("%d/%m à %H:%M")))
+        .unwrap_or_default();
+    crate::ServerStateData {
+        connected: session.is_connected(),
+        busy,
+        url: session.url.as_str().into(),
+        username: session.username.as_str().into(),
+        password: SharedString::default(),
+        invite_code: SharedString::default(),
+        friend_code: session.friend_code.as_str().into(),
+        last_sync: last_sync.into(),
+        status_message: status_message.into(),
+    }
+}
+
 pub fn trakt_to_ui(settings: &UserSettings, status_message: &str) -> TraktStateData {
     let t = &settings.trakt;
     let connected = t.enabled && !t.access_token.trim().is_empty();

@@ -6346,6 +6346,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "watchr-shared",
 ]
 
 [[package]]

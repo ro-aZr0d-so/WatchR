@@ -15,6 +15,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+watchr-shared = { path = "crates/watchr-shared" }
 url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 libloading = "0.8"

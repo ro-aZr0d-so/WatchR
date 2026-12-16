@@ -6,6 +6,7 @@ mod continue_watching;
 mod deep_link;
 mod detail;
 mod playback;
+mod server_sync;
 mod trakt_sync;
 
 pub use deep_link::{parse_cli_deep_links, DeepLink};
@@ -269,6 +270,7 @@ pub struct AppController {
     pub(super) stream_open_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) poster_semaphore: Arc<tokio::sync::Semaphore>,
     pub(super) trakt_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) server_sync_lock: tokio::sync::Mutex<()>,
     pub(super) toast_gen: AtomicU64,
     pub(super) hero_items: Mutex<Vec<CatalogMeta>>,
     pub(super) hero_gen: AtomicU64,
@@ -314,6 +316,7 @@ impl AppController {
             stream_open_task: Mutex::new(None),
             poster_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
             trakt_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            server_sync_lock: tokio::sync::Mutex::new(()),
             toast_gen: AtomicU64::new(0),
             hero_items: Mutex::new(Vec::new()),
             hero_gen: AtomicU64::new(0),
@@ -334,6 +337,11 @@ impl AppController {
             ui.set_storage_warning(warning.into());
         }
         controller.refresh_local_views();
+        controller.show_server_state("", false);
+        controller.start_server_sync_loop();
+        if controller.server_session().is_connected() {
+            controller.on_server_connected();
+        }
         controller.load_discover();
         controller.load_explore("movie", "Tous");
 

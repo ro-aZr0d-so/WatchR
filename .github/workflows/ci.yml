@@ -37,8 +37,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       # libmpv is loaded at runtime (libloading): no DLL needed to compile and test.
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   appimage:
     needs: check

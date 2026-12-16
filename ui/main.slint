@@ -6,6 +6,7 @@ import {
     EpisodeItemData,
     MediaCardData,
     PlayerStateData,
+    ServerStateData,
     SettingsData,
     StreamItemData,
     TraktStateData,
@@ -135,6 +136,7 @@ export component MainWindow inherits Window {
     callback filter-addons();
     in-out property <SettingsData> settings;
     in-out property <TraktStateData> trakt;
+    in-out property <ServerStateData> server;
     in-out property <string> backup-path: "";
     in-out property <string> backup-status: "";
     in-out property <bool> backup-busy: false;
@@ -178,6 +180,9 @@ export component MainWindow inherits Window {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
+    callback server-connect(string, string, string, string);
+    callback server-disconnect();
+    callback server-sync();
     callback export-backup(string);
     callback import-backup(string);
     callback retry-discover();
@@ -464,12 +469,16 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             settings <=> root.settings;
                             trakt <=> root.trakt;
+                            server <=> root.server;
                             backup-path <=> root.backup-path;
                             backup-status: root.backup-status;
                             backup-busy: root.backup-busy;
                             save-settings(s) => { root.save-settings(s); }
                             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                             disconnect-trakt => { root.disconnect-trakt(); }
+                            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+                            server-disconnect => { root.server-disconnect(); }
+                            server-sync => { root.server-sync(); }
                             export-backup(p) => { root.export-backup(p); }
                             import-backup(p) => { root.import-backup(p); }
                         }

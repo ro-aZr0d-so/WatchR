@@ -872,6 +872,16 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_server_connect(move |url, username, password, invite| {
+                ctrl.connect_server(url.into(), username.into(), password.into(), invite.into());
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_server_disconnect(move || ctrl.disconnect_server());
+            let ctrl = Arc::clone(self);
+            ui.on_server_sync(move || ctrl.spawn_server_sync(true));
+        }
+        {
+            let ctrl = Arc::clone(self);
             ui.on_disconnect_trakt(move || {
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {
