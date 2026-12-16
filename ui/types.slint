@@ -160,6 +160,38 @@ export struct FriendItemData {
     status: string,
     online: bool,
     activity: string,
+    initial: string,
+    color: color,
+}
+
+// Signed-in user's public profile, for the Social page banner.
+export struct SocialProfileData {
+    loaded: bool,
+    username: string,
+    friend-code: string,
+    initial: string,
+    color: color,
+    // "#RRGGBB" as stored, "" when none was chosen.
+    color-hex: string,
+    bio: string,
+    genres: [string],
+}
+
+// A title shared by a friend; party-code set for a Watch Party invitation.
+export struct RecommendationData {
+    id: int,
+    from: string,
+    from-initial: string,
+    from-color: color,
+    title: string,
+    media-id: string,
+    media-type: string,
+    poster-url: string,
+    poster: image,
+    has-poster: bool,
+    message: string,
+    party-code: string,
+    when: string,
 }
 
 export struct ServerStateData {

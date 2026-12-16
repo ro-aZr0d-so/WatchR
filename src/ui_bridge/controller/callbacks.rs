@@ -941,6 +941,18 @@ impl AppController {
             ui.on_server_create_invite(move || ctrl.create_server_invite());
             let ctrl = Arc::clone(self);
             ui.on_friends_refresh(move || ctrl.refresh_friends());
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_social_save_profile(move |bio, genres, color| {
+                ctrl.save_profile(bio.to_string(), genres.to_string(), color.to_string());
+            });
+            let ctrl = Arc::clone(self);
+            ui.on_social_join_code(move |code| ctrl.join_party_code(&code));
+            let ctrl = Arc::clone(self);
+            ui.on_detail_recommend(move |id| ctrl.recommend_detail(i64::from(id), String::new()));
+            let ctrl = Arc::clone(self);
+            ui.on_social_delete_recommendation(move |id| ctrl.delete_recommendation(i64::from(id)));
             let ctrl = Arc::clone(self);
             ui.on_update_install(move || ctrl.install_update());
             let ctrl = Arc::clone(self);

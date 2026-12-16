@@ -1,39 +1,614 @@
 import { Theme } from "../theme.slint";
-import { PageTitle } from "../components/kit.slint";
-import { WatchrButton } from "../components/watchr_input.slint";
+import { FriendItemData, MediaCardData, RecommendationData, SocialProfileData } from "../types.slint";
+import { Chip, PageTitle, Toggle } from "../components/kit.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 
-// Placeholder for the "Amis & Watch Party" space, built out in lot 3.
+// Watch Party accent.
+component VioletButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> compact: false;
+    callback clicked();
+    height: root.compact ? 32px : 38px;
+    min-width: t.preferred-width + 28px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? #9333ea : Theme.purple;
+    t := Text {
+        text: root.label;
+        color: #ffffff;
+        font-size: root.compact ? 13px : 14px;
+        font-weight: 700;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    in property <length> size: 40px;
+    // -1 hides the presence dot, 0 offline, 1 online.
+    in property <int> presence: -1;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.tint;
+    Text {
+        text: root.initial;
+        color: #ffffff;
+        font-size: root.size * 0.42;
+        font-weight: 800;
+    }
+    if root.presence >= 0: Rectangle {
+        x: parent.width - self.width + 1px;
+        y: parent.height - self.height + 1px;
+        width: Math.max(10px, root.size * 0.28);
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Theme.bg-surface;
+        background: root.presence == 1 ? Theme.success : Theme.text-muted;
+    }
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    background: #151c2acc;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        alignment: start;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.text-muted;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+        @children
+    }
+}
+
+component EmptyState inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> message;
+    padding-top: 14px;
+    padding-bottom: 14px;
+    spacing: 10px;
+    alignment: center;
+    Text { text: root.icon; font-size: 28px; horizontal-alignment: center; color: Theme.text-muted; }
+    Text {
+        text: root.message;
+        color: Theme.text-secondary;
+        font-size: 14px;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    @children
+}
+
+// "Amis & Watch Party": profile banner, add friend / join party, friends and
+// received recommendations and invitations.
 export component SocialView inherits Rectangle {
     in property <bool> connected;
+    in property <SocialProfileData> profile;
+    in property <[FriendItemData]> friends;
+    in property <int> friends-count;
+    in property <[RecommendationData]> recommendations;
+    in-out property <bool> invisible;
+    in property <[string]> palette: ["#FF5A1F", "#A855F7", "#3B82F6", "#10B981", "#F59E0B", "#EC4899", "#14B8A6", "#64748B"];
+
     callback open-login();
-    callback open-server-settings();
+    callback create-party();
+    callback friend-add(string);
+    callback friend-accept(int);
+    callback friend-remove(int);
+    callback friend-invite(int);
+    callback set-invisible(bool);
+    callback save-profile(string, string, string);
+    callback join-code(string);
+    callback delete-recommendation(int);
+    callback open-media(MediaCardData);
+    callback copied();
 
-    property <length> pad: root.width < 580px ? 12px : (root.width < 1100px ? 28px : 44px);
+    property <bool> narrow: root.width < 900px;
+    property <bool> phone: root.width < 580px;
+    property <length> pad: root.phone ? 12px : (root.width < 1100px ? 24px : 44px);
+    property <bool> editing: false;
+    property <string> edit-color;
+    property <string> edit-bio;
+    property <string> edit-genres;
 
-    VerticalLayout {
-        padding-left: root.pad;
-        padding-right: root.pad;
-        padding-top: 28px;
-        spacing: 16px;
-        alignment: start;
+    background: transparent;
 
-        PageTitle {
-            title: "Amis & Watch Party";
-            icon: @image-url("../../assets/icons/users.svg");
-            compact: root.width < 760px;
-        }
-        Text {
-            text: root.connected
-                ? "Ton profil, tes amis et les invitations arrivent ici très bientôt. En attendant, gère tes amis depuis Paramètres → Serveur, et lance une Watch Party depuis le lecteur."
-                : "Connecte-toi à ton serveur WatchR pour ajouter des amis et regarder des films ensemble.";
-            color: Theme.text-secondary;
-            font-size: 15px;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
+    pure function join(items: [string]) -> string {
+        // Slint has no string join: the genres are short, so build it by hand.
+        items.length == 0 ? "" : items.length == 1 ? items[0] : items.length == 2 ? items[0] + ", " + items[1]
+            : items.length == 3 ? items[0] + ", " + items[1] + ", " + items[2]
+            : items[0] + ", " + items[1] + ", " + items[2] + ", " + items[3]
+              + (items.length > 4 ? ", " + items[4] : "") + (items.length > 5 ? ", " + items[5] : "")
+              + (items.length > 6 ? ", " + items[6] : "") + (items.length > 7 ? ", " + items[7] : "")
+    }
+
+    // Holds the code for the clipboard; never shown.
+    code-copy := WatchrInput {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        text: root.profile.friend-code;
+    }
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-top: root.phone ? 14px : 26px;
+            padding-bottom: 32px;
+            spacing: root.phone ? 14px : 20px;
             alignment: start;
-            if root.connected: WatchrButton { label: "Gérer mes amis"; primary: true; clicked => { root.open-server-settings(); } }
-            if !root.connected: WatchrButton { label: "Se connecter"; primary: true; clicked => { root.open-login(); } }
+
+            HorizontalLayout {
+                spacing: 12px;
+                PageTitle {
+                    title: "Amis & Watch Party";
+                    icon: @image-url("../../assets/icons/users.svg");
+                    compact: root.phone;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.connected: VioletButton {
+                    y: (parent.height - self.height) / 2;
+                    label: root.phone ? "Watch Party" : "Créer une Watch Party";
+                    clicked => { root.create-party(); }
+                }
+            }
+
+            if !root.connected: Card {
+                EmptyState {
+                    icon: "👥";
+                    message: "Connecte-toi à ton serveur WatchR pour ajouter des amis, recevoir leurs recommandations et regarder des films ensemble.";
+                    HorizontalLayout {
+                        alignment: center;
+                        WatchrButton { label: "Se connecter"; primary: true; clicked => { root.open-login(); } }
+                    }
+                }
+            }
+
+            // Profile banner.
+            if root.connected: Rectangle {
+                border-radius: Theme.radius-xl;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                background: @linear-gradient(120deg, #2a1a2ecc 0%, #151c2acc 55%, #1a1630cc 100%);
+                clip: true;
+
+                VerticalLayout {
+                    padding: root.phone ? 16px : 24px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        spacing: 18px;
+                            Avatar {
+                                initial: root.profile.initial;
+                                tint: root.profile.color;
+                                size: root.phone ? 60px : 84px;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+                                alignment: center;
+                                Text {
+                                    text: root.profile.username;
+                                    color: Theme.text-primary;
+                                    font-size: root.phone ? 22px : 28px;
+                                    font-weight: 800;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.friends-count + (root.friends-count > 1 ? " amis" : " ami") + " · "
+                                        + root.recommendations.length + (root.recommendations.length > 1 ? " recommandations" : " recommandation");
+                                    color: Theme.text-secondary;
+                                    font-size: 14px;
+                                }
+                                if !root.narrow: VerticalLayout {
+                                    spacing: 10px;
+                                    padding-top: 6px;
+                                Text {
+                                        text: root.profile.bio != "" ? root.profile.bio : "Pas encore de bio : clique sur « Personnaliser ».";
+                                        color: root.profile.bio != "" ? Theme.text-primary : Theme.text-muted;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.profile.genres.length > 0: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for g in root.profile.genres: Chip { text: g; }
+                                    }
+                                }
+                            }
+                            if !root.narrow: VerticalLayout {
+                                spacing: 10px;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    Rectangle {
+                                        height: 36px;
+                                        width: code-text.preferred-width + 24px;
+                                        border-radius: 18px;
+                                        background: Theme.accent-soft;
+                                        border-width: 1px;
+                                        border-color: #f2542666;
+                                        code-text := Text {
+                                            text: "Code : " + root.profile.friend-code;
+                                            color: Theme.accent-hover;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    WatchrButton {
+                                        label: "Copier";
+                                        min-width: 70px;
+                                        clicked => { code-copy.copy-all(); root.copied(); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+                                    WatchrButton {
+                                        label: root.editing ? "Fermer" : "Personnaliser";
+                                        active: root.editing;
+                                        clicked => {
+                                            root.edit-color = root.profile.color-hex;
+                                            root.edit-bio = root.profile.bio;
+                                            root.edit-genres = root.join(root.profile.genres);
+                                            root.editing = !root.editing;
+                                        }
+                                    }
+                                    Text {
+                                        text: root.invisible ? "Invisible" : "Visible";
+                                        color: root.invisible ? Theme.text-muted : Theme.success;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    Toggle {
+                                        y: 3px;
+                                        checked: !root.invisible;
+                                        toggled(on) => { root.invisible = !on; root.set-invisible(!on); }
+                                    }
+                                }
+                            }
+                        }
+                    if root.narrow: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.profile.bio != "" ? root.profile.bio : "Pas encore de bio.";
+                            color: root.profile.bio != "" ? Theme.text-primary : Theme.text-muted;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        if root.profile.genres.length > 0: Flickable {
+                            height: 32px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for g in root.profile.genres: Chip { text: g; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Code : " + root.profile.friend-code;
+                                color: Theme.accent-hover;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            WatchrButton { label: "Copier"; min-width: 70px; clicked => { code-copy.copy-all(); root.copied(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            WatchrButton {
+                                label: root.editing ? "Fermer" : "Personnaliser";
+                                active: root.editing;
+                                clicked => {
+                                    root.edit-color = root.profile.color-hex;
+                                    root.edit-bio = root.profile.bio;
+                                    root.edit-genres = root.join(root.profile.genres);
+                                    root.editing = !root.editing;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: root.invisible ? "Invisible" : "Visible";
+                                color: root.invisible ? Theme.text-muted : Theme.success;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            Toggle {
+                                y: 3px;
+                                checked: !root.invisible;
+                                toggled(on) => { root.invisible = !on; root.set-invisible(!on); }
+                            }
+                        }
+                    }
+
+                    if root.editing: VerticalLayout {
+                        spacing: 10px;
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        Text { text: "Bio"; color: Theme.text-secondary; font-size: 13px; }
+                        WatchrInput { text <=> root.edit-bio; placeholder: "Quelques mots sur toi (280 caractères max)"; }
+                        Text { text: "Genres favoris (séparés par des virgules, 8 max)"; color: Theme.text-secondary; font-size: 13px; }
+                        WatchrInput { text <=> root.edit-genres; placeholder: "Science-fiction, Thriller, Animation"; }
+                        Text { text: "Couleur de l'avatar"; color: Theme.text-secondary; font-size: 13px; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            for hex in root.palette: Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: 15px;
+                                background: hex == "#FF5A1F" ? #ff5a1f : hex == "#A855F7" ? #a855f7 : hex == "#3B82F6" ? #3b82f6
+                                    : hex == "#10B981" ? #10b981 : hex == "#F59E0B" ? #f59e0b : hex == "#EC4899" ? #ec4899
+                                    : hex == "#14B8A6" ? #14b8a6 : #64748b;
+                                border-width: root.edit-color == hex ? 3px : 0px;
+                                border-color: #ffffff;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.edit-color = hex; }
+                                }
+                                accessible-role: button;
+                                accessible-label: "Couleur " + hex;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+                            WatchrButton { label: "Annuler"; clicked => { root.editing = false; } }
+                            WatchrButton {
+                                label: "Enregistrer";
+                                primary: true;
+                                clicked => {
+                                    root.save-profile(root.edit-bio, root.edit-genres, root.edit-color);
+                                    root.editing = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Add a friend / join a party.
+            if root.connected: GridLayout {
+                spacing: 16px;
+                Row {
+                    Card {
+                        colspan: root.narrow ? 2 : 1;
+                        horizontal-stretch: 1;
+                        title: "AJOUTER UN AMI";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            add-input := WatchrInput {
+                                horizontal-stretch: 1;
+                                placeholder: "Pseudo ou Code (ex: WR-4K9P2)";
+                                accepted(v) => { root.friend-add(v); self.text = ""; }
+                            }
+                            WatchrButton {
+                                label: "Ajouter";
+                                primary: true;
+                                clicked => { root.friend-add(add-input.text); add-input.text = ""; }
+                            }
+                        }
+                    }
+                    if !root.narrow: Card {
+                        horizontal-stretch: 1;
+                        title: "REJOINDRE UNE WATCH PARTY";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            join-input := WatchrInput {
+                                horizontal-stretch: 1;
+                                placeholder: "CODE SALON (EX: ABC123)";
+                                accepted(v) => { root.join-code(v); }
+                            }
+                            VioletButton { y: (parent.height - self.height) / 2; label: "Rejoindre"; clicked => { root.join-code(join-input.text); } }
+                        }
+                    }
+                }
+                if root.narrow: Row {
+                    Card {
+                        colspan: 2;
+                        title: "REJOINDRE UNE WATCH PARTY";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            join-input-narrow := WatchrInput {
+                                horizontal-stretch: 1;
+                                placeholder: "CODE SALON (EX: ABC123)";
+                                accepted(v) => { root.join-code(v); }
+                            }
+                            VioletButton { y: (parent.height - self.height) / 2; label: "Rejoindre"; clicked => { root.join-code(join-input-narrow.text); } }
+                        }
+                    }
+                }
+            }
+
+            // Friends and received recommendations.
+            if root.connected: GridLayout {
+                spacing: 16px;
+                Row {
+                    friends-card := Card {
+                        colspan: root.narrow ? 2 : 1;
+                        horizontal-stretch: 1;
+                        title: "MES AMIS (" + root.friends-count + ")";
+                        if root.friends.length == 0: EmptyState {
+                            icon: "🤝";
+                            message: "Aucun ami pour l'instant. Partage ton code " + root.profile.friend-code + " pour qu'on t'ajoute.";
+                            HorizontalLayout {
+                                alignment: center;
+                                WatchrButton { label: "Copier mon code ami"; clicked => { code-copy.copy-all(); root.copied(); } }
+                            }
+                        }
+                        for f in root.friends: HorizontalLayout {
+                            spacing: 12px;
+                            Avatar {
+                                y: (parent.height - self.height) / 2;
+                                initial: f.initial;
+                                tint: f.color;
+                                presence: f.status == "accepted" ? (f.online ? 1 : 0) : -1;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: f.username; color: Theme.text-primary; font-size: 15px; font-weight: 600; overflow: elide; }
+                                Text {
+                                    text: f.status == "pending_incoming" ? "Veut t'ajouter en ami"
+                                        : f.status == "pending_outgoing" ? "Demande envoyée"
+                                        : f.activity != "" ? f.activity
+                                        : f.online ? "En ligne" : "Hors ligne · " + f.friend-code;
+                                    color: f.activity != "" ? Theme.purple : f.online ? Theme.success : Theme.text-muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                            if f.status == "pending_incoming": WatchrButton {
+                                y: (parent.height - self.height) / 2;
+                                label: "Accepter";
+                                primary: true;
+                                clicked => { root.friend-accept(f.user-id); }
+                            }
+                            if f.status == "accepted" && f.online: VioletButton {
+                                y: (parent.height - self.height) / 2;
+                                compact: true;
+                                label: "Inviter";
+                                clicked => { root.friend-invite(f.user-id); }
+                            }
+                            WatchrButton {
+                                y: (parent.height - self.height) / 2;
+                                min-width: 40px;
+                                label: f.status == "accepted" ? "✕" : f.status == "pending_incoming" ? "Refuser" : "Annuler";
+                                clicked => { root.friend-remove(f.user-id); }
+                            }
+                        }
+                    }
+                    if !root.narrow: recs-card := Card {
+                        horizontal-stretch: 1;
+                        title: "RECOMMANDATIONS & INVITATIONS REÇUES";
+                        if root.recommendations.length == 0: EmptyState {
+                            icon: "🎬";
+                            message: "Rien pour l'instant. Tes amis peuvent te recommander un titre depuis sa fiche ou t'inviter à une Watch Party.";
+                        }
+                        for r in root.recommendations: Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: r.party-code != "" ? Theme.purple-soft : #ffffff08;
+                            border-width: 1px;
+                            border-color: r.party-code != "" ? #a855f755 : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 54px;
+                                    height: 80px;
+                                    border-radius: 6px;
+                                    background: Theme.bg-elevated;
+                                    clip: true;
+                                    if r.has-poster: Image { width: parent.width; height: parent.height; source: r.poster; image-fit: cover; }
+                                    if !r.has-poster: Text { text: "🎞"; font-size: 22px; color: Theme.text-muted; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    if r.party-code != "": HorizontalLayout {
+                                        alignment: start;
+                                        Rectangle {
+                                            height: 20px;
+                                            width: badge.preferred-width + 14px;
+                                            border-radius: 10px;
+                                            background: Theme.purple;
+                                            badge := Text { text: "Watch Party " + r.party-code; color: #ffffff; font-size: 11px; font-weight: 700; }
+                                        }
+                                    }
+                                    Text { text: r.title; color: Theme.text-primary; font-size: 15px; font-weight: 700; overflow: elide; }
+                                    Text { text: "Partagé par " + r.from + " · " + r.when; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                                    if r.message != "": Text { text: "« " + r.message + " »"; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        if r.party-code != "": VioletButton {
+                                            compact: true;
+                                            label: "▶ Rejoindre la Watch Party";
+                                            clicked => { root.join-code(r.party-code); }
+                                        }
+                                        if r.party-code == "": WatchrButton {
+                                            label: "Voir la fiche";
+                                            clicked => { root.open-media({ id: r.media-id, media-type: r.media-type, title: r.title }); }
+                                        }
+                                        WatchrButton {
+                                            min-width: 40px;
+                                            label: "✕";
+                                            clicked => { root.delete-recommendation(r.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.narrow: Row {
+                    Card {
+                        colspan: 2;
+                        title: "RECOMMANDATIONS & INVITATIONS REÇUES";
+                        if root.recommendations.length == 0: EmptyState {
+                            icon: "🎬";
+                            message: "Rien pour l'instant. Tes amis peuvent te recommander un titre depuis sa fiche ou t'inviter à une Watch Party.";
+                        }
+                        for r in root.recommendations: HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                width: 44px;
+                                height: 64px;
+                                border-radius: 6px;
+                                background: Theme.bg-elevated;
+                                clip: true;
+                                if r.has-poster: Image { width: parent.width; height: parent.height; source: r.poster; image-fit: cover; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: (r.party-code != "" ? "Watch Party " + r.party-code + " · " : "") + r.title;
+                                    color: r.party-code != "" ? Theme.purple : Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Text { text: "Partagé par " + r.from + " · " + r.when; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if r.party-code != "": VioletButton { compact: true; label: "▶ Rejoindre"; clicked => { root.join-code(r.party-code); } }
+                                    if r.party-code == "": WatchrButton {
+                                        label: "Voir la fiche";
+                                        clicked => { root.open-media({ id: r.media-id, media-type: r.media-type, title: r.title }); }
+                                    }
+                                    WatchrButton { min-width: 40px; label: "✕"; clicked => { root.delete-recommendation(r.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
-use watchr_shared::friends::{Friend, FriendRequest};
+use watchr_shared::friends::{Friend, FriendRequest, Recommendation, SendRecommendation};
 use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
@@ -107,6 +107,37 @@ impl ServerApi {
     ) -> Result<UserProfile, ApiError> {
         let req = self.http.patch(self.url("/api/me")).bearer_auth(token);
         self.send(req.json(body)).await
+    }
+
+    pub async fn me(&self, token: String) -> Result<UserProfile, ApiError> {
+        self.send(self.http.get(self.url("/api/me")).bearer_auth(token))
+            .await
+    }
+
+    pub async fn recommendations(&self, token: String) -> Result<Vec<Recommendation>, ApiError> {
+        let req = self
+            .http
+            .get(self.url("/api/recommendations"))
+            .bearer_auth(token);
+        self.send(req).await
+    }
+
+    pub async fn recommend(
+        &self,
+        token: String,
+        body: &SendRecommendation,
+    ) -> Result<Recommendation, ApiError> {
+        let req = self
+            .http
+            .post(self.url("/api/recommendations"))
+            .bearer_auth(token);
+        self.send(req.json(body)).await
+    }
+
+    pub async fn delete_recommendation(&self, token: String, id: i64) -> Result<(), ApiError> {
+        let url = self.url(&format!("/api/recommendations/{id}"));
+        self.send_empty(self.http.delete(url).bearer_auth(token))
+            .await
     }
 
     pub async fn create_invite(&self, token: String) -> Result<Invite, ApiError> {

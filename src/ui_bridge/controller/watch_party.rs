@@ -108,6 +108,9 @@ impl AppController {
                 *self.party_invite.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(PartyInvite { code, media });
                 self.show_party_invite(text);
+                let ctrl = Arc::clone(self);
+                self.rt
+                    .spawn(async move { ctrl.refresh_recommendations().await });
             }
             ServerEvent::Play {
                 by, position_secs, ..

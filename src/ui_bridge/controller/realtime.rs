@@ -211,6 +211,15 @@ impl AppController {
                 self.show_toast(format!("{username} a accepté ta demande d'ami."));
                 self.refresh_friends();
             }
+            ServerEvent::Recommendation(rec) => {
+                self.show_toast(format!(
+                    "{} te recommande {}.",
+                    rec.from_username, rec.title
+                ));
+                let ctrl = Arc::clone(self);
+                self.rt
+                    .spawn(async move { ctrl.refresh_recommendations().await });
+            }
             ServerEvent::Error { message, .. } => {
                 self.show_toast(scrub_secrets_from_text(&message, ""));
             }
@@ -220,6 +229,7 @@ impl AppController {
     }
 
     pub(super) fn refresh_friends(self: &Arc<Self>) {
+        self.refresh_social();
         let ctrl = Arc::clone(self);
         self.rt.spawn(async move {
             match ctrl.friends_call(|api, token| async move { api.friends(token).await }).await {
@@ -337,6 +347,17 @@ impl AppController {
                 .map(friend_to_ui)
                 .collect();
             ui.set_friends(ModelRc::from(Rc::new(VecModel::from(items))));
+            let accepted = friends
+                .iter()
+                .filter(|f| f.status == FriendStatus::Accepted)
+                .count();
+            ui.set_friends_count(i32::try_from(accepted).unwrap_or(i32::MAX));
+            let accepted_items: Vec<_> = friends
+                .iter()
+                .filter(|f| f.status == FriendStatus::Accepted)
+                .map(friend_to_ui)
+                .collect();
+            ui.set_accepted_friends(ModelRc::from(Rc::new(VecModel::from(accepted_items))));
             ui.set_server_invisible(session.invisible);
         });
     }

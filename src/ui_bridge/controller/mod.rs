@@ -11,6 +11,7 @@ mod playback;
 mod realtime;
 mod self_update;
 mod server_sync;
+mod social;
 mod trakt_sync;
 mod watch_party;
 
@@ -282,6 +283,7 @@ pub struct AppController {
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<watchr_shared::ws::ClientEvent>>>,
     pub(super) realtime_gen: AtomicU64,
     pub(super) friends: Mutex<Vec<watchr_shared::friends::Friend>>,
+    pub(super) profile: Mutex<Option<watchr_shared::UserProfile>>,
     pub(super) current_activity: Mutex<Option<watchr_shared::friends::Activity>>,
     pub(super) party: Mutex<Option<watch_party::PartyState>>,
     pub(super) party_pending_invite: Mutex<Option<i64>>,
@@ -338,6 +340,7 @@ impl AppController {
             realtime_tx: Mutex::new(None),
             realtime_gen: AtomicU64::new(0),
             friends: Mutex::new(Vec::new()),
+            profile: Mutex::new(None),
             current_activity: Mutex::new(None),
             party: Mutex::new(None),
             party_pending_invite: Mutex::new(None),

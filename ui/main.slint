@@ -8,6 +8,8 @@ import {
     HeroExtraData,
     PlayerStateData,
     FriendItemData,
+    SocialProfileData,
+    RecommendationData,
     PartyChatData,
     PartyMemberData,
     ServerStateData,
@@ -189,6 +191,15 @@ export component MainWindow inherits Window {
     in-out property <TraktStateData> trakt;
     in-out property <ServerStateData> server;
     in-out property <[FriendItemData]> friends;
+    in-out property <int> friends-count;
+    in-out property <SocialProfileData> social-profile;
+    in-out property <[RecommendationData]> recommendations;
+    callback social-save-profile(string, string, string);
+    callback social-join-code(string);
+    callback social-delete-recommendation(int);
+    // Friends the current title can be recommended to.
+    in-out property <[FriendItemData]> accepted-friends;
+    callback detail-recommend(int);
     in-out property <bool> server-invisible;
     in-out property <bool> party-can-invite;
     in-out property <string> backup-path: "";
@@ -523,11 +534,26 @@ export component MainWindow inherits Window {
                             width: parent.width;
                             height: parent.height;
                             connected: root.server.connected;
+                            profile: root.social-profile;
+                            friends: root.friends;
+                            friends-count: root.friends-count;
+                            recommendations: root.recommendations;
+                            invisible <=> root.server-invisible;
                             open-login => { root.show-login = true; }
-                            open-server-settings => {
-                                root.settings-section = "server";
-                                root.navigate("settings");
+                            create-party => {
+                                root.navigate("explore");
+                                root.show-toast("Choisis un titre, puis « Watch Party » sur sa fiche.");
                             }
+                            friend-add(v) => { root.friend-add(v); }
+                            friend-accept(id) => { root.friend-accept(id); }
+                            friend-remove(id) => { root.friend-remove(id); }
+                            friend-invite(id) => { root.friend-invite(id); }
+                            set-invisible(on) => { root.set-invisible(on); }
+                            save-profile(b, g, c) => { root.social-save-profile(b, g, c); }
+                            join-code(c) => { root.social-join-code(c); }
+                            delete-recommendation(id) => { root.social-delete-recommendation(id); }
+                            open-media(m) => { root.open-detail(m); }
+                            copied => { root.show-toast("Code ami copié."); }
                         }
 
                         if root.current-page == "calendar": CalendarView {
@@ -579,6 +605,8 @@ export component MainWindow inherits Window {
                             mark-season-watched(s) => { root.detail-mark-season-watched(s); }
                             toggle-episode-watched(ep) => { root.detail-toggle-episode-watched(ep); }
                             play-best-stream => { root.detail-play-best(); }
+                            friends: root.accepted-friends;
+                            recommend(id) => { root.detail-recommend(id); }
                             watch-party => {
                                 root.party-open-on-play = true;
                                 root.detail-play-best();

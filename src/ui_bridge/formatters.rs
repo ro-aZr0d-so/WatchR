@@ -441,6 +441,68 @@ pub fn friend_to_ui(friend: &watchr_shared::friends::Friend) -> crate::FriendIte
         status: status.into(),
         online: friend.online,
         activity: activity.into(),
+        initial: initial_of(&friend.username).into(),
+        color: avatar_color(friend.avatar_color.as_deref(), &friend.username),
+    }
+}
+
+pub fn initial_of(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
+/// Colours offered for avatars; also the fallback, picked from the username.
+pub const AVATAR_COLORS: [&str; 8] = [
+    "#FF5A1F", "#A855F7", "#3B82F6", "#10B981", "#F59E0B", "#EC4899", "#14B8A6", "#64748B",
+];
+
+fn parse_hex(hex: &str) -> Option<slint::Color> {
+    let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(slint::Color::from_rgb_u8(
+        (v >> 16) as u8,
+        (v >> 8) as u8,
+        v as u8,
+    ))
+}
+
+/// The chosen colour, or a stable one derived from the username.
+pub fn avatar_color(chosen: Option<&str>, username: &str) -> slint::Color {
+    chosen.and_then(parse_hex).unwrap_or_else(|| {
+        let sum: usize = username.bytes().map(usize::from).sum();
+        parse_hex(AVATAR_COLORS[sum % AVATAR_COLORS.len()]).unwrap_or_default()
+    })
+}
+
+/// "à l'instant", "il y a 5 min", "il y a 3 h", "il y a 2 j".
+pub fn time_ago(then_ms: i64, now_ms: i64) -> String {
+    let mins = (now_ms - then_ms).max(0) / 60_000;
+    match mins {
+        0 => "à l'instant".into(),
+        1..=59 => format!("il y a {mins} min"),
+        60..=1439 => format!("il y a {} h", mins / 60),
+        _ => format!("il y a {} j", mins / 1440),
+    }
+}
+
+#[cfg(test)]
+mod social_tests {
+    use super::*;
+
+    #[test]
+    fn avatar_colors_and_time_ago() {
+        assert_eq!(
+            avatar_color(Some("#FF0000"), "x"),
+            slint::Color::from_rgb_u8(255, 0, 0)
+        );
+        assert_eq!(avatar_color(Some("bad"), "neo"), avatar_color(None, "neo"));
+        assert_eq!(initial_of("élise"), "É");
+        assert_eq!(time_ago(0, 30_000), "à l'instant");
+        assert_eq!(time_ago(0, 5 * 60_000), "il y a 5 min");
+        assert_eq!(time_ago(0, 3 * 3_600_000), "il y a 3 h");
+        assert_eq!(time_ago(0, 2 * 86_400_000), "il y a 2 j");
     }
 }
 

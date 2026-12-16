@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { EpisodeItemData, MediaCardData, StreamItemData } from "../types.slint";
+import { EpisodeItemData, FriendItemData, MediaCardData, StreamItemData } from "../types.slint";
 import { StreamRow } from "../components/stream_row.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
 import { ChipSection, IconButton, ImdbBadge, PillSelect, Skeleton } from "../components/kit.slint";
@@ -63,6 +63,9 @@ component DetailInfoPane inherits Flickable {
     callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
     callback watch-party();
+    // Accepted friends shown in the "Recommander" menu.
+    in property <[FriendItemData]> friends;
+    callback recommend(int);
 
     property <length> text-max: 640px;
     property <length> logo-h: root.phone ? 72px : (root.compact ? 96px : 132px);
@@ -238,6 +241,46 @@ component DetailInfoPane inherits Flickable {
                 label: root.in-library ? "Retirer de la bibliothèque" : "Ajouter à la bibliothèque";
                 active: root.in-library;
                 clicked => { root.toggle-library(); }
+            }
+
+            Rectangle {
+                width: root.friends.length > 0 ? play-btn.height : 0px;
+                height: play-btn.height;
+                visible: root.friends.length > 0;
+                IconButton {
+                    size: play-btn.height;
+                    icon: @image-url("../../assets/icons/users.svg");
+                    label: "Recommander à un ami";
+                    clicked => { rec-menu.show(); }
+                }
+                rec-menu := PopupWindow {
+                    x: 0;
+                    y: parent.height + 6px;
+                    width: 240px;
+                    Rectangle {
+                        background: Theme.bg-elevated;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 2px;
+                            Text { text: "Recommander à…"; color: Theme.text-muted; font-size: 12px; }
+                            for f in root.friends: Rectangle {
+                                height: 34px;
+                                border-radius: 6px;
+                                background: ft.has-hover ? Theme.bg-hover : transparent;
+                                Text {
+                                    x: 10px;
+                                    text: f.username;
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                }
+                                ft := TouchArea { clicked => { root.recommend(f.user-id); } }
+                            }
+                        }
+                    }
+                }
             }
 
             if root.seasons.length == 0: IconButton {
@@ -646,6 +689,8 @@ export component DetailView inherits Rectangle {
     callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
     callback watch-party();
+    in property <[FriendItemData]> friends;
+    callback recommend(int);
     callback play-stream(int);
     callback refresh-streams();
     callback dismiss-stream-error();
@@ -710,6 +755,8 @@ export component DetailView inherits Rectangle {
             toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
             watch-party => { root.watch-party(); }
+            friends: root.friends;
+            recommend(id) => { root.recommend(id); }
         }
 
         DetailStreamsPane {
@@ -765,6 +812,8 @@ export component DetailView inherits Rectangle {
             toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
             watch-party => { root.watch-party(); }
+            friends: root.friends;
+            recommend(id) => { root.recommend(id); }
         }
 
         DetailStreamsPane {
