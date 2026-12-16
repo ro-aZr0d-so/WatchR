@@ -158,6 +158,8 @@ pub enum ServerEvent {
     },
     #[serde(rename = "notify:friend_accepted")]
     FriendAccepted { user_id: i64, username: String },
+    #[serde(rename = "notify:recommendation")]
+    Recommendation(crate::friends::Recommendation),
     #[serde(rename = "notify:party_invite")]
     PartyInvite {
         from_user_id: i64,

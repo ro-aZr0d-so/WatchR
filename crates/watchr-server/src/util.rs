@@ -42,9 +42,24 @@ pub fn room_code() -> Result<String, getrandom::Error> {
         .collect())
 }
 
-/// Four-digit discriminator of a friend code, 1000–9999.
-pub fn friend_tag() -> Result<u32, getrandom::Error> {
-    Ok(1000 + u32::from_le_bytes(random_bytes::<4>()?) % 9000)
+/// Friend code `WR-XXXXX` (25 bits).
+pub fn friend_code() -> Result<String, getrandom::Error> {
+    let chars: String = random_bytes::<5>()?
+        .iter()
+        .map(|b| CODE_ALPHABET[usize::from(b & 31)] as char)
+        .collect();
+    Ok(format!("WR-{chars}"))
+}
+
+/// Accepts `WR-XXXXX`, `XXXXX` or a former `Pseudo#1234`, any case.
+pub fn normalize_friend_code(raw: &str) -> String {
+    let code = raw.trim();
+    let bare = code.len() == 5 && code.bytes().all(|b| b.is_ascii_alphanumeric());
+    if bare {
+        format!("WR-{code}")
+    } else {
+        code.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -61,7 +76,10 @@ mod tests {
         );
         assert_ne!(code, invite_code().unwrap());
         assert_eq!(room_code().unwrap().len(), 6);
-        assert!((1000..=9999).contains(&friend_tag().unwrap()));
+        let code = friend_code().unwrap();
+        assert!(code.starts_with("WR-") && code.len() == 8);
+        assert_eq!(normalize_friend_code(" 4k9p2 "), "WR-4k9p2");
+        assert_eq!(normalize_friend_code("Neo#1234"), "Neo#1234");
         assert_eq!(hex(&[0, 15, 255]), "000fff");
     }
 }

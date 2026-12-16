@@ -16,6 +16,7 @@ struct UserCard {
     username: String,
     friend_code: String,
     avatar_url: Option<String>,
+    avatar_color: Option<String>,
     invisible: bool,
 }
 
@@ -31,6 +32,7 @@ impl UserCard {
             username: self.username,
             friend_code: self.friend_code,
             avatar_url: self.avatar_url,
+            avatar_color: self.avatar_color,
             status,
             online,
             activity,
@@ -40,7 +42,7 @@ impl UserCard {
 
 async fn user_card(state: &AppState, user_id: i64) -> AppResult<UserCard> {
     sqlx::query_as(
-        "SELECT id, username, friend_code, avatar_url, invisible FROM users WHERE id = ?1",
+        "SELECT id, username, friend_code, avatar_url, avatar_color, invisible FROM users WHERE id = ?1",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
@@ -70,15 +72,15 @@ pub async fn request(
     let lookup = match (req.friend_code.as_deref(), req.username.as_deref()) {
         (Some(code), _) if !code.trim().is_empty() => {
             sqlx::query_as::<_, UserCard>(
-                "SELECT id, username, friend_code, avatar_url, invisible FROM users WHERE friend_code = ?1",
+                "SELECT id, username, friend_code, avatar_url, avatar_color, invisible FROM users WHERE friend_code = ?1 OR legacy_friend_code = ?1",
             )
-            .bind(code.trim())
+            .bind(crate::util::normalize_friend_code(code))
             .fetch_optional(&state.db)
             .await?
         }
         (_, Some(name)) if !name.trim().is_empty() => {
             sqlx::query_as::<_, UserCard>(
-                "SELECT id, username, friend_code, avatar_url, invisible FROM users WHERE username = ?1",
+                "SELECT id, username, friend_code, avatar_url, avatar_color, invisible FROM users WHERE username = ?1",
             )
             .bind(name.trim())
             .fetch_optional(&state.db)
@@ -250,7 +252,7 @@ struct FriendRow {
 /// Users who blocked me are not listed.
 pub async fn list(user: AuthUser, State(state): State<AppState>) -> AppResult<Json<Vec<Friend>>> {
     let rows: Vec<FriendRow> = sqlx::query_as(
-        "SELECT f.status, f.requester_id, u.id, u.username, u.friend_code, u.avatar_url, u.invisible
+        "SELECT f.status, f.requester_id, u.id, u.username, u.friend_code, u.avatar_url, u.avatar_color, u.invisible
          FROM friendships f
          JOIN users u ON u.id = CASE WHEN f.requester_id = ?1 THEN f.addressee_id ELSE f.requester_id END
          WHERE (f.requester_id = ?1 OR f.addressee_id = ?1)

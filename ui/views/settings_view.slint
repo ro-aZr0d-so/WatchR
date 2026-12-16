@@ -512,7 +512,7 @@ component SettingsContentPane inherits Flickable {
                 spacing: 12px;
                 friend-input := WatchrInput {
                     horizontal-stretch: 1;
-                    placeholder: "Pseudo ou code ami (Pseudo#1234)";
+                    placeholder: "Pseudo ou code (ex : WR-4K9P2)";
                     accepted(code) => { root.friend-add(code); self.text = ""; }
                 }
                 WatchrButton {

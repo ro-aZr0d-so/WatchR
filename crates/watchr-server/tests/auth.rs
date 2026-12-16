@@ -22,9 +22,8 @@ async fn bootstrap_invite_is_single_use_and_creates_an_admin() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["user"]["role"], "admin");
     let friend_code = str_at(&body, &["user", "friend_code"]);
-    let (name, tag) = friend_code.split_once('#').unwrap();
-    assert_eq!(name, "Morpheus");
-    assert!(tag.len() == 4 && tag.parse::<u32>().is_ok());
+    let tag = friend_code.strip_prefix("WR-").unwrap();
+    assert!(tag.len() == 5 && tag.bytes().all(|b| b.is_ascii_alphanumeric()));
     assert!(body["user"].get("password_hash").is_none());
 
     let (status, _) = register(&app, ADMIN_INVITE, "Trinity").await;

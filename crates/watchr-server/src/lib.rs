@@ -11,6 +11,7 @@ pub mod hub;
 pub mod party;
 pub mod rate_limit;
 mod routes;
+pub mod social;
 pub mod util;
 mod ws;
 

@@ -44,7 +44,7 @@ pub struct UserPrefs {
 pub struct UserProfile {
     pub id: i64,
     pub username: String,
-    /// Shareable handle, `Pseudo#1234`.
+    /// Shareable handle, `WR-XXXXX`.
     pub friend_code: String,
     pub role: Role,
     pub avatar_url: Option<String>,
@@ -52,6 +52,13 @@ pub struct UserProfile {
     pub invisible: bool,
     /// Unix milliseconds.
     pub created_at: i64,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub favorite_genres: Vec<String>,
+    /// `#RRGGBB` behind the avatar initial.
+    #[serde(default)]
+    pub avatar_color: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -95,6 +102,12 @@ pub struct PatchMeRequest {
     pub avatar_url: Option<String>,
     pub prefs: Option<UserPrefs>,
     pub invisible: Option<bool>,
+    /// At most 280 characters.
+    pub bio: Option<String>,
+    /// At most 8 genres of 1 to 32 characters.
+    pub favorite_genres: Option<Vec<String>>,
+    /// `#RRGGBB`, or `""` to clear.
+    pub avatar_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

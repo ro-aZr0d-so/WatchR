@@ -3,6 +3,7 @@ mod auth;
 mod client;
 mod friends;
 mod me;
+mod social;
 mod sync;
 
 use axum::Router;
@@ -25,6 +26,8 @@ pub fn router(state: AppState) -> Router {
         .route("/friends/{id}/accept", post(friends::accept))
         .route("/friends/{id}/block", post(friends::block))
         .route("/friends/{id}", delete(friends::remove))
+        .route("/recommendations", get(social::list).post(social::send))
+        .route("/recommendations/{id}", delete(social::remove))
         .route("/sync/pull", get(sync::pull))
         .route("/sync/push", post(sync::push))
         .route(

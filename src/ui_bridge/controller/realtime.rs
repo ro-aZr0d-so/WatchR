@@ -273,7 +273,8 @@ impl AppController {
         if input.is_empty() {
             return;
         }
-        let body = if input.contains('#') {
+        let is_code = input.contains('#') || input.to_ascii_uppercase().starts_with("WR-");
+        let body = if is_code {
             FriendRequest {
                 username: None,
                 friend_code: Some(input),

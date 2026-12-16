@@ -243,6 +243,18 @@ async fn invite(state: &AppState, me: &Session, friend_id: i64) -> Result<Outbox
     if !friends {
         return Err(PartyError("forbidden", "you can only invite friends"));
     }
+    // Kept so the friend still sees it after a restart or while offline.
+    let stored = crate::social::NewRecommendation {
+        media_id: media.media_id.clone(),
+        media_type: media.media_type.clone(),
+        title: media.name.clone(),
+        poster: None,
+        message: String::new(),
+        party_code: Some(code.clone()),
+    };
+    if let Err(err) = crate::social::insert(&state.db, me.user_id, friend_id, stored).await {
+        tracing::error!(error = %err, "storing the party invitation failed");
+    }
     state.hub.send_to_user(
         friend_id,
         &ServerEvent::PartyInvite {

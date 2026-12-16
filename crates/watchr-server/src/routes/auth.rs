@@ -11,7 +11,7 @@ use crate::auth::{
 use crate::bootstrap::normalize_invite;
 use crate::error::{AppError, AppResult, is_unique_violation};
 use crate::rate_limit::client_ip;
-use crate::util::{friend_tag, now_ms};
+use crate::util::{friend_code, now_ms};
 
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
@@ -72,24 +72,36 @@ pub async fn register(
         .and_then(Role::parse)
         .ok_or(AppError::BadRequest("invalid, used or expired invite code"))?;
 
-    let inserted = sqlx::query_scalar(
-        "INSERT INTO users (username, friend_code, password_hash, role, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-    )
-    .bind(&username)
-    .bind(format!("{username}#{}", friend_tag()?))
-    .bind(password_hash)
-    .bind(role.as_str())
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await;
-    let user_id: i64 = match inserted {
-        Ok(id) => id,
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)")
+        .bind(&username)
+        .fetch_one(&mut *tx)
+        .await?;
+    if taken {
         // Dropping `tx` rolls back, so the invite stays usable.
-        Err(err) if is_unique_violation(&err) => {
-            return Err(AppError::Conflict("username already taken"));
+        return Err(AppError::Conflict("username already taken"));
+    }
+    let mut attempts = 0;
+    let user_id: i64 = loop {
+        let inserted = sqlx::query_scalar(
+            "INSERT INTO users (username, friend_code, password_hash, role, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+        )
+        .bind(&username)
+        .bind(friend_code()?)
+        .bind(&password_hash)
+        .bind(role.as_str())
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await;
+        match inserted {
+            Ok(id) => break id,
+            // A friend code collision (1 in 33 million per user): draw again.
+            Err(err) if is_unique_violation(&err) && attempts < 3 => attempts += 1,
+            Err(err) if is_unique_violation(&err) => {
+                return Err(AppError::Conflict("username already taken"));
+            }
+            Err(err) => return Err(err.into()),
         }
-        Err(err) => return Err(err.into()),
     };
     sqlx::query("UPDATE invite_codes SET used_by = ?1 WHERE code = ?2")
         .bind(user_id)
