@@ -23,6 +23,7 @@ import { DetailView } from "views/detail_view.slint";
 import { PlayerView } from "views/player_view.slint";
 import { AddonsView } from "views/addons_view.slint";
 import { SettingsView } from "views/settings_view.slint";
+import { LoginView } from "views/login_view.slint";
 import { WatchrButton } from "components/watchr_input.slint";
 
 export component MainWindow inherits Window {
@@ -46,6 +47,10 @@ export component MainWindow inherits Window {
     callback party-join();
     callback party-decline();
     callback party-leave();
+    in-out property <bool> show-login: false;
+    callback server-skip-login();
+    callback server-create-invite();
+    callback friends-refresh();
     in-out property <string> storage-warning: "";
 
     // Discover
@@ -496,7 +501,8 @@ export component MainWindow inherits Window {
                             save-settings(s) => { root.save-settings(s); }
                             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                             disconnect-trakt => { root.disconnect-trakt(); }
-                            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+                            open-login => { root.show-login = true; }
+                            create-invite => { root.server-create-invite(); }
                             server-disconnect => { root.server-disconnect(); }
                             server-sync => { root.server-sync(); }
                             friend-add(c) => { root.friend-add(c); }
@@ -544,6 +550,29 @@ export component MainWindow inherits Window {
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
             cursor-visible(v) => { root.player-cursor-visible(v); }
+            server-connected: root.server.connected;
+            friends: root.friends;
+            invite-friend(id) => { root.friend-invite(id); }
+            open-login => {
+                root.player-close();
+                root.show-login = true;
+            }
+            changed party-panel-open => {
+                if self.party-panel-open {
+                    root.friends-refresh();
+                }
+            }
+        }
+    }
+
+    if root.show-login: LoginView {
+        width: parent.width;
+        height: parent.height;
+        server <=> root.server;
+        submit(u, n, p, i) => { root.server-connect(u, n, p, i); }
+        skip => {
+            root.show-login = false;
+            root.server-skip-login();
         }
     }
 

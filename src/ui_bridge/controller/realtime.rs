@@ -253,7 +253,7 @@ impl AppController {
         });
     }
 
-    async fn friends_call<T, F, Fut>(self: &Arc<Self>, call: F) -> Result<T, String>
+    pub(super) async fn friends_call<T, F, Fut>(self: &Arc<Self>, call: F) -> Result<T, String>
     where
         F: Fn(ServerApi, String) -> Fut,
         Fut: std::future::Future<Output = Result<T, ApiError>>,

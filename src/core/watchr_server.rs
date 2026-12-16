@@ -10,7 +10,7 @@ use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
-use watchr_shared::{PatchMeRequest, UserProfile};
+use watchr_shared::{CreateInviteRequest, Invite, PatchMeRequest, UserProfile};
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
@@ -91,6 +91,7 @@ impl ServerApi {
                 .await
                 .map(|e| match e.error.as_str() {
                     "not_found" => "Introuvable sur le serveur.".to_string(),
+                    "forbidden" => "Action réservée à l'admin du serveur.".to_string(),
                     _ => e.message,
                 })
                 .unwrap_or_else(|_| format!("Erreur HTTP {}", status.as_u16()));
@@ -106,6 +107,14 @@ impl ServerApi {
     ) -> Result<UserProfile, ApiError> {
         let req = self.http.patch(self.url("/api/me")).bearer_auth(token);
         self.send(req.json(body)).await
+    }
+
+    pub async fn create_invite(&self, token: String) -> Result<Invite, ApiError> {
+        let req = self
+            .http
+            .post(self.url("/api/admin/invites"))
+            .bearer_auth(token);
+        self.send(req.json(&CreateInviteRequest::default())).await
     }
 
     pub async fn friends(&self, token: String) -> Result<Vec<Friend>, ApiError> {

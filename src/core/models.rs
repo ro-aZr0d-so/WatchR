@@ -343,6 +343,8 @@ pub struct WatchrServerSettings {
     /// Local changes newer than this (Unix ms) still have to be pushed.
     pub last_push_ms: i64,
     pub last_sync_ms: i64,
+    /// The user chose "Continuer sans compte" on the login screen.
+    pub login_dismissed: bool,
 }
 
 impl WatchrServerSettings {

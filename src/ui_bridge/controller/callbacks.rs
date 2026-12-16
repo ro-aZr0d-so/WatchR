@@ -879,6 +879,12 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_server_disconnect(move || ctrl.disconnect_server());
             let ctrl = Arc::clone(self);
+            ui.on_server_skip_login(move || ctrl.dismiss_login());
+            let ctrl = Arc::clone(self);
+            ui.on_server_create_invite(move || ctrl.create_server_invite());
+            let ctrl = Arc::clone(self);
+            ui.on_friends_refresh(move || ctrl.refresh_friends());
+            let ctrl = Arc::clone(self);
             ui.on_server_sync(move || ctrl.spawn_server_sync(true));
             let ctrl = Arc::clone(self);
             ui.on_friend_add(move |input| ctrl.add_friend(input.into()));

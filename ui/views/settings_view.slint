@@ -111,7 +111,8 @@ component SettingsContentPane inherits Flickable {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
-    callback server-connect(string, string, string, string);
+    callback open-login();
+    callback create-invite();
     callback server-disconnect();
     callback server-sync();
     callback friend-add(string);
@@ -457,23 +458,14 @@ component SettingsContentPane inherits Flickable {
             if !root.server.connected: VerticalLayout {
                 spacing: 12px;
                 Text {
-                    text: "Optionnel : synchronise ta progression et ta bibliothèque entre tes appareils grâce à ton propre serveur WatchR. Sans serveur, tout reste sur cet appareil.";
+                    text: "Optionnel : synchronise ta progression et ta bibliothèque entre tes appareils et regarde des films avec tes amis grâce à ton propre serveur WatchR. Sans serveur, tout reste sur cet appareil.";
                     color: Theme.text-muted;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
-                WatchrInput { text <=> root.server.url; placeholder: "Adresse du serveur (https://…)"; }
-                WatchrInput { text <=> root.server.username; placeholder: "Nom d'utilisateur"; }
-                WatchrInput { text <=> root.server.password; placeholder: "Mot de passe"; password: true; }
-                WatchrInput { text <=> root.server.invite-code; placeholder: "Code d'invitation (seulement pour créer un compte)"; }
                 HorizontalLayout {
                     alignment: start;
-                    WatchrButton {
-                        label: root.server.busy ? "Connexion…" : root.server.invite-code != "" ? "Créer le compte" : "Se connecter";
-                        primary: true;
-                        disabled: root.server.busy;
-                        clicked => { root.server-connect(root.server.url, root.server.username, root.server.password, root.server.invite-code); }
-                    }
+                    WatchrButton { label: "Se connecter ou créer un compte"; primary: true; clicked => { root.open-login(); } }
                 }
             }
             if root.server.connected: VerticalLayout {
@@ -522,6 +514,14 @@ component SettingsContentPane inherits Flickable {
                     primary: true;
                     clicked => { root.friend-add(friend-input.text); friend-input.text = ""; }
                 }
+            }
+            SettingRow {
+                label: "Inviter quelqu'un sur le serveur";
+                hint: "Crée un code à usage unique, valable 3 jours (réservé à l'admin). Ton ami le saisit dans « Créer un compte ».";
+                WatchrButton { label: "Créer un code"; clicked => { root.create-invite(); } }
+            }
+            if root.server.created-invite != "": WatchrInput {
+                text: root.server.created-invite;
             }
             if root.friends.length == 0: Text {
                 text: "Aucun ami pour l'instant. Partage ton code " + root.server.friend-code + " pour qu'on t'ajoute.";
@@ -604,7 +604,8 @@ export component SettingsView inherits Rectangle {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
-    callback server-connect(string, string, string, string);
+    callback open-login();
+    callback create-invite();
     callback server-disconnect();
     callback server-sync();
     callback friend-add(string);
@@ -685,7 +686,8 @@ export component SettingsView inherits Rectangle {
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
-            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+            open-login => { root.open-login(); }
+            create-invite => { root.create-invite(); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
             friend-add(c) => { root.friend-add(c); }
@@ -747,7 +749,8 @@ export component SettingsView inherits Rectangle {
             save-settings(s) => { root.save-settings(s); }
             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
             disconnect-trakt => { root.disconnect-trakt(); }
-            server-connect(u, n, p, i) => { root.server-connect(u, n, p, i); }
+            open-login => { root.open-login(); }
+            create-invite => { root.create-invite(); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
             friend-add(c) => { root.friend-add(c); }

@@ -58,6 +58,11 @@ impl AppController {
                 if !typed.username.is_empty() {
                     next.username = typed.username;
                 }
+                // Keep what was typed on the login screen across status updates.
+                next.password = typed.password;
+                next.invite_code = typed.invite_code;
+            } else {
+                next.created_invite = ui.get_server().created_invite;
             }
             ui.set_server(next);
         });
@@ -105,9 +110,16 @@ impl AppController {
                 cursor: 0,
                 last_push_ms: 0,
                 last_sync_ms: 0,
+                login_dismissed: false,
             };
             let stored = session.clone();
             ctrl.update_server_session(move |s| *s = stored).await;
+            let weak = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_show_login(false);
+                }
+            });
             ctrl.show_toast(format!(
                 "Connecté au serveur WatchR ({})",
                 session.friend_code
@@ -328,6 +340,52 @@ impl AppController {
     }
 
     /// Hooks for the realtime layer (friends, presence, watch party).
+    /// Shows the login screen at startup unless signed in or dismissed before.
+    pub(super) fn show_login_if_needed(self: &Arc<Self>) {
+        let session = self.server_session();
+        if session.is_connected() || session.login_dismissed {
+            return;
+        }
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_show_login(true);
+            }
+        });
+    }
+
+    pub(super) fn dismiss_login(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            ctrl.update_server_session(|s| s.login_dismissed = true)
+                .await;
+        });
+    }
+
+    /// Admin only: makes a single-use invite code and shows it for copying.
+    pub(super) fn create_server_invite(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            match ctrl
+                .friends_call(|api, token| async move { api.create_invite(token).await })
+                .await
+            {
+                Ok(invite) => {
+                    let weak = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let mut server = ui.get_server();
+                            server.created_invite = invite.code.into();
+                            ui.set_server(server);
+                        }
+                    });
+                    ctrl.show_toast("Code d'invitation créé : envoie-le à ton ami.");
+                }
+                Err(err) => ctrl.show_toast(scrub_secrets_from_text(&err, "")),
+            }
+        });
+    }
+
     pub(super) fn on_server_connected(self: &Arc<Self>) {
         self.start_realtime();
     }

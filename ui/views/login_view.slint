@@ -1,0 +1,137 @@
+import { Theme } from "../theme.slint";
+import { ServerStateData } from "../types.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+
+component ModeTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-md;
+    background: root.selected ? Theme.accent-soft : t.has-hover ? Theme.bg-hover : transparent;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : transparent;
+
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.accent-hover : Theme.text-secondary;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Full-window account screen, shown at startup until the user signs in or skips.
+export component LoginView inherits Rectangle {
+    in-out property <ServerStateData> server;
+    callback submit(string, string, string, string);
+    callback skip();
+
+    property <bool> register: false;
+    property <bool> phone: root.width < 520px;
+
+    function send() {
+        if !root.server.busy {
+            root.submit(root.server.url, root.server.username, root.server.password, root.register ? root.server.invite-code : "");
+        }
+    }
+
+    background: Theme.bg-primary;
+    TouchArea {}  // swallow clicks meant for the pages underneath
+    Rectangle { background: Theme.page-ambient; }
+
+    card := Rectangle {
+        width: Math.min(420px, parent.width - 32px);
+        height: layout.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: Math.max(16px, (parent.height - self.height) / 2);
+        border-radius: Theme.radius-lg;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #00000080;
+
+        layout := VerticalLayout {
+            padding: root.phone ? 20px : 28px;
+            spacing: 14px;
+
+            Image {
+                source: @image-url("../../assets/icon.png");
+                height: 56px;
+                image-fit: contain;
+            }
+            Text {
+                text: "Bienvenue sur WatchR";
+                color: Theme.text-primary;
+                font-size: 22px;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Connecte-toi à ton serveur pour retrouver ta progression sur tous tes appareils et lancer des Watch Party avec tes amis.";
+                color: Theme.text-muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                ModeTab { label: "Se connecter"; selected: !root.register; clicked => { root.register = false; } }
+                ModeTab { label: "Créer un compte"; selected: root.register; clicked => { root.register = true; } }
+            }
+
+            WatchrInput { text <=> root.server.url; placeholder: "Adresse du serveur (https://…)"; accepted => { root.send(); } }
+            WatchrInput { text <=> root.server.username; placeholder: "Nom d'utilisateur"; accepted => { root.send(); } }
+            WatchrInput { text <=> root.server.password; placeholder: "Mot de passe"; password: true; accepted => { root.send(); } }
+            if root.register: WatchrInput {
+                text <=> root.server.invite-code;
+                placeholder: "Code d'invitation (donné par l'admin du serveur)";
+                accepted => { root.send(); }
+            }
+
+            if root.server.status-message != "": Text {
+                text: root.server.status-message;
+                color: #fca5a5;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            WatchrButton {
+                label: root.server.busy ? "Connexion…" : root.register ? "Créer mon compte" : "Se connecter";
+                primary: true;
+                disabled: root.server.busy
+                    || root.server.url == "" || root.server.username == "" || root.server.password == ""
+                    || (root.register && root.server.invite-code == "");
+                clicked => { root.send(); }
+            }
+
+            Rectangle {
+                height: 28px;
+                Text {
+                    text: "Continuer sans compte";
+                    color: skip-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                skip-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.skip(); }
+                }
+            }
+            Text {
+                text: "Sans compte, tout reste sur cet appareil. Tu pourras te connecter plus tard depuis Paramètres → Serveur.";
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}

@@ -357,6 +357,7 @@ impl AppController {
         }
         controller.refresh_local_views();
         controller.show_server_state("", false);
+        controller.show_login_if_needed();
         controller.start_server_sync_loop();
         if controller.server_session().is_connected() {
             controller.on_server_connected();

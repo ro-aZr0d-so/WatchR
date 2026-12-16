@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { PlayerStateData, StreamItemData } from "../types.slint";
+import { FriendItemData, PlayerStateData, StreamItemData } from "../types.slint";
 import { WatchrButton } from "../components/watchr_input.slint";
 import { StreamRow } from "../components/stream_row.slint";
 
@@ -89,6 +89,11 @@ export component PlayerView inherits Rectangle {
     in-out property <bool> hud-visible: true;
     in-out property <bool> tracks-panel-open: false;
     in-out property <bool> streams-panel-open: false;
+    in-out property <bool> party-panel-open: false;
+    in property <bool> server-connected: false;
+    in property <[FriendItemData]> friends;
+    callback invite-friend(int);
+    callback open-login();
 
     callback close-player();
     in property <string> party-status;
@@ -119,7 +124,7 @@ export component PlayerView inherits Rectangle {
     property <bool> dragging-volume: false;
     property <int> drag-volume: 100;
     // The HUD stays up while paused, loading, resolving, dragging or with a popover open.
-    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || root.streams-panel-open || root.resolving-stream || !root.state.video-ready || root.state.error != "" || root.seeking || root.dragging-volume;
+    property <bool> hud-pinned: root.state.paused || root.tracks-panel-open || root.streams-panel-open || root.party-panel-open || root.resolving-stream || !root.state.video-ready || root.state.error != "" || root.seeking || root.dragging-volume;
 
     pure function format-seconds(total: int) -> string {
         return (Math.floor(Math.max(0, total) / 3600) > 0 ? Math.floor(Math.max(0, total) / 3600) + ":" : "")
@@ -221,9 +226,10 @@ export component PlayerView inherits Rectangle {
                 return accept;
             }
             if event.text == Key.Escape {
-                if root.tracks-panel-open || root.streams-panel-open {
+                if root.tracks-panel-open || root.streams-panel-open || root.party-panel-open {
                     root.tracks-panel-open = false;
                     root.streams-panel-open = false;
+                    root.party-panel-open = false;
                 } else {
                     root.close-player();
                 }
@@ -240,9 +246,10 @@ export component PlayerView inherits Rectangle {
             }
             clicked => {
                 focus.focus();
-                if root.tracks-panel-open || root.streams-panel-open {
+                if root.tracks-panel-open || root.streams-panel-open || root.party-panel-open {
                     root.tracks-panel-open = false;
                     root.streams-panel-open = false;
+                    root.party-panel-open = false;
                 } else {
                     root.toggle-pause();
                 }
@@ -399,6 +406,111 @@ export component PlayerView inherits Rectangle {
                 text: "mpv";
                 label: "Ouvrir dans mpv externe";
                 clicked => { root.open-external-mpv(); }
+            }
+        }
+    }
+
+    // Watch Party panel: invite online friends without leaving the video.
+    if root.hud-visible && root.party-panel-open: Rectangle {
+        width: root.phone ? parent.width - 24px : Math.min(380px, parent.width - 32px);
+        height: Math.min(420px, Math.max(160px, parent.height - (root.phone ? 185px : 210px)));
+        x: root.phone ? 12px : Math.max(16px, parent.width - self.width - (root.compact ? 16px : 24px));
+        y: Math.max(72px, parent.height - self.height - (root.phone ? 114px : (root.compact ? 124px : 134px)));
+        border-radius: Theme.radius-lg;
+        background: #0e131df5;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000099;
+        clip: true;
+
+        TouchArea {}  // swallow clicks underneath
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "WATCH PARTY";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                HudButton {
+                    size: 28px;
+                    text: "×";
+                    label: "Fermer la Watch Party";
+                    clicked => { root.party-panel-open = false; }
+                }
+            }
+
+            if !root.server-connected: VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Connecte-toi à ton serveur WatchR pour regarder ce titre en même temps que tes amis.";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    WatchrButton { label: "Se connecter"; primary: true; clicked => { root.open-login(); } }
+                }
+            }
+
+            if root.server-connected: Text {
+                text: root.party-status != "" ? root.party-status
+                    : "Invite un ami en ligne : il lance ce titre avec ses propres sources, et lecture, pause et avance restent synchronisées.";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            if root.server-connected: Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 6px;
+                    alignment: start;
+                    for friend in root.friends: HorizontalLayout {
+                        visible: friend.status == "accepted";
+                        height: friend.status == "accepted" ? 44px : 0px;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: friend.online ? Theme.toggle-on : Theme.bg-hover;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: friend.username; color: #ffffff; font-size: 14px; overflow: elide; }
+                            Text {
+                                text: friend.activity != "" ? friend.activity : friend.online ? "En ligne" : "Hors ligne";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                        if friend.online: WatchrButton {
+                            y: 4px;
+                            label: "Inviter";
+                            primary: true;
+                            clicked => { root.invite-friend(friend.user-id); }
+                        }
+                    }
+                }
+            }
+
+            if root.server-connected && root.party-status != "": HorizontalLayout {
+                alignment: start;
+                WatchrButton { label: "Quitter la séance"; danger: true; clicked => { root.leave-party(); } }
             }
         }
     }
@@ -851,7 +963,20 @@ export component PlayerView inherits Rectangle {
                         active: root.streams-panel-open;
                         clicked => {
                             root.tracks-panel-open = false;
+                            root.party-panel-open = false;
                             root.streams-panel-open = !root.streams-panel-open;
+                        }
+                    }
+                    HudButton {
+                        y: 3px;
+                        size: root.phone ? 34px : (root.compact ? 36px : 44px);
+                        text: root.compact ? "Party" : "Watch Party";
+                        label: "Regarder avec des amis";
+                        active: root.party-panel-open || root.party-status != "";
+                        clicked => {
+                            root.tracks-panel-open = false;
+                            root.streams-panel-open = false;
+                            root.party-panel-open = !root.party-panel-open;
                         }
                     }
                     HudButton {
@@ -862,6 +987,7 @@ export component PlayerView inherits Rectangle {
                         active: root.tracks-panel-open;
                         clicked => {
                             root.streams-panel-open = false;
+                            root.party-panel-open = false;
                             root.tracks-panel-open = !root.tracks-panel-open;
                         }
                     }

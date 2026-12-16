@@ -469,6 +469,7 @@ pub fn server_to_ui(
         friend_code: session.friend_code.as_str().into(),
         last_sync: last_sync.into(),
         status_message: status_message.into(),
+        created_invite: SharedString::default(),
     }
 }
 
