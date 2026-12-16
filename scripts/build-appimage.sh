@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Builds dist/WatchR-rust-x86_64.AppImage. libmpv is not bundled: it is dlopen'ed from the host (libmpv.so.2).
+# Builds dist/WatchR-rust-x86_64.AppImage.
+# Portable by default: compiled in a Debian 12 container (glibc 2.36) with libmpv bundled,
+# so it runs on most distros from 2023 on. WATCHR_PORTABLE=0 builds on the host instead
+# (needs the host's libmpv.so.2 and glibc at runtime).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,7 +20,12 @@ RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64"
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "Erreur : AppImage uniquement sous Linux." >&2; exit 1; }
-command -v cargo >/dev/null || { echo "Erreur : cargo introuvable." >&2; exit 1; }
+PORTABLE="${WATCHR_PORTABLE:-1}"
+if [[ "$PORTABLE" == "1" ]]; then
+  command -v docker >/dev/null || { echo "Erreur : docker introuvable (ou WATCHR_PORTABLE=0)." >&2; exit 1; }
+else
+  command -v cargo >/dev/null || { echo "Erreur : cargo introuvable." >&2; exit 1; }
+fi
 command -v sha256sum >/dev/null || { echo "Erreur : sha256sum introuvable." >&2; exit 1; }
 
 verify_sha256() {
@@ -68,15 +76,32 @@ fetch_verified "$APPIMAGETOOL_URL" "$APPIMAGETOOL" "$APPIMAGETOOL_SHA256" 1
 RUNTIME_FILE="$TOOLS_DIR/runtime-${RUNTIME_VERSION}-x86_64"
 fetch_verified "$RUNTIME_URL" "$RUNTIME_FILE" "$RUNTIME_SHA256" 0
 
-echo "[WatchR] Compilation release..."
-cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
-BIN="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/release/watchr-rust"
+PORTABLE_OUT="$ROOT_DIR/build/portable"
+if [[ "$PORTABLE" == "1" ]]; then
+  echo "[WatchR] Compilation portable (Debian 12)..."
+  rm -rf "$PORTABLE_OUT"
+  mkdir -p "$PORTABLE_OUT" "$TOOLS_DIR/cargo"
+  docker run --rm \
+    -v "$ROOT_DIR:/work" -w /work \
+    -v "$TOOLS_DIR/cargo:/cargo" -e CARGO_HOME=/cargo \
+    -e OUT_DIR=/work/build/portable -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    rust:1-slim-bookworm bash /work/scripts/appimage-container-build.sh
+  BIN="$PORTABLE_OUT/watchr-rust"
+else
+  echo "[WatchR] Compilation release..."
+  cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
+  BIN="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/release/watchr-rust"
+fi
 [[ -x "$BIN" ]] || { echo "Erreur : binaire introuvable : $BIN" >&2; exit 1; }
 
 echo "[WatchR] Assemblage de l'AppDir..."
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/512x512/apps" "$DIST_DIR"
 install -m 755 "$BIN" "$APPDIR/usr/bin/watchr-rust"
+if [[ "$PORTABLE" == "1" ]]; then
+  mkdir -p "$APPDIR/usr/lib"
+  cp -a "$PORTABLE_OUT/lib/." "$APPDIR/usr/lib/"
+fi
 install -m 644 "$ROOT_DIR/packaging/watchr-rust.desktop" "$APPDIR/watchr-rust.desktop"
 install -m 644 "$ROOT_DIR/packaging/watchr-rust.desktop" "$APPDIR/usr/share/applications/watchr-rust.desktop"
 install -m 644 "$ROOT_DIR/assets/icon.png" "$APPDIR/watchr.png"
