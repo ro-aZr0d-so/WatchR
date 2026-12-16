@@ -131,6 +131,18 @@ export struct SettingsData {
     data-path: string,
 }
 
+export struct PartyMemberData {
+    username: string,
+    is-host: bool,
+    is-me: bool,
+    buffering: bool,
+}
+
+export struct PartyChatData {
+    author: string,
+    text: string,
+}
+
 export struct FriendItemData {
     user-id: int,
     username: string,
@@ -153,6 +165,8 @@ export struct ServerStateData {
     status-message: string,
     // Last invite code made by the admin, shown so it can be copied.
     created-invite: string,
+    // First letter of the username, for avatars.
+    initial: string,
 }
 
 export struct TraktStateData {

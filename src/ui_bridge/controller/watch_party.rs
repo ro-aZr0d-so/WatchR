@@ -3,12 +3,20 @@
 
 use super::{AppController, CardOpenInput};
 use crate::player::engine::MpvPlaybackState;
+use crate::{PartyChatData, PartyMemberData};
+use slint::{ModelRc, VecModel};
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use watchr_shared::ws::{ClientEvent, ControlMode, RoomMedia, RoomState, ServerEvent};
+use watchr_shared::ws::{
+    ClientEvent, ControlMode, ParticipantStatus, RoomMedia, RoomState, ServerEvent,
+};
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const DRIFT_TOLERANCE_SECS: f64 = 1.5;
+const CHAT_HISTORY: usize = 50;
+const FLASH_FOR: Duration = Duration::from_secs(4);
 
 pub(in crate::ui_bridge) struct PartyState {
     room: RoomState,
@@ -20,6 +28,8 @@ pub(in crate::ui_bridge) struct PartyState {
     last_buffering: bool,
     /// A guest syncs once their player is ready.
     needs_initial_sync: bool,
+    /// (author, text), oldest first, at most `CHAT_HISTORY`.
+    chat: Vec<(String, String)>,
 }
 
 impl PartyState {
@@ -44,6 +54,21 @@ impl PartyState {
 
     fn can_control(&self) -> bool {
         self.is_host() || self.room.control == ControlMode::Everyone
+    }
+
+    fn username_of(&self, user_id: i64) -> String {
+        self.room
+            .participants
+            .iter()
+            .find(|m| m.user_id == user_id)
+            .map(|m| m.username.clone())
+            .unwrap_or_default()
+    }
+
+    fn push_chat(&mut self, author: String, text: String) {
+        self.chat.push((author, text));
+        let overflow = self.chat.len().saturating_sub(CHAT_HISTORY);
+        self.chat.drain(..overflow);
     }
 }
 
@@ -107,7 +132,34 @@ impl AppController {
                     self.apply_party_position();
                 }
             }
-            // shortcut: chat, reactions and per-guest buffering are not shown yet; the server already auto-pauses.
+            ServerEvent::Buffering { user_id, buffering } => {
+                self.with_party(|p| {
+                    if let Some(m) = p
+                        .room
+                        .participants
+                        .iter_mut()
+                        .find(|m| m.user_id == user_id)
+                    {
+                        m.status = if buffering {
+                            ParticipantStatus::Buffering
+                        } else {
+                            ParticipantStatus::Ready
+                        };
+                    }
+                });
+                self.show_party_status();
+            }
+            ServerEvent::Chat { username, text, .. } => {
+                self.with_party(|p| p.push_chat(username.clone(), text.clone()));
+                self.show_party_status();
+                self.flash_party(format!("{username} : {text}"));
+            }
+            ServerEvent::React { user_id, emoji } => {
+                let name = self
+                    .with_party(|p| p.username_of(user_id))
+                    .unwrap_or_default();
+                self.flash_party(format!("{name} {emoji}"));
+            }
             _ => {}
         }
     }
@@ -125,6 +177,10 @@ impl AppController {
                 needs_initial_sync: party
                     .as_ref()
                     .map_or(!created_here, |p| p.needs_initial_sync),
+                chat: party
+                    .as_mut()
+                    .map(|p| std::mem::take(&mut p.chat))
+                    .unwrap_or_default(),
                 room,
                 me,
             };
@@ -374,21 +430,108 @@ impl AppController {
     }
 
     fn show_party_status(self: &Arc<Self>) {
-        let status = self
-            .with_party(|p| {
-                let n = p.room.participants.len();
-                let role = if p.is_host() { " · tu es l'hôte" } else { "" };
-                format!(
-                    "Séance {} · {n} participant{}{role}",
-                    p.room.code,
-                    if n > 1 { "s" } else { "" }
-                )
-            })
-            .unwrap_or_default();
+        // Plain data crosses threads; Slint models are built on the UI thread.
+        type Members = Vec<(String, bool, bool, bool)>;
+        type Snapshot = (String, Members, Vec<(String, String)>, bool, bool);
+        let snapshot: Option<Snapshot> = self.with_party(|p| {
+            let n = p.room.participants.len();
+            let role = if p.is_host() { " · tu es l'hôte" } else { "" };
+            let status = format!(
+                "Séance {} · {n} participant{}{role}",
+                p.room.code,
+                if n > 1 { "s" } else { "" }
+            );
+            let members = p
+                .room
+                .participants
+                .iter()
+                .map(|m| {
+                    (
+                        m.username.clone(),
+                        m.is_host,
+                        m.user_id == p.me,
+                        m.status == ParticipantStatus::Buffering,
+                    )
+                })
+                .collect();
+            let everyone = p.room.control == ControlMode::Everyone;
+            (status, members, p.chat.clone(), p.is_host(), everyone)
+        });
+        let (status, members, chat, is_host, everyone) = snapshot.unwrap_or_default();
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let members: Vec<PartyMemberData> = members
+                .into_iter()
+                .map(|(username, is_host, is_me, buffering)| PartyMemberData {
+                    username: username.into(),
+                    is_host,
+                    is_me,
+                    buffering,
+                })
+                .collect();
+            let chat: Vec<PartyChatData> = chat
+                .into_iter()
+                .map(|(author, text)| PartyChatData {
+                    author: author.into(),
+                    text: text.into(),
+                })
+                .collect();
+            ui.set_party_status(status.into());
+            ui.set_party_members(ModelRc::from(Rc::new(VecModel::from(members))));
+            ui.set_party_chat(ModelRc::from(Rc::new(VecModel::from(chat))));
+            ui.set_party_is_host(is_host);
+            ui.set_party_everyone_controls(everyone);
+        });
+    }
+
+    pub(super) fn send_party_chat(self: &Arc<Self>, text: String) {
+        let text = text.trim().to_string();
+        if !text.is_empty() && self.with_party(|_| ()).is_some() {
+            self.realtime_send(ClientEvent::Chat { text });
+        }
+    }
+
+    pub(super) fn send_party_reaction(self: &Arc<Self>, emoji: String) {
+        if self.with_party(|_| ()).is_some() {
+            self.realtime_send(ClientEvent::React { emoji });
+        }
+    }
+
+    /// Host only: let every guest play, pause and seek.
+    pub(super) fn set_party_everyone_controls(self: &Arc<Self>, everyone: bool) {
+        let Some(auto_pause) = self.with_party(|p| p.room.auto_pause_on_buffering) else {
+            return;
+        };
+        let control = if everyone {
+            ControlMode::Everyone
+        } else {
+            ControlMode::HostOnly
+        };
+        self.realtime_send(ClientEvent::RoomControl {
+            control,
+            auto_pause_on_buffering: auto_pause,
+        });
+    }
+
+    fn flash_party(self: &Arc<Self>, text: String) {
+        let gen = self.party_flash_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_party_status(status.into());
+                ui.set_party_flash(text.into());
+            }
+        });
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(FLASH_FOR).await;
+            if ctrl.party_flash_gen.load(Ordering::Acquire) == gen {
+                let weak = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_party_flash("".into());
+                    }
+                });
             }
         });
     }
@@ -438,7 +581,19 @@ mod tests {
             last_heartbeat: None,
             last_buffering: false,
             needs_initial_sync: false,
+            chat: Vec::new(),
         }
+    }
+
+    #[test]
+    fn chat_keeps_only_the_latest_messages() {
+        let mut p = party(1, 1, ControlMode::HostOnly);
+        for i in 0..CHAT_HISTORY + 5 {
+            p.push_chat("a".into(), i.to_string());
+        }
+        assert_eq!(p.chat.len(), CHAT_HISTORY);
+        assert_eq!(p.chat[0].1, "5");
+        assert_eq!(p.chat.last().unwrap().1, (CHAT_HISTORY + 4).to_string());
     }
 
     #[test]

@@ -885,6 +885,8 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_friends_refresh(move || ctrl.refresh_friends());
             let ctrl = Arc::clone(self);
+            ui.on_show_toast(move |msg| ctrl.show_toast(msg.to_string()));
+            let ctrl = Arc::clone(self);
             ui.on_server_sync(move || ctrl.spawn_server_sync(true));
             let ctrl = Arc::clone(self);
             ui.on_friend_add(move |input| ctrl.add_friend(input.into()));
@@ -916,6 +918,12 @@ impl AppController {
             ui.on_party_decline(move || ctrl.decline_party_invite());
             let ctrl = Arc::clone(self);
             ui.on_party_leave(move || ctrl.leave_party());
+            let ctrl = Arc::clone(self);
+            ui.on_party_send_chat(move |text| ctrl.send_party_chat(text.into()));
+            let ctrl = Arc::clone(self);
+            ui.on_party_react(move |emoji| ctrl.send_party_reaction(emoji.into()));
+            let ctrl = Arc::clone(self);
+            ui.on_party_set_everyone(move |on| ctrl.set_party_everyone_controls(on));
         }
         {
             let ctrl = Arc::clone(self);

@@ -7,6 +7,8 @@ import {
     MediaCardData,
     PlayerStateData,
     FriendItemData,
+    PartyChatData,
+    PartyMemberData,
     ServerStateData,
     SettingsData,
     StreamItemData,
@@ -49,8 +51,24 @@ export component MainWindow inherits Window {
     callback party-leave();
     in-out property <bool> show-login: false;
     callback server-skip-login();
+    callback show-toast(string);
+    in-out property <string> settings-section: "interface";
     callback server-create-invite();
     callback friends-refresh();
+    in-out property <[PartyMemberData]> party-members;
+    in-out property <[PartyChatData]> party-chat;
+    in-out property <bool> party-is-host;
+    in-out property <bool> party-everyone-controls;
+    in-out property <string> party-flash: "";
+    in-out property <bool> party-open-on-play: false;
+    callback party-send-chat(string);
+    callback party-react(string);
+    callback party-set-everyone(bool);
+    changed player-open => {
+        if !self.player-open {
+            self.party-open-on-play = false;
+        }
+    }
     in-out property <string> storage-warning: "";
 
     // Discover
@@ -267,6 +285,16 @@ export component MainWindow inherits Window {
                     libmpv-ready: root.settings.libmpv-available;
                     compact: compact;
                     navigate(p) => { root.navigate(p); }
+                    account-name: root.server.connected ? root.server.username : "";
+                    account-initial: root.server.initial;
+                    account-clicked => {
+                        if root.server.connected {
+                            root.settings-section = "server";
+                            root.navigate("settings");
+                        } else {
+                            root.show-login = true;
+                        }
+                    }
                 }
 
                 VerticalLayout {
@@ -461,6 +489,10 @@ export component MainWindow inherits Window {
                             mark-season-watched(s) => { root.detail-mark-season-watched(s); }
                             toggle-episode-watched(ep) => { root.detail-toggle-episode-watched(ep); }
                             play-best-stream => { root.detail-play-best(); }
+                            watch-party => {
+                                root.party-open-on-play = true;
+                                root.detail-play-best();
+                            }
                             play-stream(idx) => { root.detail-play-stream(idx); }
                             refresh-streams => { root.detail-refresh-streams(); }
                             dismiss-stream-error => { root.detail-dismiss-stream-error(); }
@@ -503,6 +535,8 @@ export component MainWindow inherits Window {
                             disconnect-trakt => { root.disconnect-trakt(); }
                             open-login => { root.show-login = true; }
                             create-invite => { root.server-create-invite(); }
+                            copied => { root.show-toast("Copié dans le presse-papiers."); }
+                            section <=> root.settings-section;
                             server-disconnect => { root.server-disconnect(); }
                             server-sync => { root.server-sync(); }
                             friend-add(c) => { root.friend-add(c); }
@@ -553,6 +587,15 @@ export component MainWindow inherits Window {
             server-connected: root.server.connected;
             friends: root.friends;
             invite-friend(id) => { root.friend-invite(id); }
+            party-members: root.party-members;
+            party-chat: root.party-chat;
+            party-is-host: root.party-is-host;
+            party-everyone-controls: root.party-everyone-controls;
+            party-flash: root.party-flash;
+            party-panel-open: root.party-open-on-play;
+            send-chat(t) => { root.party-send-chat(t); }
+            react(e) => { root.party-react(e); }
+            set-everyone(on) => { root.party-set-everyone(on); }
             open-login => {
                 root.player-close();
                 root.show-login = true;

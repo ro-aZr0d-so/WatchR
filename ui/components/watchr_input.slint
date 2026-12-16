@@ -7,6 +7,12 @@ export component WatchrInput inherits Rectangle {
     callback accepted(string);
     callback edited(string);
 
+    public function copy-all() {
+        input.select-all();
+        input.copy();
+        input.clear-selection();
+    }
+
     height: 40px;
     background: Theme.bg-elevated;
     border-radius: Theme.radius-md;

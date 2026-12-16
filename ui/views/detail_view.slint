@@ -62,6 +62,7 @@ component DetailInfoPane inherits Flickable {
     callback mark-season-watched(int);
     callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
+    callback watch-party();
 
     property <length> text-max: 640px;
     property <length> logo-h: root.phone ? 72px : (root.compact ? 96px : 132px);
@@ -207,6 +208,28 @@ component DetailInfoPane inherits Flickable {
                 }
                 accessible-role: button;
                 accessible-label: "Bande-annonce";
+            }
+
+            if root.streams-count > 0: Rectangle {
+                width: wp-lbl.preferred-width + 36px;
+                height: play-btn.height;
+                border-radius: self.height / 2;
+                background: wp-t.has-hover ? #ffffff2e : #ffffff17;
+                border-width: 1px;
+                border-color: #ffffff33;
+                wp-lbl := Text {
+                    text: "Watch Party";
+                    color: Theme.text-primary;
+                    font-size: root.compact ? 14px : 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                wp-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.watch-party(); }
+                }
+                accessible-role: button;
+                accessible-label: "Regarder avec des amis";
             }
 
             IconButton {
@@ -622,6 +645,7 @@ export component DetailView inherits Rectangle {
     callback mark-season-watched(int);
     callback toggle-episode-watched(EpisodeItemData);
     callback play-best-stream();
+    callback watch-party();
     callback play-stream(int);
     callback refresh-streams();
     callback dismiss-stream-error();
@@ -685,6 +709,7 @@ export component DetailView inherits Rectangle {
             mark-season-watched(s) => { root.mark-season-watched(s); }
             toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
+            watch-party => { root.watch-party(); }
         }
 
         DetailStreamsPane {
@@ -739,6 +764,7 @@ export component DetailView inherits Rectangle {
             mark-season-watched(s) => { root.mark-season-watched(s); }
             toggle-episode-watched(ep) => { root.toggle-episode-watched(ep); }
             play-best-stream => { root.play-best-stream(); }
+            watch-party => { root.watch-party(); }
         }
 
         DetailStreamsPane {

@@ -121,6 +121,7 @@ component SettingsContentPane inherits Flickable {
     callback friend-block(int);
     callback friend-invite(int);
     callback set-invisible(bool);
+    callback copied();
     callback export-backup(string);
     callback import-backup(string);
 
@@ -471,6 +472,11 @@ component SettingsContentPane inherits Flickable {
             if root.server.connected: VerticalLayout {
                 spacing: 12px;
                 Text { text: root.server.url; color: Theme.text-secondary; font-size: 14px; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    code-field := WatchrInput { horizontal-stretch: 1; text: root.server.friend-code; }
+                    WatchrButton { label: "Copier mon code ami"; clicked => { code-field.copy-all(); root.copied(); } }
+                }
                 if root.server.last-sync != "": Text { text: root.server.last-sync; color: Theme.text-muted; font-size: 13px; }
                 HorizontalLayout {
                     spacing: 12px;
@@ -520,8 +526,10 @@ component SettingsContentPane inherits Flickable {
                 hint: "Crée un code à usage unique, valable 3 jours (réservé à l'admin). Ton ami le saisit dans « Créer un compte ».";
                 WatchrButton { label: "Créer un code"; clicked => { root.create-invite(); } }
             }
-            if root.server.created-invite != "": WatchrInput {
-                text: root.server.created-invite;
+            if root.server.created-invite != "": HorizontalLayout {
+                spacing: 12px;
+                invite-field := WatchrInput { horizontal-stretch: 1; text: root.server.created-invite; }
+                WatchrButton { label: "Copier"; primary: true; clicked => { invite-field.copy-all(); root.copied(); } }
             }
             if root.friends.length == 0: Text {
                 text: "Aucun ami pour l'instant. Partage ton code " + root.server.friend-code + " pour qu'on t'ajoute.";
@@ -614,6 +622,7 @@ export component SettingsView inherits Rectangle {
     callback friend-block(int);
     callback friend-invite(int);
     callback set-invisible(bool);
+    callback copied();
     callback export-backup(string);
     callback import-backup(string);
 
@@ -645,12 +654,12 @@ export component SettingsView inherits Rectangle {
                     background: Theme.accent;
                     drop-shadow-blur: 14px;
                     drop-shadow-color: Theme.accent-glow;
-                    Text { text: "W"; color: #ffffff; font-size: 19px; font-weight: 800; }
+                    Text { text: root.server.connected ? root.server.initial : "W"; color: #ffffff; font-size: 19px; font-weight: 800; }
                 }
                 VerticalLayout {
                     alignment: center;
-                    Text { text: "WatchR Desktop"; color: Theme.text-primary; font-size: 16px; font-weight: 700; overflow: elide; }
-                    Text { text: "Mode autonome local"; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                    Text { text: root.server.connected ? root.server.username : "WatchR Desktop"; color: Theme.text-primary; font-size: 16px; font-weight: 700; overflow: elide; }
+                    Text { text: root.server.connected ? "Connecté · " + root.server.friend-code : "Mode autonome local"; color: Theme.text-muted; font-size: 12px; overflow: elide; }
                 }
             }
 
@@ -688,6 +697,7 @@ export component SettingsView inherits Rectangle {
             disconnect-trakt => { root.disconnect-trakt(); }
             open-login => { root.open-login(); }
             create-invite => { root.create-invite(); }
+            copied => { root.copied(); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
             friend-add(c) => { root.friend-add(c); }
@@ -751,6 +761,7 @@ export component SettingsView inherits Rectangle {
             disconnect-trakt => { root.disconnect-trakt(); }
             open-login => { root.open-login(); }
             create-invite => { root.create-invite(); }
+            copied => { root.copied(); }
             server-disconnect => { root.server-disconnect(); }
             server-sync => { root.server-sync(); }
             friend-add(c) => { root.friend-add(c); }

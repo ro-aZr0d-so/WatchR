@@ -1,6 +1,7 @@
 import { Theme } from "../theme.slint";
-import { FriendItemData, PlayerStateData, StreamItemData } from "../types.slint";
-import { WatchrButton } from "../components/watchr_input.slint";
+import { FriendItemData, PartyChatData, PartyMemberData, PlayerStateData, StreamItemData } from "../types.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
+import { Toggle } from "../components/kit.slint";
 import { StreamRow } from "../components/stream_row.slint";
 
 // Round translucent HUD button: icon, or short text when no icon fits.
@@ -94,6 +95,15 @@ export component PlayerView inherits Rectangle {
     in property <[FriendItemData]> friends;
     callback invite-friend(int);
     callback open-login();
+    in property <[PartyMemberData]> party-members;
+    in property <[PartyChatData]> party-chat;
+    in property <bool> party-is-host;
+    in property <bool> party-everyone-controls;
+    // Latest reaction or chat line, shown over the video for a few seconds.
+    in property <string> party-flash;
+    callback send-chat(string);
+    callback react(string);
+    callback set-everyone(bool);
 
     callback close-player();
     in property <string> party-status;
@@ -476,6 +486,72 @@ export component PlayerView inherits Rectangle {
                     width: parent.width;
                     spacing: 6px;
                     alignment: start;
+
+                    if root.party-members.length > 0: Text { text: "DANS LA SÉANCE"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    for m in root.party-members: HorizontalLayout {
+                        spacing: 8px;
+                        height: 26px;
+                        Text {
+                            text: m.username + (m.is-me ? " (toi)" : "") + (m.is-host ? " · hôte" : "");
+                            color: #ffffff;
+                            font-size: 13px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: m.buffering ? "Chargement…" : "Prêt";
+                            color: m.buffering ? #fbbf24 : Theme.toggle-on;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.party-is-host: HorizontalLayout {
+                        spacing: 8px;
+                        height: 36px;
+                        Text {
+                            text: "Tout le monde contrôle la lecture";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Toggle {
+                            y: (parent.height - self.height) / 2;
+                            checked: root.party-everyone-controls;
+                            toggled(on) => { root.set-everyone(on); }
+                        }
+                    }
+
+                    if root.party-members.length > 0: HorizontalLayout {
+                        spacing: 6px;
+                        for e in ["👍", "😂", "😮", "😢", "❤️", "🔥"]: HudButton {
+                            size: 34px;
+                            text: e;
+                            label: "Réagir " + e;
+                            clicked => { root.react(e); }
+                        }
+                    }
+                    if root.party-members.length > 0: VerticalLayout {
+                        spacing: 4px;
+                        for line in root.party-chat: Text {
+                            text: line.author + " : " + line.text;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.party-members.length > 0: chat-input := WatchrInput {
+                        placeholder: "Écrire un message… (Entrée)";
+                        accepted(t) => {
+                            if t != "" {
+                                root.send-chat(t);
+                                self.text = "";
+                            }
+                        }
+                    }
+
+                    Text { text: "AMIS"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
                     for friend in root.friends: HorizontalLayout {
                         visible: friend.status == "accepted";
                         height: friend.status == "accepted" ? 44px : 0px;
@@ -512,6 +588,23 @@ export component PlayerView inherits Rectangle {
                 alignment: start;
                 WatchrButton { label: "Quitter la séance"; danger: true; clicked => { root.leave-party(); } }
             }
+        }
+    }
+
+    // Reactions and chat lines float over the video, even with the HUD hidden.
+    if root.party-flash != "" && !root.party-panel-open: Rectangle {
+        x: 24px;
+        y: root.hud-visible ? 76px : 24px;
+        width: Math.min(flash-txt.preferred-width + 28px, parent.width - 48px);
+        height: flash-txt.preferred-height + 16px;
+        border-radius: Theme.radius-md;
+        background: #000000a8;
+        flash-txt := Text {
+            width: parent.width - 28px;
+            text: root.party-flash;
+            color: #ffffff;
+            font-size: 16px;
+            wrap: word-wrap;
         }
     }
 

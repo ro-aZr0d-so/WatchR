@@ -470,6 +470,13 @@ pub fn server_to_ui(
         last_sync: last_sync.into(),
         status_message: status_message.into(),
         created_invite: SharedString::default(),
+        initial: session
+            .username
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default()
+            .into(),
     }
 }
 
