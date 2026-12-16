@@ -756,7 +756,13 @@ impl AppController {
 pub(super) fn close_player_ui(ui: &MainWindow) {
     ui.set_player_open(false);
     apply_fullscreen(ui, false);
+    set_cursor_visible(ui, true);
     ui.invoke_restore_focus();
+}
+
+pub(super) fn set_cursor_visible(ui: &MainWindow, visible: bool) {
+    ui.window()
+        .with_winit_window(|w| w.set_cursor_visible(visible));
 }
 
 /// Applies borderless fullscreen reliably on Wayland/KDE, X11, Windows, and macOS.

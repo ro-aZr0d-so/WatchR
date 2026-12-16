@@ -107,6 +107,9 @@ export component PlayerView inherits Rectangle {
     callback switch-stream(int);
     // action: "audio-cycle" | "sub-cycle" | "sub-delay" | "sub-scale"; value = step
     callback adjust(string, float);
+    // Slint only re-applies MouseCursor on pointer motion, so the window cursor is driven from Rust.
+    callback cursor-visible(bool);
+    changed hud-visible => { root.cursor-visible(self.hud-visible); }
 
     property <bool> compact: root.width < 780px;
     property <bool> phone: root.width < 580px;
@@ -231,7 +234,10 @@ export component PlayerView inherits Rectangle {
 
         TouchArea {
             mouse-cursor: root.hud-visible ? MouseCursor.default : MouseCursor.none;
-            moved => { root.wake(); }
+            moved => {
+                focus.focus();
+                root.wake();
+            }
             clicked => {
                 focus.focus();
                 if root.tracks-panel-open || root.streams-panel-open {

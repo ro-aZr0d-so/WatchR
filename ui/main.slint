@@ -216,6 +216,7 @@ export component MainWindow inherits Window {
     callback player-open-external();
     callback player-switch-stream(int);
     callback player-adjust(string, float);
+    callback player-cursor-visible(bool);
 
     // Pages without their own FocusScope (PosterGrid) hand keyboard focus back to main-focus.
     changed current-page => {
@@ -542,6 +543,7 @@ export component MainWindow inherits Window {
             open-external-mpv => { root.player-open-external(); }
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
+            cursor-visible(v) => { root.player-cursor-visible(v); }
         }
     }
 

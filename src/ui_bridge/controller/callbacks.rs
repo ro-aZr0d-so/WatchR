@@ -2,7 +2,7 @@ use super::calendar::apply_calendar_view;
 use super::detail::pick_best_stream_index;
 use super::playback::next_track_id;
 use super::{
-    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui,
+    apply_addons_view, apply_fullscreen, apply_library_view, close_player_ui, set_cursor_visible,
     toggle_library_in_store, AppController, CardOpenInput, LibraryToggleInput,
 };
 use crate::core::models::EpisodeVideo;
@@ -1082,6 +1082,12 @@ impl AppController {
             });
         }
         {
+            let weak = ui.as_weak();
+            ui.on_player_cursor_visible(move |visible| {
+                if let Some(ui) = weak.upgrade() {
+                    set_cursor_visible(&ui, visible);
+                }
+            });
             let weak = ui.as_weak();
             ui.on_player_toggle_fullscreen(move || {
                 if let Some(ui) = weak.upgrade() {
