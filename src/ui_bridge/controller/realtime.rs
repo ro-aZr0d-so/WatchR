@@ -263,6 +263,10 @@ impl AppController {
             }
             ServerEvent::FriendRequest { username, .. } => {
                 self.show_toast(format!("{username} veut t'ajouter en ami."));
+                self.notify_desktop(
+                    "Demande d'ami",
+                    &format!("{username} veut t'ajouter en ami."),
+                );
                 self.refresh_friends();
             }
             ServerEvent::FriendAccepted { username, .. } => {

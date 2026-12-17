@@ -368,6 +368,60 @@ component SettingsContentPane inherits Flickable {
         if root.section == "device": VerticalLayout {
             spacing: 20px;
             SettingCard {
+                title: "Intégration au bureau";
+                SettingRow {
+                    label: "Notifications système";
+                    hint: "Nouveaux épisodes, invitations Watch Party et demandes d'ami";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.desktop-notifications;
+                        toggled(v) => {
+                            root.settings.desktop-notifications = v;
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+                SettingRow {
+                    label: "Statut Discord";
+                    hint: "Affiche « Regarde … » sur ton profil Discord";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.discord-presence;
+                        toggled(v) => {
+                            root.settings.discord-presence = v;
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+                if root.settings.discord-presence: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Client ID d'une application créée sur discord.com/developers (nommée « WatchR » pour l'afficher ainsi).";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    discord-id := WatchrInput {
+                        text: root.settings.discord-client-id;
+                        placeholder: "Client ID Discord (chiffres)";
+                        accepted(t) => {
+                            root.settings.discord-client-id = t;
+                            root.save-settings(root.settings);
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        WatchrButton {
+                            label: "Enregistrer l'ID";
+                            clicked => {
+                                root.settings.discord-client-id = discord-id.text;
+                                root.save-settings(root.settings);
+                            }
+                        }
+                    }
+                }
+            }
+            SettingCard {
                 title: "Lecture";
                 VerticalLayout {
                     spacing: 8px;
@@ -510,6 +564,7 @@ component SettingsContentPane inherits Flickable {
             ShortcutRow { keys: "S"; action: "Changer de sous-titres"; }
             ShortcutRow { keys: "Z  /  X"; action: "Décalage sous-titres (-0.1 s / +0.1 s)"; }
             ShortcutRow { keys: "N"; action: "Épisode suivant"; }
+            ShortcutRow { keys: "I"; action: "Passer l'intro ou le récap"; }
             ShortcutRow { keys: "Échap"; action: "Fermer le panneau ou le lecteur"; }
         }
 

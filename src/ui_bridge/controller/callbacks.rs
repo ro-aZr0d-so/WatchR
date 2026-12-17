@@ -868,6 +868,9 @@ impl AppController {
                     "respectAddonOrder": s.respect_addon_order,
                     "hardwareDecoding": s.hardware_decoding.to_string(),
                     "hdrToneMapping": s.hdr_tone_mapping,
+                    "desktopNotifications": s.desktop_notifications,
+                    "discordPresence": s.discord_presence,
+                    "discordClientId": s.discord_client_id.trim().to_string(),
                     "interfaceZoom": s.interface_zoom,
                     "showSpotlight": s.show_spotlight,
                     "spotlightCatalog": s.spotlight_catalog.to_string(),
@@ -880,6 +883,7 @@ impl AppController {
                         store.update_settings(patch);
                     }
                     c.show_toast("Préférences enregistrées.");
+                    c.apply_desktop_settings();
                     if spotlight_changed {
                         c.load_discover();
                     }

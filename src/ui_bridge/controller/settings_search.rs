@@ -4,10 +4,10 @@
 const KEYWORDS: &[(&str, &str)] = &[
     ("interface", "interface langue zoom taille spotlight accueil carrousel catalogue affichage"),
     ("player", "lecteur qualite 4k 1080p audio sous-titres sous titres langue taille episode suivant addons ordre"),
-    ("device", "lecture application decodage materiel hdr diagnostic stockage cache sauvegarde restauration libmpv"),
+    ("device", "lecture application decodage materiel hdr diagnostic stockage cache sauvegarde restauration libmpv notifications discord bureau mpris"),
     ("server", "compte profil serveur connexion deconnexion synchronisation sync invitation code ami amis invisible gerer"),
     ("trakt", "trakt historique scrobble"),
-    ("shortcuts", "raccourcis clavier touches espace plein ecran"),
+    ("shortcuts", "raccourcis clavier touches espace plein ecran intro"),
     ("about", "aide propos version mise a jour"),
 ];
 

@@ -530,6 +530,7 @@ impl AppController {
         self.persist_progress(state, refresh_views);
         self.spawn_server_sync(false);
         self.set_activity(None);
+        self.desktop.publish(None);
         let closed_session = self
             .active_session
             .lock()
@@ -605,6 +606,7 @@ impl AppController {
                     ctrl.persist_progress(&state, false);
                 }
                 ctrl.party_on_player_state(&state);
+                ctrl.publish_now_playing(&state);
 
                 if let Some((action, mtype, mid, s, e, pos, dur)) = scrobble_info {
                     ctrl.spawn_trakt_scrobble(action, mtype, mid, s, e, pos, dur);
@@ -791,6 +793,31 @@ fn with_preferred_language(preferred: Option<&str>, defaults: &str) -> String {
 }
 
 impl AppController {
+    fn publish_now_playing(&self, state: &crate::player::engine::MpvPlaybackState) {
+        let now = self.active_session.lock().ok().and_then(|g| {
+            let s = g.as_ref()?;
+            state.video_ready.then(|| crate::desktop::NowPlaying {
+                title: s.name.clone(),
+                subtitle: match (s.season, s.episode) {
+                    (Some(se), Some(ep)) => {
+                        let code = format!("S{se:02}E{ep:02}");
+                        match s.episode_title.as_deref().filter(|t| !t.is_empty()) {
+                            Some(t) => format!("{code} · {t}"),
+                            None => code,
+                        }
+                    }
+                    _ => String::new(),
+                },
+                poster: s.poster.clone(),
+                duration: state.duration,
+                // Whole seconds: publish() skips identical snapshots, so this caps updates at 1/s.
+                position: state.time_pos.floor(),
+                paused: state.paused,
+            })
+        });
+        self.desktop.publish(now);
+    }
+
     /// Remembers the language of a track the user picked, so the next episodes start with it.
     pub(super) fn remember_track_language(&self, kind: &str, track_id: Option<i64>) {
         let Some(media_id) = self

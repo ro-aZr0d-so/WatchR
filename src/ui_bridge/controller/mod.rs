@@ -305,6 +305,7 @@ pub struct AppController {
     pub(super) preview_gen: AtomicU64,
     pub(super) preview: Mutex<ExplorePreview>,
     pub(super) continue_gen: AtomicU64,
+    pub(super) desktop: crate::desktop::Desktop,
 }
 
 /// Title currently shown in the Discover preview panel, with its full meta once fetched.
@@ -366,6 +367,7 @@ impl AppController {
             preview_gen: AtomicU64::new(0),
             preview: Mutex::new(ExplorePreview::default()),
             continue_gen: AtomicU64::new(0),
+            desktop: crate::desktop::Desktop::start(media_command_sink(ui.as_weak())),
         });
 
         controller.bind_player_events();
@@ -395,8 +397,24 @@ impl AppController {
             }
         });
         controller.load_explore("all", "Tous", 0);
+        controller.apply_desktop_settings();
+        // Also announces episodes released since the last launch.
+        controller.load_calendar();
 
         controller
+    }
+
+    pub(super) fn apply_desktop_settings(&self) {
+        let s = self.current_settings();
+        self.desktop
+            .set_discord(s.discord_presence.then_some(s.discord_client_id.as_str()));
+    }
+
+    /// OS notification, when enabled in the settings.
+    pub(super) fn notify_desktop(&self, summary: &str, body: &str) {
+        if self.current_settings().desktop_notifications {
+            crate::desktop::notify(summary, body);
+        }
     }
 
     pub fn flush_store(&self) {
@@ -837,6 +855,36 @@ pub(super) fn apply_fullscreen(ui: &MainWindow, enabled: bool) {
         w.request_redraw();
     });
     ui.window().request_redraw();
+}
+
+/// Routes MPRIS commands through the player's UI callbacks, so Watch Party rules still apply.
+fn media_command_sink(weak: slint::Weak<MainWindow>) -> crate::desktop::CommandSink {
+    use crate::desktop::MediaCommand;
+    Arc::new(move |cmd| {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if cmd == MediaCommand::Raise {
+                let _ = ui.show();
+                return;
+            }
+            if !ui.get_player_open() {
+                return;
+            }
+            let paused = ui.get_player_state().paused;
+            match cmd {
+                MediaCommand::PlayPause => ui.invoke_player_toggle_pause(),
+                MediaCommand::Play if paused => ui.invoke_player_toggle_pause(),
+                MediaCommand::Pause if !paused => ui.invoke_player_toggle_pause(),
+                MediaCommand::Next if ui.get_player_state().has_next_episode => {
+                    ui.invoke_player_next_episode();
+                }
+                MediaCommand::SeekRelative(s) => ui.invoke_player_seek_relative(s as f32),
+                MediaCommand::SeekAbsolute(s) => ui.invoke_player_seek_absolute(s as f32),
+                _ => {}
+            }
+        });
+    })
 }
 
 /// Only plain web links reach the system opener: addons supply these URLs, and

@@ -323,6 +323,11 @@ pub struct UserSettings {
     pub respect_addon_order: bool,
     pub hardware_decoding: String,
     pub hdr_tone_mapping: bool,
+    pub desktop_notifications: bool,
+    pub discord_presence: bool,
+    pub discord_client_id: String,
+    /// Last day whose released episodes were announced, `YYYY-MM-DD`.
+    pub episodes_notified_through: String,
     pub trakt: TraktSettings,
     pub watchr_server: WatchrServerSettings,
 }
@@ -387,6 +392,10 @@ impl Default for UserSettings {
             respect_addon_order: true,
             hardware_decoding: "auto-safe".into(),
             hdr_tone_mapping: true,
+            desktop_notifications: true,
+            discord_presence: false,
+            discord_client_id: String::new(),
+            episodes_notified_through: String::new(),
             trakt: TraktSettings::default(),
             watchr_server: WatchrServerSettings::default(),
         }

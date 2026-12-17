@@ -79,6 +79,7 @@ impl AppController {
             }
             let today = Utc::now().date_naive();
             let items = collect_calendar_episodes(&metas, today);
+            ctrl.announce_new_episodes(&items, today);
             let weak = ctrl.ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
@@ -89,6 +90,56 @@ impl AppController {
             });
         });
     }
+}
+
+impl AppController {
+    /// Notifies episodes released since the last announced day. The first run only sets the
+    /// marker, so installing or upgrading does not flood the desktop with past episodes.
+    fn announce_new_episodes(&self, items: &[CalendarEpisodeData], today: NaiveDate) {
+        let since = NaiveDate::parse_from_str(
+            &self.current_settings().episodes_notified_through,
+            "%Y-%m-%d",
+        )
+        .ok();
+        if since == Some(today) {
+            return;
+        }
+        let lines = episodes_to_announce(items, since, today);
+        match lines.len() {
+            0 => {}
+            1..=3 => lines
+                .iter()
+                .for_each(|l| self.notify_desktop("Nouvel épisode", l)),
+            n => self.notify_desktop(
+                &format!("{n} nouveaux épisodes"),
+                &format!("{}…", lines[..3].join(", ")),
+            ),
+        }
+        if let Ok(mut store) = self.store.lock() {
+            store.update_settings(
+                serde_json::json!({ "episodesNotifiedThrough": today.format("%Y-%m-%d").to_string() }),
+            );
+        }
+    }
+}
+
+/// "Series · S01E02" for each episode released after `since` and up to `today`.
+fn episodes_to_announce(
+    items: &[CalendarEpisodeData],
+    since: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Vec<String> {
+    let Some(since) = since else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|e| {
+            NaiveDate::parse_from_str(&e.released, "%Y-%m-%d")
+                .is_ok_and(|d| d > since && d <= today)
+        })
+        .map(|e| format!("{} · {}", e.series_name, e.code))
+        .collect()
 }
 
 /// Rebuilds the visible Calendar list according to the selected mode (`upcoming`, `recent`, `all`).
@@ -226,6 +277,28 @@ fn collect_calendar_episodes(metas: &[MetaDetail], today: NaiveDate) -> Vec<Cale
 mod tests {
     use super::*;
     use crate::core::models::EpisodeVideo;
+
+    #[test]
+    fn announces_only_episodes_released_since_last_run() {
+        let ep = |name: &str, code: &str, released: &str| CalendarEpisodeData {
+            series_name: name.into(),
+            code: code.into(),
+            released: released.into(),
+            ..Default::default()
+        };
+        let items = [
+            ep("A", "S01E01", "2026-12-10"),
+            ep("A", "S01E02", "2026-12-15"),
+            ep("B", "S02E05", "2026-12-17"),
+            ep("B", "S02E06", "2026-12-24"),
+        ];
+        let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        assert_eq!(
+            episodes_to_announce(&items, Some(d("2026-12-10")), d("2026-12-17")),
+            ["A · S01E02", "B · S02E05"]
+        );
+        assert!(episodes_to_announce(&items, None, d("2026-12-17")).is_empty());
+    }
 
     #[test]
     fn collects_and_filters_calendar_episodes() {

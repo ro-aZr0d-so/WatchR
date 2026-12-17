@@ -1,6 +1,7 @@
 slint::include_modules!();
 
 mod core;
+mod desktop;
 mod player;
 mod ui_bridge;
 

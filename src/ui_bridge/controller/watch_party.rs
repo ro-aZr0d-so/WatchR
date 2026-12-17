@@ -138,6 +138,7 @@ impl AppController {
                 ..
             } => {
                 let text = format!("{from_username} t'invite à regarder {}", media.name);
+                self.notify_desktop("Invitation Watch Party", &text);
                 *self.party_invite.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(PartyInvite { code, media });
                 self.show_party_invite(text);

@@ -30,6 +30,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+# Desktop integration: OS notifications (new episodes, invites) and Discord presence.
+notify-rust = "4"
+discord-rich-presence = "1"
+
+# Media keys and desktop media widgets through MPRIS (D-Bus, already pulled in by slint's zbus).
+[target.'cfg(target_os = "linux")'.dependencies]
+mpris-server = "0.11"
 
 [build-dependencies]
 slint-build = "1"
