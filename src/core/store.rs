@@ -653,6 +653,9 @@ const SCHEMA_V1: &str = "
     );
 ";
 
+/// Settings key of the per-title audio/subtitle language choices.
+const MEDIA_LANGUAGES_KEY: &str = "mediaLanguages";
+
 /// Settings key of the watchr-server session (tokens): never exported nor imported.
 const SERVER_SETTINGS_KEY: &str = "watchrServer";
 
@@ -2019,6 +2022,22 @@ impl LocalStandaloneStore {
         serde_json::from_value(self.get_settings()).unwrap_or_default()
     }
 
+    /// Language the user explicitly picked for this title ("audio" or "subtitle"; "off" disables subtitles).
+    pub fn media_language(&self, media_id: &str, kind: &str) -> Option<String> {
+        self.state.settings[MEDIA_LANGUAGES_KEY][media_id][kind]
+            .as_str()
+            .map(str::to_string)
+    }
+
+    pub fn set_media_language(&mut self, media_id: &str, kind: &str, lang: &str) {
+        let mut all = self.get_settings()[MEDIA_LANGUAGES_KEY].clone();
+        if !all.is_object() {
+            all = json!({});
+        }
+        all[media_id][kind] = json!(lang);
+        self.update_settings(json!({ MEDIA_LANGUAGES_KEY: all }));
+    }
+
     pub fn is_in_library(&self, media_type: &str, media_id: &str) -> bool {
         self.state.library.iter().any(|item| {
             item.get("id").and_then(|v| v.as_str()) == Some(media_id)
@@ -2747,6 +2766,30 @@ mod tests {
         let mode = fs::metadata(store.db_path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         drop(store);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn media_language_persists_per_title() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-media-lang-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        {
+            let mut store = LocalStandaloneStore::open(&tmp);
+            store.set_media_language("tt1", "audio", "jpn");
+            store.set_media_language("tt1", "subtitle", "off");
+            store.set_media_language("tt2", "audio", "eng");
+        }
+        let store = LocalStandaloneStore::open(&tmp);
+        assert_eq!(store.media_language("tt1", "audio").as_deref(), Some("jpn"));
+        assert_eq!(
+            store.media_language("tt1", "subtitle").as_deref(),
+            Some("off")
+        );
+        assert_eq!(store.media_language("tt2", "audio").as_deref(), Some("eng"));
+        assert_eq!(store.media_language("tt3", "audio"), None);
         let _ = fs::remove_dir_all(&tmp);
     }
 

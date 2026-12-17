@@ -227,6 +227,10 @@ export component PlayerView inherits Rectangle {
                 root.play-next-episode();
                 return accept;
             }
+            if (event.text == "i" || event.text == "I") && root.state.skip-label != "" {
+                root.seek-absolute(root.state.skip-target);
+                return accept;
+            }
             if event.text == "m" || event.text == "M" {
                 root.toggle-mute();
                 return accept;
@@ -753,6 +757,43 @@ export component PlayerView inherits Rectangle {
         }
     }
 
+    // Chapter-based skip button for intros and recaps
+    if root.state.skip-label != "" && root.state.video-ready && !root.tracks-panel-open && !root.streams-panel-open: Rectangle {
+        width: skip-row.preferred-width + 32px;
+        height: 44px;
+        x: Math.max(16px, parent.width - self.width - (root.compact ? 16px : 24px));
+        y: parent.height - self.height - (root.compact ? 136px : 158px) - (root.state.has-next-episode ? 56px : 0px);
+        border-radius: 22px;
+        background: skip-t.has-hover ? #ffffff30 : #0e131de8;
+        border-width: 1px;
+        border-color: #ffffff66;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000088;
+
+        skip-row := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            Text {
+                text: root.state.skip-label;
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        skip-t := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.wake();
+                root.seek-absolute(root.state.skip-target);
+            }
+        }
+        accessible-role: button;
+        accessible-label: root.state.skip-label;
+        accessible-action-default => { root.seek-absolute(root.state.skip-target); }
+    }
+
     // Floating next-episode banner (clamped cleanly inside window bounds)
     if root.state.has-next-episode && !root.tracks-panel-open && !root.streams-panel-open
         && (root.hud-visible || (root.state.duration > 0 && root.state.progress-ratio >= 0.90)): Rectangle {
@@ -847,6 +888,13 @@ export component PlayerView inherits Rectangle {
                         border-radius: self.height / 2;
                         background: #ffffff38;
                         animate height { duration: 100ms; }
+                    }
+                    for chapter-ratio in root.state.chapter-ratios: Rectangle {
+                        x: parent.width * chapter-ratio - 1px;
+                        y: (parent.height - self.height) / 2;
+                        width: 2px;
+                        height: parent.bar-h;
+                        background: #000000aa;
                     }
                     if seek-touch.has-hover && root.state.duration > 0: Rectangle {
                         x: 0;

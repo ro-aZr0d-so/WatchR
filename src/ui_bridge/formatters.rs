@@ -4,7 +4,7 @@ use crate::core::models::{
     UserSettings,
 };
 use crate::core::store::LocalInstalledAddon;
-use crate::player::engine::{MpvBinaryInfo, MpvPlaybackState};
+use crate::player::engine::{MpvBinaryInfo, MpvChapter, MpvPlaybackState};
 use crate::{
     AddonItemData, EpisodeItemData, MediaCardData, PlayerStateData, SettingsData, StreamItemData,
     TrackItemData, TraktStateData,
@@ -292,6 +292,33 @@ pub fn addon_to_item(addon: &LocalInstalledAddon) -> AddonItemData {
     }
 }
 
+/// Returns the skip button label and the time to jump to when the current chapter is an intro or recap.
+pub fn skip_segment(
+    chapters: &[MpvChapter],
+    time_pos: f64,
+    duration: f64,
+) -> Option<(&'static str, f64)> {
+    let idx = chapters.iter().rposition(|c| c.time <= time_pos)?;
+    let title = chapters[idx].title.to_lowercase();
+    let label = if ["intro", "opening", "générique d'ouverture"]
+        .iter()
+        .any(|k| title.contains(k))
+        || title.trim() == "op"
+    {
+        "Passer l'intro"
+    } else if ["recap", "récap", "previously", "précédemment"]
+        .iter()
+        .any(|k| title.contains(k))
+    {
+        "Passer le récap"
+    } else {
+        return None;
+    };
+    let end = chapters.get(idx + 1).map_or(duration, |c| c.time);
+    // Hide the button in the last seconds of the segment, where a skip would barely move.
+    (end - time_pos > 2.0).then_some((label, end))
+}
+
 pub fn playback_state_to_ui(
     state: &MpvPlaybackState,
     has_next_episode: bool,
@@ -317,6 +344,18 @@ pub fn playback_state_to_ui(
             tech_parts.push(format!("HW: {hw}"));
         }
     }
+
+    let skip = skip_segment(&state.chapters, state.time_pos, state.duration);
+    let chapter_ratios: Vec<f32> = if state.duration > 0.5 {
+        state
+            .chapters
+            .iter()
+            .filter(|c| c.time > 0.5)
+            .map(|c| (c.time / state.duration).clamp(0.0, 1.0) as f32)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let audio_tracks: Vec<TrackItemData> = state
         .audio_tracks
@@ -404,6 +443,9 @@ pub fn playback_state_to_ui(
         active_subtitle_id: state.active_subtitle_id.unwrap_or(-1) as i32,
         has_next_episode,
         next_episode_label: next_episode_label.into(),
+        skip_label: skip.map_or("", |(l, _)| l).into(),
+        skip_target: skip.map_or(0.0, |(_, t)| t as f32),
+        chapter_ratios: ModelRc::from(Rc::new(VecModel::from(chapter_ratios))),
     }
 }
 
@@ -589,6 +631,38 @@ pub fn string_model(items: &[String]) -> slint::ModelRc<slint::SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ch(time: f64, title: &str) -> MpvChapter {
+        MpvChapter {
+            time,
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn skip_segment_targets_end_of_intro_or_recap_only() {
+        let chapters = [
+            ch(0.0, "Recap"),
+            ch(60.0, "Opening"),
+            ch(150.0, "Episode"),
+            ch(1300.0, "Ending"),
+        ];
+        assert_eq!(
+            skip_segment(&chapters, 10.0, 1400.0),
+            Some(("Passer le récap", 60.0))
+        );
+        assert_eq!(
+            skip_segment(&chapters, 70.0, 1400.0),
+            Some(("Passer l'intro", 150.0))
+        );
+        assert_eq!(skip_segment(&chapters, 149.0, 1400.0), None);
+        assert_eq!(skip_segment(&chapters, 500.0, 1400.0), None);
+        assert_eq!(
+            skip_segment(&[ch(0.0, "Intro")], 5.0, 90.0),
+            Some(("Passer l'intro", 90.0))
+        );
+        assert_eq!(skip_segment(&[], 5.0, 90.0), None);
+    }
 
     #[test]
     fn formats_mm_ss_and_hh_mm_ss() {

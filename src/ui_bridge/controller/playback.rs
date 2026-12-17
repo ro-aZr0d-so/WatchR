@@ -105,15 +105,31 @@ impl AppController {
                 .map(|p| p.request.clone())
                 .filter(|m| !m.is_empty());
 
-            let alang = match settings.default_audio_language.as_str() {
-                "en" => "eng,en,fre,fra,fr",
-                _ => "fre,fra,fr,eng,en",
-            };
-            let slang = match settings.default_subtitle_language.as_str() {
-                "off" => "",
-                "en" => "eng,en,fre,fra,fr",
-                _ => "fre,fra,fr,eng,en",
-            };
+            let (audio_pref, sub_pref) = self
+                .store
+                .lock()
+                .map(|st| {
+                    (
+                        st.media_language(&ctx.media_id, "audio"),
+                        st.media_language(&ctx.media_id, "subtitle"),
+                    )
+                })
+                .unwrap_or_default();
+            let alang = with_preferred_language(
+                audio_pref.as_deref(),
+                match settings.default_audio_language.as_str() {
+                    "en" => "eng,en,fre,fra,fr",
+                    _ => "fre,fra,fr,eng,en",
+                },
+            );
+            let slang = with_preferred_language(
+                sub_pref.as_deref(),
+                match settings.default_subtitle_language.as_str() {
+                    "off" => "",
+                    "en" => "eng,en,fre,fra,fr",
+                    _ => "fre,fra,fr,eng,en",
+                },
+            );
             let sub_scale = clamp_sub_scale(settings.subtitle_scale as f64 / 100.0);
 
             match chosen.kind {
@@ -134,8 +150,8 @@ impl AppController {
                         headers,
                         subtitles: if subs.is_empty() { None } else { Some(subs) },
                         external_window: Some(false),
-                        alang: Some(alang.into()),
-                        slang: Some(slang.into()),
+                        alang: Some(alang.clone()),
+                        slang: Some(slang.clone()),
                         sub_scale: Some(sub_scale),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
@@ -175,8 +191,8 @@ impl AppController {
                         headers,
                         subtitles: if subs.is_empty() { None } else { Some(subs) },
                         external_window: Some(false),
-                        alang: Some(alang.into()),
-                        slang: Some(slang.into()),
+                        alang: Some(alang.clone()),
+                        slang: Some(slang.clone()),
                         sub_scale: Some(sub_scale),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
@@ -764,6 +780,46 @@ fn in_path(exe: &str, path: &std::ffi::OsStr) -> bool {
     std::env::split_paths(path).any(|dir| dir.join(exe).is_file())
 }
 
+/// Puts the title's remembered language first in mpv's priority list; "off" disables subtitles.
+fn with_preferred_language(preferred: Option<&str>, defaults: &str) -> String {
+    match preferred.map(str::trim).filter(|p| !p.is_empty()) {
+        Some("off") => String::new(),
+        Some(p) if defaults.is_empty() => p.to_string(),
+        Some(p) => format!("{p},{defaults}"),
+        None => defaults.to_string(),
+    }
+}
+
+impl AppController {
+    /// Remembers the language of a track the user picked, so the next episodes start with it.
+    pub(super) fn remember_track_language(&self, kind: &str, track_id: Option<i64>) {
+        let Some(media_id) = self
+            .active_session
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.media_id.clone()))
+        else {
+            return;
+        };
+        let state = self.player.get_state();
+        let tracks = if kind == "audio" {
+            &state.audio_tracks
+        } else {
+            &state.subtitle_tracks
+        };
+        let lang = match track_id {
+            None => Some("off".to_string()),
+            Some(id) => tracks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.lang.clone()),
+        };
+        if let (Some(lang), Ok(mut store)) = (lang, self.store.lock()) {
+            store.set_media_language(&media_id, kind, &lang);
+        }
+    }
+}
+
 pub(super) fn next_track_id(tracks: &[MpvTrackInfo], allow_off: bool) -> Option<i64> {
     let current = tracks.iter().position(|t| t.selected);
     match current {
@@ -776,6 +832,17 @@ pub(super) fn next_track_id(tracks: &[MpvTrackInfo], allow_off: bool) -> Option<
 #[cfg(test)]
 mod track_cycle_tests {
     use super::*;
+
+    #[test]
+    fn preferred_language_goes_first_and_off_disables() {
+        assert_eq!(
+            with_preferred_language(Some("jpn"), "fre,eng"),
+            "jpn,fre,eng"
+        );
+        assert_eq!(with_preferred_language(Some("off"), "fre,eng"), "");
+        assert_eq!(with_preferred_language(Some("fre"), ""), "fre");
+        assert_eq!(with_preferred_language(None, "fre,eng"), "fre,eng");
+    }
 
     fn tracks(selected: Option<usize>) -> Vec<MpvTrackInfo> {
         (0..2)

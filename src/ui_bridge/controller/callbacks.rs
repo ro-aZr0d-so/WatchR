@@ -1196,22 +1196,26 @@ impl AppController {
         {
             let p = Arc::clone(&self.player);
             let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_select_audio(move |id| {
                 let p2 = Arc::clone(&p);
                 rt.spawn_blocking(move || {
                     let _ = p2.set_audio_track(id as i64);
                 });
+                ctrl.remember_track_language("audio", Some(id as i64));
             });
         }
         {
             let p = Arc::clone(&self.player);
             let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_select_subtitle(move |id| {
                 let p2 = Arc::clone(&p);
                 rt.spawn_blocking(move || {
                     let val = if id <= 0 { json!("no") } else { json!(id) };
                     let _ = p2.set_subtitle_track(val);
                 });
+                ctrl.remember_track_language("subtitle", (id > 0).then_some(id as i64));
             });
         }
         {
@@ -1258,6 +1262,7 @@ impl AppController {
         {
             let p = Arc::clone(&self.player);
             let rt = self.rt.clone();
+            let ctrl = Arc::clone(self);
             ui.on_player_adjust(move |action, value| {
                 let state = p.get_state();
                 let value = f64::from(value);
@@ -1266,12 +1271,14 @@ impl AppController {
                     "audio-cycle" => {
                         if let Some(id) = next_track_id(&state.audio_tracks, false) {
                             rt.spawn_blocking(move || p2.set_audio_track(id));
+                            ctrl.remember_track_language("audio", Some(id));
                         }
                     }
                     "sub-cycle" => {
-                        let target = next_track_id(&state.subtitle_tracks, true)
-                            .map_or(json!("no"), |id| json!(id));
+                        let next = next_track_id(&state.subtitle_tracks, true);
+                        let target = next.map_or(json!("no"), |id| json!(id));
                         rt.spawn_blocking(move || p2.set_subtitle_track(target));
+                        ctrl.remember_track_language("subtitle", next);
                     }
                     "sub-delay" => {
                         let delay = state.sub_delay + value;

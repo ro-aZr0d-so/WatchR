@@ -56,6 +56,12 @@ pub struct MpvBinaryInfo {
     pub engine: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MpvChapter {
+    pub time: f64,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvTrackInfo {
@@ -124,6 +130,7 @@ pub struct MpvPlaybackState {
     pub subtitle_tracks: Vec<MpvTrackInfo>,
     pub active_audio_id: Option<i64>,
     pub active_subtitle_id: Option<i64>,
+    pub chapters: Vec<MpvChapter>,
     pub eof_reached: bool,
     pub error: Option<String>,
     pub install_hint: Option<String>,
@@ -157,6 +164,7 @@ impl Default for MpvPlaybackState {
             subtitle_tracks: Vec::new(),
             active_audio_id: None,
             active_subtitle_id: None,
+            chapters: Vec::new(),
             eof_reached: false,
             error: None,
             install_hint: None,
@@ -333,6 +341,7 @@ impl EmbeddedMpvPlayer {
         lib.observe_property(raw, 14, "speed", MPV_FORMAT_DOUBLE);
         lib.observe_property(raw, 15, "sub-delay", MPV_FORMAT_DOUBLE);
         lib.observe_property(raw, 16, "sub-scale", MPV_FORMAT_DOUBLE);
+        lib.observe_property(raw, 17, "chapter-list/count", MPV_FORMAT_INT64);
 
         *h_guard = Some(HandlePtr(raw));
         drop(h_guard);
@@ -482,6 +491,7 @@ impl EmbeddedMpvPlayer {
                             s.subtitle_tracks.clear();
                             s.active_audio_id = None;
                             s.active_subtitle_id = None;
+                            s.chapters.clear();
                             s.status = "starting".into();
                         }
                         should_emit = true;
@@ -658,6 +668,13 @@ impl EmbeddedMpvPlayer {
                                     let val = unsafe { *(prop.data as *const c_int) } != 0;
                                     if let Ok(mut s) = player.state.lock() {
                                         s.muted = val;
+                                    }
+                                    should_emit = true;
+                                }
+                                "chapter-list/count" => {
+                                    let chapters = read_chapter_list(lib, handle);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.chapters = chapters;
                                     }
                                     should_emit = true;
                                 }
@@ -1247,6 +1264,7 @@ impl EmbeddedMpvPlayer {
             s.subtitle_tracks.clear();
             s.active_audio_id = None;
             s.active_subtitle_id = None;
+            s.chapters.clear();
         }
         if let Ok(guard) = self.on_redraw.lock() {
             if let Some(cb) = guard.as_ref() {
@@ -1366,6 +1384,26 @@ fn compute_status(s: &MpvPlaybackState) -> String {
         return "playing".into();
     }
     "starting".into()
+}
+
+fn read_chapter_list(lib: &LibMpv, handle: *mut MpvHandle) -> Vec<MpvChapter> {
+    let count = lib
+        .get_property_string(handle, "chapter-list/count")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    (0..count)
+        .filter_map(|i| {
+            let time = lib
+                .get_property_string(handle, &format!("chapter-list/{i}/time"))?
+                .parse::<f64>()
+                .ok()
+                .filter(|t| t.is_finite())?;
+            let title = lib
+                .get_property_string(handle, &format!("chapter-list/{i}/title"))
+                .unwrap_or_default();
+            Some(MpvChapter { time, title })
+        })
+        .collect()
 }
 
 fn read_track_list(
