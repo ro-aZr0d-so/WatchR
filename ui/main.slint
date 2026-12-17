@@ -58,6 +58,8 @@ export component MainWindow inherits Window {
     in-out property <bool> show-login: false;
     in-out property <bool> nav-can-back: false;
     in-out property <bool> nav-can-forward: false;
+    // Interface zoom: +1 / -1 step of 25 %, 0 resets to 100 %.
+    callback zoom-step(int);
     callback nav-back();
     callback nav-forward();
     callback page-changed(string);
@@ -322,6 +324,18 @@ export component MainWindow inherits Window {
         init => { self.focus(); }
 
         key-pressed(event) => {
+            if event.modifiers.control && (event.text == "+" || event.text == "=") {
+                root.zoom-step(1);
+                return accept;
+            }
+            if event.modifiers.control && event.text == "-" {
+                root.zoom-step(-1);
+                return accept;
+            }
+            if event.modifiers.control && event.text == "0" {
+                root.zoom-step(0);
+                return accept;
+            }
             if !root.player-open && event.modifiers.control && (event.text == "b" || event.text == "B") {
                 root.sidebar-expanded = !root.sidebar-expanded;
                 return accept;
@@ -348,6 +362,8 @@ export component MainWindow inherits Window {
                     current-page: root.current-page;
                     libmpv-ready: root.settings.libmpv-available;
                     compact: compact;
+                    short-window: root.height < 620px;
+                    tiny-window: root.height < 500px;
                     expanded <=> root.sidebar-expanded;
                     show-addons: root.server.can-manage-addons;
                     navigate(p) => { root.navigate(p); }

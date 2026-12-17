@@ -66,127 +66,139 @@ export component Sidebar inherits Rectangle {
     in-out property <bool> expanded: false;
     callback navigate(string);
 
-    width: root.expanded ? (root.compact ? 196px : 230px) : (root.compact ? 68px : 88px);
+    // Short windows (high zoom, small screens) use the dense sizes; very short ones also drop
+    // the logo and menu toggle (Ctrl+B still works), then the rail scrolls.
+    // Window height bands, given by the window: the rail's own height comes from its layout.
+    in property <bool> short-window: false;
+    in property <bool> tiny-window: false;
+    property <bool> dense: root.compact || root.short-window;
+    property <bool> tiny: root.tiny-window;
+
+    width: root.expanded ? (root.dense ? 196px : 230px) : (root.dense ? 68px : 88px);
     animate width { duration: 220ms; easing: ease-in-out; }
     // Same canvas as the pages: no background, no separator.
     background: transparent;
     clip: true;
 
-    VerticalLayout {
-        padding-top: root.compact ? 14px : 18px;
-        padding-bottom: root.compact ? 14px : 22px;
-        spacing: root.compact ? 6px : 8px;
-        alignment: start;
+    Flickable {
+        content-height: Math.max(self.height, rail.preferred-height);
+        rail := VerticalLayout {
+            height: parent.content-height;
+            padding-top: root.dense ? 14px : 18px;
+            padding-bottom: root.dense ? 14px : 22px;
+            spacing: root.dense ? 6px : 8px;
+            alignment: start;
 
-        // Bare logo (back to home), aligned on the nav icons below.
-        HorizontalLayout {
-            alignment: center;
+            // Bare logo (back to home), aligned on the nav icons below.
+            if !root.tiny: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.expanded ? (root.dense ? 168px : 196px) : (root.dense ? 46px : 58px);
+                    animate width { duration: 220ms; easing: ease-in-out; }
+                    height: root.dense ? 44px : 52px;
+                    clip: true;
+                    Image {
+                        x: ((root.dense ? 46px : 58px) - self.width) / 2;
+                        source: @image-url("../../assets/icon.png");
+                        width: root.dense ? 32px : 38px;
+                        height: self.width;
+                        opacity: logo-t.has-hover ? 0.85 : 1;
+                        transform-scale: logo-t.has-hover ? 1.06 : 1;
+                        animate opacity, transform-scale { duration: 140ms; easing: ease-out; }
+                    }
+                    Text {
+                        x: root.dense ? 54px : 66px;
+                        text: "WatchR";
+                        color: Theme.text-primary;
+                        font-size: root.dense ? 17px : 19px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                        opacity: root.expanded ? 1 : 0;
+                        animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
+                    }
+                    logo-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.navigate("discover"); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Accueil";
+                }
+            }
+
+            // Menu toggle: full-width row with icon + label, highlighted on hover.
+            if !root.tiny: HorizontalLayout {
+                alignment: center;
+                toggle := Rectangle {
+                    width: root.expanded ? (root.dense ? 168px : 196px) : (root.dense ? 46px : 58px);
+                    animate width { duration: 220ms; easing: ease-in-out; }
+                    height: root.dense ? 36px : 40px;
+                    border-radius: 10px;
+                    background: toggle-t.pressed ? #f2542633 : (toggle-t.has-hover ? #f254261f : transparent);
+                    border-width: 1px;
+                    border-color: toggle-t.has-hover ? #f2542666 : Theme.border-subtle;
+                    animate background, border-color { duration: 120ms; }
+                    clip: true;
+                    Image {
+                        x: ((root.dense ? 46px : 58px) - self.width) / 2;
+                        source: @image-url("../../assets/icons/panel-left.svg");
+                        width: 18px;
+                        height: 18px;
+                        colorize: toggle-t.has-hover ? Theme.accent-hover : Theme.text-secondary;
+                    }
+                    Text {
+                        x: root.dense ? 46px : 56px;
+                        text: "Réduire le menu";
+                        color: toggle-t.has-hover ? Theme.text-primary : Theme.text-muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        opacity: root.expanded ? 1 : 0;
+                        animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
+                    }
+                    toggle-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.expanded = !root.expanded; }
+                    }
+                    accessible-role: button;
+                    accessible-label: root.expanded ? "Réduire le menu" : "Ouvrir le menu (Ctrl+B)";
+                }
+            }
+
+            if !root.tiny: Rectangle { height: root.dense ? 6px : 10px; }
+
+            for page in [
+                { id: "discover", label: "Accueil", icon: @image-url("../../assets/icons/home.svg") },
+                { id: "explore", label: "Découvrir", icon: @image-url("../../assets/icons/compass.svg") },
+                { id: "library", label: "Bibliothèque", icon: @image-url("../../assets/icons/bookmark.svg") },
+                { id: "social", label: "Amis & Watch Party", icon: @image-url("../../assets/icons/users.svg") },
+                { id: "calendar", label: "Calendrier", icon: @image-url("../../assets/icons/calendar.svg") },
+                { id: "addons", label: "Addons", icon: @image-url("../../assets/icons/puzzle.svg") },
+            ]: HorizontalLayout {
+                alignment: center;
+                if page.id != "addons" || root.show-addons: NavItem {
+                    expanded: root.expanded;
+                    compact: root.dense;
+                    icon: page.icon;
+                    label: page.label;
+                    active: root.current-page == page.id;
+                    clicked => { root.navigate(page.id); }
+                }
+            }
+
             Rectangle {
-                width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
-                animate width { duration: 220ms; easing: ease-in-out; }
-                height: root.compact ? 44px : 52px;
-                clip: true;
-                Image {
-                    x: ((root.compact ? 46px : 58px) - self.width) / 2;
-                    source: @image-url("../../assets/icon.png");
-                    width: root.compact ? 32px : 38px;
-                    height: self.width;
-                    opacity: logo-t.has-hover ? 0.85 : 1;
-                    transform-scale: logo-t.has-hover ? 1.06 : 1;
-                    animate opacity, transform-scale { duration: 140ms; easing: ease-out; }
-                }
-                Text {
-                    x: root.compact ? 54px : 66px;
-                    text: "WatchR";
-                    color: Theme.text-primary;
-                    font-size: root.compact ? 17px : 19px;
-                    font-weight: 800;
-                    vertical-alignment: center;
-                    opacity: root.expanded ? 1 : 0;
-                    animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
-                }
-                logo-t := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.navigate("discover"); }
-                }
-                accessible-role: button;
-                accessible-label: "Accueil";
+                vertical-stretch: 1;
+                min-height: 8px;
             }
-        }
 
-        // Menu toggle: full-width row with icon + label, highlighted on hover.
-        HorizontalLayout {
-            alignment: center;
-            toggle := Rectangle {
-                width: root.expanded ? (root.compact ? 168px : 196px) : (root.compact ? 46px : 58px);
-                animate width { duration: 220ms; easing: ease-in-out; }
-                height: root.compact ? 36px : 40px;
-                border-radius: 10px;
-                background: toggle-t.pressed ? #f2542633 : (toggle-t.has-hover ? #f254261f : transparent);
-                border-width: 1px;
-                border-color: toggle-t.has-hover ? #f2542666 : Theme.border-subtle;
-                animate background, border-color { duration: 120ms; }
-                clip: true;
-                Image {
-                    x: ((root.compact ? 46px : 58px) - self.width) / 2;
-                    source: @image-url("../../assets/icons/panel-left.svg");
-                    width: 18px;
-                    height: 18px;
-                    colorize: toggle-t.has-hover ? Theme.accent-hover : Theme.text-secondary;
+            HorizontalLayout {
+                alignment: center;
+                NavItem {
+                    expanded: root.expanded;
+                    compact: root.dense;
+                    icon: @image-url("../../assets/icons/settings.svg");
+                    label: "Paramètres";
+                    active: root.current-page == "settings";
+                    clicked => { root.navigate("settings"); }
                 }
-                Text {
-                    x: root.compact ? 46px : 56px;
-                    text: "Réduire le menu";
-                    color: toggle-t.has-hover ? Theme.text-primary : Theme.text-muted;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    opacity: root.expanded ? 1 : 0;
-                    animate opacity { duration: 180ms; delay: root.expanded ? 80ms : 0ms; }
-                }
-                toggle-t := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.expanded = !root.expanded; }
-                }
-                accessible-role: button;
-                accessible-label: root.expanded ? "Réduire le menu" : "Ouvrir le menu (Ctrl+B)";
-            }
-        }
-
-        Rectangle { height: root.compact ? 6px : 10px; }
-
-        for page in [
-            { id: "discover", label: "Accueil", icon: @image-url("../../assets/icons/home.svg") },
-            { id: "explore", label: "Découvrir", icon: @image-url("../../assets/icons/compass.svg") },
-            { id: "library", label: "Bibliothèque", icon: @image-url("../../assets/icons/bookmark.svg") },
-            { id: "social", label: "Amis & Watch Party", icon: @image-url("../../assets/icons/users.svg") },
-            { id: "calendar", label: "Calendrier", icon: @image-url("../../assets/icons/calendar.svg") },
-            { id: "addons", label: "Addons", icon: @image-url("../../assets/icons/puzzle.svg") },
-        ]: HorizontalLayout {
-            alignment: center;
-            if page.id != "addons" || root.show-addons: NavItem {
-                expanded: root.expanded;
-                compact: root.compact;
-                icon: page.icon;
-                label: page.label;
-                active: root.current-page == page.id;
-                clicked => { root.navigate(page.id); }
-            }
-        }
-
-        Rectangle {
-            vertical-stretch: 1;
-            min-height: 8px;
-        }
-
-        HorizontalLayout {
-            alignment: center;
-            NavItem {
-                expanded: root.expanded;
-                compact: root.compact;
-                icon: @image-url("../../assets/icons/settings.svg");
-                label: "Paramètres";
-                active: root.current-page == "settings";
-                clicked => { root.navigate("settings"); }
             }
         }
     }

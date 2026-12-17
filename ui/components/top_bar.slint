@@ -126,10 +126,11 @@ export component TopBar inherits Rectangle {
                 enabled: root.can-forward;
                 clicked => { root.go-forward(); }
             }
-            if root.width >= 520px: HorizontalLayout {
+            // The sidebar already shows the logo: the wordmark only appears when there is room for all of it.
+            if root.width >= 900px: HorizontalLayout {
                 padding-left: 6px;
                 Text { text: "W"; color: Theme.accent; font-size: root.compact ? 20px : 22px; font-weight: 900; vertical-alignment: center; }
-                if root.width >= 900px: Text { text: "atchR"; color: Theme.text-primary; font-size: root.compact ? 18px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "atchR"; color: Theme.text-primary; font-size: root.compact ? 18px : 20px; font-weight: 800; vertical-alignment: center; }
             }
         }
 
@@ -171,7 +172,7 @@ export component TopBar inherits Rectangle {
                 HorizontalLayout {
                     padding-left: root.tight ? 0px : 12px;
                     padding-right: root.tight ? 0px : 12px;
-                    spacing: 6px;
+                    spacing: root.tight ? 0px : 6px;
                     alignment: center;
                     Rectangle {
                         y: (parent.height - self.height) / 2;
@@ -181,7 +182,9 @@ export component TopBar inherits Rectangle {
                         background: sync.tone;
                     }
                     sync-txt := Text {
+                        // Hidden text still takes layout room: collapse it so the dot stays centred.
                         visible: !root.tight;
+                        width: root.tight ? 0px : self.preferred-width;
                         text: root.sync-state == "ok" ? "Synchronisé"
                             : root.sync-state == "busy" ? "Synchronisation…"
                             : root.sync-state == "error" ? "Erreur de synchro"

@@ -24,7 +24,6 @@ fn main() {
     let fallback_dir = default_legacy_app_data_dir();
 
     let store = Arc::new(Mutex::new(LocalStandaloneStore::open_xdg(&fallback_dir)));
-    apply_interface_zoom(&store);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -46,6 +45,12 @@ fn main() {
         player.report_gl_error(err);
     }
 
+    let zoom = store
+        .lock()
+        .map(|s| s.typed_settings().interface_zoom)
+        .unwrap_or(100);
+    ui_bridge::zoom::apply(&ui, zoom);
+
     let deep_links = parse_cli_deep_links(std::env::args().skip(1));
     let controller = AppController::init(
         Arc::clone(&store),
@@ -66,19 +71,4 @@ fn main() {
     drop(ui);
     player.shutdown();
     controller.flush_store();
-}
-
-/// Slint reads SLINT_SCALE_FACTOR when the window is created; set it before any
-/// thread is spawned. An explicit env value from the user wins.
-fn apply_interface_zoom(store: &Mutex<LocalStandaloneStore>) {
-    if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
-        return;
-    }
-    let zoom = store
-        .lock()
-        .map(|s| s.typed_settings().interface_zoom)
-        .unwrap_or(100);
-    if zoom != 100 && (50..=200).contains(&zoom) {
-        std::env::set_var("SLINT_SCALE_FACTOR", format!("{}", zoom as f32 / 100.0));
-    }
 }

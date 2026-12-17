@@ -34,6 +34,11 @@ impl AppController {
         {
             let weak_fs = ui.as_weak();
             ui.window().on_winit_window_event(move |win, event| {
+                if let EventResult::PreventDefault =
+                    crate::ui_bridge::zoom::on_window_event(win, event)
+                {
+                    return EventResult::PreventDefault;
+                }
                 if matches!(event, winit::event::WindowEvent::Resized(_)) {
                     let real_fs = win
                         .with_winit_window(|w| w.fullscreen().is_some())
@@ -854,6 +859,24 @@ impl AppController {
             });
         }
 
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_zoom_step(move |step| {
+                let Some(ui) = ctrl.ui_weak.upgrade() else {
+                    return;
+                };
+                let mut settings = ui.get_settings();
+                let zoom = if step == 0 {
+                    100
+                } else {
+                    i64::from(settings.interface_zoom)
+                        + i64::from(step) * crate::ui_bridge::zoom::STEP
+                };
+                settings.interface_zoom = crate::ui_bridge::zoom::clamp_zoom(zoom) as i32;
+                ui.set_settings(settings.clone());
+                ui.invoke_save_settings(settings);
+            });
+        }
         ui.global::<crate::SettingsExtras>()
             .on_matches(|section, query| super::settings_search::matches(&section, &query));
         {
@@ -877,6 +900,9 @@ impl AppController {
                 });
                 let spotlight_changed =
                     ctrl.current_settings().spotlight_catalog != s.spotlight_catalog.as_str();
+                if let Some(ui) = ctrl.ui_weak.upgrade() {
+                    crate::ui_bridge::zoom::apply(&ui, i64::from(s.interface_zoom));
+                }
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {
                     if let Ok(mut store) = c.store.lock() {

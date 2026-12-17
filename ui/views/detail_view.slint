@@ -53,6 +53,10 @@ component DetailInfoPane inherits Flickable {
     in-out property <string> selected-episode-id: "";
     in property <bool> compact: false;
     in property <bool> phone: false;
+    // Short window (high zoom, small screen): drop secondary info so the actions stay in view.
+    in property <bool> short: false;
+    // Very short: the synopsis goes too, logo, facts and actions remain.
+    in property <bool> tiny: false;
 
     callback toggle-library();
     callback toggle-watched();
@@ -68,14 +72,14 @@ component DetailInfoPane inherits Flickable {
     callback recommend(int);
 
     property <length> text-max: 640px;
-    property <length> logo-h: root.phone ? 72px : (root.compact ? 96px : 132px);
+    property <length> logo-h: root.short ? 56px : (root.phone ? 72px : (root.compact ? 96px : 132px));
 
     VerticalLayout {
         width: parent.width;
         min-height: root.height;
         alignment: end;
-        spacing: root.compact ? 16px : 22px;
-        padding-top: 24px;
+        spacing: root.short ? 10px : (root.compact ? 16px : 22px);
+        padding-top: root.short ? 8px : 24px;
         padding-bottom: 8px;
 
         // Logo, or bold typographic title when the addon provides none
@@ -121,7 +125,7 @@ component DetailInfoPane inherits Flickable {
             if root.media.rating != "": ImdbBadge { rating: root.media.rating; }
         }
 
-        Text {
+        if !root.tiny: Text {
             max-width: root.text-max;
             text: root.media.description != ""
                 ? root.media.description
@@ -129,11 +133,14 @@ component DetailInfoPane inherits Flickable {
             color: root.media.description != "" ? #e2e8f0 : Theme.text-muted;
             font-size: root.phone ? 13px : 15px;
             wrap: word-wrap;
+            // Two lines when short; the full synopsis stays a scroll away in the pane.
+            max-height: root.short ? 2.9 * self.font-size : 100000px;
+            overflow: elide;
         }
 
-        ChipSection { max-width: root.text-max + 80px; title: "GENRES"; items: root.genres; }
-        ChipSection { max-width: root.text-max + 80px; title: "DISTRIBUTION"; items: root.cast; }
-        ChipSection { max-width: root.text-max + 80px; title: "RÉALISATEURS"; items: root.directors; }
+        if !root.short: ChipSection { max-width: root.text-max + 80px; title: "GENRES"; items: root.genres; }
+        if !root.short: ChipSection { max-width: root.text-max + 80px; title: "DISTRIBUTION"; items: root.cast; }
+        if !root.short: ChipSection { max-width: root.text-max + 80px; title: "RÉALISATEURS"; items: root.directors; }
 
         // Actions
         HorizontalLayout {
@@ -703,6 +710,8 @@ export component DetailView inherits Rectangle {
 
     property <bool> stacked: root.width < 920px;
     property <bool> phone: root.width < 560px;
+    property <bool> short: root.height < 640px;
+    property <bool> tiny: root.height < 480px;
     property <length> pad: root.phone ? 14px : (root.stacked ? 20px : (root.width < 1300px ? 36px : 56px));
 
     background: Theme.bg-primary;
@@ -751,6 +760,7 @@ export component DetailView inherits Rectangle {
             episodes: root.episodes;
             selected-episode-id <=> root.selected-episode-id;
             compact: root.width < 1200px;
+            short: root.short;
             toggle-library => { root.toggle-library(); }
             toggle-watched => { root.toggle-watched(); }
             open-trailer => { root.open-trailer(); }
@@ -788,7 +798,12 @@ export component DetailView inherits Rectangle {
         spacing: root.phone ? 10px : 14px;
 
         DetailInfoPane {
-            vertical-stretch: 1;
+            // Short: the info keeps a fixed share and scrolls, the sources take the rest.
+            vertical-stretch: root.short ? 0 : 1;
+            min-height: root.tiny ? 170px : (root.short ? 210px : 0px);
+            max-height: root.tiny ? 170px : (root.short ? 240px : 100000px);
+            short: root.short;
+            tiny: root.tiny;
             media: root.media;
             logo: root.logo;
             has-logo: root.has-logo;
@@ -823,7 +838,7 @@ export component DetailView inherits Rectangle {
 
         DetailStreamsPane {
             vertical-stretch: 1;
-            min-height: 260px;
+            min-height: root.tiny ? 120px : (root.short ? 180px : 260px);
             streams: root.streams;
             loading-streams: root.loading-streams;
             resolving-stream: root.resolving-stream;

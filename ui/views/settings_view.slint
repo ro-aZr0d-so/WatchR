@@ -178,14 +178,14 @@ component SettingsContentPane inherits Flickable {
                     VerticalLayout {
                         spacing: 2px;
                         Text { text: "Zoom de l'interface"; color: Theme.text-primary; font-size: 16px; }
-                        Text { text: "Appliqué au prochain démarrage"; color: Theme.text-muted; font-size: 12px; }
+                        Text { text: "Ctrl +  /  Ctrl −  /  Ctrl 0 depuis n'importe quel écran"; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
                     }
                     Flickable {
                         height: 48px;
                         HorizontalLayout {
                             alignment: start;
                             PillTabs {
-                                labels: ["75%", "100%", "125%", "150%", "175%"];
+                                labels: ["75%", "100%", "125%", "150%", "175%", "200%"];
                                 current: (root.settings.interface-zoom - 75) / 25;
                                 changed(i) => {
                                     root.settings.interface-zoom = 75 + i * 25;
