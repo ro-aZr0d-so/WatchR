@@ -145,6 +145,7 @@ export component MainWindow inherits Window {
     in-out property <string> library-tab: "watchlist";
     in-out property <[MediaCardData]> library-continue-items;
     in-out property <[int]> library-counts: [0, 0, 0];
+    in property <string> history-stats;
     in-out property <string> library-type: "all";
     in-out property <string> library-sort: "recent";
     in-out property <string> library-query;
@@ -529,6 +530,7 @@ export component MainWindow inherits Window {
                             items: root.library-view-items;
                             continue-items: root.library-continue-items;
                             counts: root.library-counts;
+                            history-stats: root.history-stats;
                             active-tab <=> root.library-tab;
                             media-type <=> root.library-type;
                             sort-mode <=> root.library-sort;

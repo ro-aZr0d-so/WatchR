@@ -15,6 +15,57 @@ pub(super) fn is_resumable(p: &ProgressEntry) -> bool {
     p.current_time > 5.0 && !p.watched && !p.dismissed
 }
 
+/// One-line summary of the watch history: hours watched, finished films and episodes, series,
+/// and hours this month. A finished entry counts its full duration, others their position.
+pub(super) fn watch_stats_label(progress: &[ProgressEntry], now: DateTime<Utc>) -> String {
+    let watched_secs = |p: &ProgressEntry| {
+        let secs = if p.watched {
+            p.duration.max(p.current_time)
+        } else {
+            p.current_time
+        };
+        if secs.is_finite() {
+            secs.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let month = now.format("%Y-%m").to_string();
+    let mut total = 0.0;
+    let mut this_month = 0.0;
+    let (mut films, mut episodes) = (0, 0);
+    let mut series = std::collections::HashSet::new();
+    for p in progress {
+        let secs = watched_secs(p);
+        total += secs;
+        if p.updated_at
+            .as_deref()
+            .is_some_and(|d| d.starts_with(&month))
+        {
+            this_month += secs;
+        }
+        if p.media_type == "series" {
+            series.insert(p.media_id.as_str());
+            episodes += usize::from(p.watched);
+        } else {
+            films += usize::from(p.watched);
+        }
+    }
+    if total < 60.0 {
+        return String::new();
+    }
+    let hours = |secs: f64| format!("{} h", (secs / 3600.0).round() as i64);
+    format!(
+        "{} regardées · {films} film{} · {episodes} épisode{} · {} série{} · {} ce mois-ci",
+        hours(total),
+        if films > 1 { "s" } else { "" },
+        if episodes > 1 { "s" } else { "" },
+        series.len(),
+        if series.len() > 1 { "s" } else { "" },
+        hours(this_month),
+    )
+}
+
 /// Series whose most recent entry is a finished, non-dismissed episode, with nothing of that
 /// series still resumable. `progress` is ordered most recent first.
 pub(super) fn up_next_candidates(progress: &[ProgressEntry]) -> Vec<ProgressEntry> {
@@ -187,6 +238,27 @@ mod tests {
             "watched": watched,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn watch_stats_counts_finished_items_and_month_hours() {
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut ep1 = entry("tt1", Some(1), Some(1), 3000.0, true);
+        ep1.duration = 3600.0;
+        ep1.updated_at = Some("2026-12-02T20:00:00Z".into());
+        let mut ep2 = entry("tt1", Some(1), Some(2), 1800.0, false);
+        ep2.updated_at = Some("2026-11-30T20:00:00Z".into());
+        let mut film = entry("tt9", None, None, 7200.0, true);
+        film.media_type = "movie".into();
+        film.duration = 7200.0;
+        film.updated_at = Some("2026-12-10T20:00:00Z".into());
+        assert_eq!(
+            watch_stats_label(&[ep1, ep2, film], now),
+            "4 h regardées · 1 film · 1 épisode · 1 série · 3 h ce mois-ci"
+        );
+        assert_eq!(watch_stats_label(&[], now), "");
     }
 
     fn video(season: i64, episode: i64, released: &str) -> EpisodeVideo {

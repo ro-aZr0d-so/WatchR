@@ -751,6 +751,7 @@ impl AppController {
             .collect();
 
         let up_next = continue_watching::up_next_candidates(&progress);
+        let history_stats = continue_watching::watch_stats_label(&progress, chrono::Utc::now());
 
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -779,6 +780,7 @@ impl AppController {
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            ui.set_history_stats(history_stats.into());
             apply_library_view(&ui);
             ui.set_settings(settings_to_ui(
                 &settings,

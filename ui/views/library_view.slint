@@ -19,6 +19,8 @@ export component LibraryView inherits Rectangle {
     in property <[MediaCardData]> continue-items;
     // Number of titles for Tout, Films, Séries in the current list.
     in property <[int]> counts: [0, 0, 0];
+    // Watch-time summary shown under the History title.
+    in property <string> history-stats;
     property <[string]> sort-keys: ["recent", "title", "rating"];
 
     callback filter-changed();
@@ -55,7 +57,9 @@ export component LibraryView inherits Rectangle {
                     icon: @image-url("../../assets/icons/bookmark.svg");
                 }
                 if !root.phone: Text {
-                    text: root.history ? "Tout ce que tu as regardé." : "Tes titres en cours et tes favoris.";
+                    text: root.history
+                        ? (root.history-stats != "" ? root.history-stats : "Tout ce que tu as regardé.")
+                        : "Tes titres en cours et tes favoris.";
                     color: Theme.text-secondary;
                     font-size: 14px;
                     overflow: elide;
