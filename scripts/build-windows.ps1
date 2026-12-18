@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$LibMpvDll = "",
     [string]$ExpectedLibMpvSha256 = "",
     [switch]$SkipBuild,
