@@ -129,8 +129,8 @@ pub enum ClientEvent {
     Seek { position_secs: f64 },
     #[serde(rename = "player:buffering")]
     Buffering { buffering: bool },
-    /// Every 5–10 s while in a room; answered by `player:sync` when the
-    /// client drifts more than one second.
+    /// Every 2 s while in a room; answered by `player:sync` when the
+    /// client drifts more than 0.1 s.
     #[serde(rename = "player:heartbeat")]
     Heartbeat { position_secs: f64, playing: bool },
 }

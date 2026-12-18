@@ -14,7 +14,9 @@ pub type Outbox = Vec<(ConnId, ServerEvent)>;
 pub const MAX_MEMBERS: usize = 16;
 pub const MAX_ROOMS: usize = 256;
 pub const EMPTY_ROOM_TTL_MS: i64 = 60_000;
-pub const DRIFT_TOLERANCE_SECS: f64 = 1.0;
+/// Small on purpose: the `player:sync` it triggers keeps each guest's clock on
+/// the host's, and the guest then absorbs the gap by adjusting its speed.
+pub const DRIFT_TOLERANCE_SECS: f64 = 0.1;
 const MAX_POSITION_SECS: f64 = 1e7;
 
 /// `(code, message)` sent back to the caller as an `error` event.
@@ -621,7 +623,7 @@ mod tests {
         rooms.play(&caller(1, 1), 100.0, 0).unwrap();
         assert!(
             rooms
-                .heartbeat(&caller(2, 2), 105.5, true, 5_000)
+                .heartbeat(&caller(2, 2), 105.05, true, 5_000)
                 .unwrap()
                 .is_empty()
         );

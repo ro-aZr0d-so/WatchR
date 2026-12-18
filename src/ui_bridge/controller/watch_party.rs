@@ -13,8 +13,12 @@ use watchr_shared::ws::{
     ClientEvent, ControlMode, ParticipantStatus, RoomMedia, RoomState, ServerEvent,
 };
 
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
+/// Beyond this a guest seeks; below, it speeds up or slows down slightly to catch up.
 const DRIFT_TOLERANCE_SECS: f64 = 1.5;
+const CATCH_UP_START_SECS: f64 = 0.15;
+const CATCH_UP_STOP_SECS: f64 = 0.04;
+const CATCH_UP_RATE: f64 = 0.05;
 const CHAT_HISTORY: usize = 50;
 const FLASH_FOR: Duration = Duration::from_secs(4);
 
@@ -28,6 +32,8 @@ pub(in crate::ui_bridge) struct PartyState {
     last_buffering: bool,
     /// A guest syncs once their player is ready.
     needs_initial_sync: bool,
+    /// Playback speed this guest runs at to absorb a small drift (1.0 when in sync).
+    speed_nudge: f64,
     /// (author, text), oldest first, at most `CHAT_HISTORY`.
     chat: Vec<(String, String)>,
 }
@@ -69,6 +75,23 @@ impl PartyState {
         self.chat.push((author, text));
         let overflow = self.chat.len().saturating_sub(CHAT_HISTORY);
         self.chat.drain(..overflow);
+    }
+}
+
+/// Speed that closes a drift (`local - room`, seconds) smoothly. Starting needs
+/// more drift than stopping, so the speed does not flicker around the threshold.
+fn catch_up_speed(drift: f64, current: f64) -> f64 {
+    let settle = if current == 1.0 {
+        CATCH_UP_START_SECS
+    } else {
+        CATCH_UP_STOP_SECS
+    };
+    if drift.abs() <= settle || drift.abs() > DRIFT_TOLERANCE_SECS {
+        1.0
+    } else if drift < 0.0 {
+        1.0 + CATCH_UP_RATE
+    } else {
+        1.0 - CATCH_UP_RATE
     }
 }
 
@@ -213,6 +236,7 @@ impl AppController {
                 last_heartbeat: party.as_ref().and_then(|p| p.last_heartbeat),
                 last_buffering: party.as_ref().is_some_and(|p| p.last_buffering),
                 needs_initial_sync: t.needs_initial_sync,
+                speed_nudge: party.as_ref().map_or(1.0, |p| p.speed_nudge),
                 chat: party
                     .as_mut()
                     .map(|p| std::mem::take(&mut p.chat))
@@ -343,7 +367,17 @@ impl AppController {
         }
         let mut out = Vec::new();
         let mut initial_sync = false;
+        let mut new_speed = None;
         self.with_party(|p| {
+            let target = if !p.is_host() && p.room.playing && !state.paused && !state.buffering {
+                catch_up_speed(state.time_pos - p.position_now(), p.speed_nudge)
+            } else {
+                1.0
+            };
+            if target != p.speed_nudge {
+                p.speed_nudge = target;
+                new_speed = Some(target);
+            }
             if p.needs_initial_sync {
                 p.needs_initial_sync = false;
                 initial_sync = true;
@@ -368,6 +402,9 @@ impl AppController {
         });
         for event in out {
             self.realtime_send(event);
+        }
+        if let Some(speed) = new_speed {
+            self.set_party_speed(speed);
         }
         if initial_sync {
             self.apply_party_position();
@@ -521,8 +558,23 @@ impl AppController {
         self.with_party(|_| ()).is_some()
     }
 
+    fn set_party_speed(self: &Arc<Self>, speed: f64) {
+        let player = Arc::clone(&self.player);
+        self.rt.spawn_blocking(move || {
+            let _ = player.set_speed(speed);
+        });
+    }
+
     pub(super) fn clear_party(self: &Arc<Self>) {
-        self.party.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let nudged = self
+            .party
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some_and(|p| p.speed_nudge != 1.0);
+        if nudged {
+            self.set_party_speed(1.0);
+        }
         self.party_pending_invite
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -690,8 +742,19 @@ mod tests {
             last_heartbeat: None,
             last_buffering: false,
             needs_initial_sync: false,
+            speed_nudge: 1.0,
             chat: Vec::new(),
         }
+    }
+
+    #[test]
+    fn small_drift_is_absorbed_by_speed_large_drift_left_to_seek() {
+        assert_eq!(catch_up_speed(0.1, 1.0), 1.0, "within tolerance");
+        assert_eq!(catch_up_speed(-0.5, 1.0), 1.05, "behind: speed up");
+        assert_eq!(catch_up_speed(0.5, 1.0), 0.95, "ahead: slow down");
+        assert_eq!(catch_up_speed(-0.1, 1.05), 1.05, "keeps going until close");
+        assert_eq!(catch_up_speed(-0.03, 1.05), 1.0, "caught up");
+        assert_eq!(catch_up_speed(-3.0, 1.0), 1.0, "too far: seek instead");
     }
 
     #[test]
