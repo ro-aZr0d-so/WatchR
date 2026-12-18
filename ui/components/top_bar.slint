@@ -277,26 +277,33 @@ export component TopBar inherits Rectangle {
                             }
                         }
                         Rectangle { height: 1px; background: Theme.border-subtle; }
-                        if root.account-name != "": MenuEntry {
+                        // Always instantiated: entries created by `if` inside a PopupWindow ignored clicks.
+                        MenuEntry {
+                            visible: root.account-name != "";
+                            height: self.visible ? 40px : 0px;
                             label: "Mon profil et mes amis";
                             icon: @image-url("../../assets/icons/users.svg");
-                            clicked => { menu.close(); root.open-friends(); }
+                            clicked => { root.open-friends(); menu.close(); }
                         }
                         MenuEntry {
                             label: "Paramètres";
                             icon: @image-url("../../assets/icons/settings.svg");
-                            clicked => { menu.close(); root.open-settings(); }
+                            clicked => { root.open-settings(); menu.close(); }
                         }
-                        if root.account-name == "": MenuEntry {
+                        MenuEntry {
+                            visible: root.account-name == "";
+                            height: self.visible ? 40px : 0px;
                             label: "Se connecter";
                             icon: @image-url("../../assets/icons/log-out.svg");
-                            clicked => { menu.close(); root.open-login(); }
+                            clicked => { root.open-login(); menu.close(); }
                         }
-                        if root.account-name != "": MenuEntry {
+                        MenuEntry {
+                            visible: root.account-name != "";
+                            height: self.visible ? 40px : 0px;
                             label: "Se déconnecter";
                             icon: @image-url("../../assets/icons/log-out.svg");
                             danger: true;
-                            clicked => { menu.close(); root.logout(); }
+                            clicked => { root.logout(); menu.close(); }
                         }
                     }
                 }

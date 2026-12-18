@@ -154,6 +154,7 @@ impl AppController {
                 .await;
             ctrl.on_server_disconnected();
             ctrl.show_server_state("Déconnecté. Les données locales sont conservées.", false);
+            ctrl.show_login_if_needed();
         });
     }
 
