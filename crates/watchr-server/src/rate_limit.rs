@@ -66,6 +66,33 @@ pub fn client_ip(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Op
     peer
 }
 
+/// Rate-limiting key: uses `client_ip` (including trusted `X-Forwarded-For`), falling back
+/// to `Tailscale-User-Login` when behind a trusted loopback proxy such as `tailscale serve`.
+pub fn client_rate_key(ext: &Extensions, headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
+    let peer = ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip());
+    if trust_proxy && peer.is_none_or(|ip| ip.is_loopback()) {
+        let forwarded = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .next_back()
+            .and_then(|v| v.trim().parse::<IpAddr>().ok());
+        if let Some(ip) = forwarded {
+            return Some(format!("ip:{ip}"));
+        }
+        if let Some(ts_user) = headers
+            .get("tailscale-user-login")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!("ts:{}", ts_user.to_ascii_lowercase()));
+        }
+    }
+    peer.map(|ip| format!("ip:{ip}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +151,31 @@ mod tests {
         assert!(limiter.check(Some("alice".into())).is_ok());
         assert!(limiter.check(Some("alice".into())).is_err());
         assert!(limiter.check(Some("bob".into())).is_ok());
+    }
+
+    #[test]
+    fn tailscale_user_header_used_as_fallback_behind_trusted_loopback() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "tailscale-user-login",
+            "Alice@Example.ts.net".parse().unwrap(),
+        );
+        let mut loopback_ext = Extensions::new();
+        loopback_ext.insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+
+        assert_eq!(
+            client_rate_key(&loopback_ext, &headers, true).as_deref(),
+            Some("ts:alice@example.ts.net")
+        );
+        assert_eq!(
+            client_rate_key(&loopback_ext, &headers, false).as_deref(),
+            Some("ip:127.0.0.1")
+        );
+
+        headers.insert("x-forwarded-for", "100.64.0.42".parse().unwrap());
+        assert_eq!(
+            client_rate_key(&loopback_ext, &headers, true).as_deref(),
+            Some("ip:100.64.0.42")
+        );
     }
 }

@@ -32,6 +32,13 @@ export global Theme {
     out property <brush> page-ambient: @linear-gradient(180deg, #0e131d 0%, #0b1120 100%);
     out property <length> page-padding: 60px;
 
+    out property <length> bp-phone: 640px;
+    out property <length> bp-compact: 900px;
+    in-out property <bool> is-touch: false;
+    in-out property <bool> is-tv: false;
+    in-out property <length> safe-inset-top: 0px;
+    in-out property <length> safe-inset-bottom: 0px;
+
     out property <length> radius-sm: 6px;
     out property <length> radius-md: 10px;
     out property <length> radius-lg: 14px;

@@ -90,6 +90,44 @@ pub fn addon_url_has_private_config(url: &str) -> bool {
     false
 }
 
+/// Returns `true` when `host` is a loopback, link-local, unspecified, or RFC1918/ULA address.
+/// Tailscale CGNAT (`100.64.0.0/10`) and `*.ts.net` remain allowed.
+pub fn is_restricted_local_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    return mapped.is_loopback()
+                        || mapped.is_private()
+                        || mapped.is_link_local()
+                        || mapped.is_unspecified();
+                }
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        };
+    }
+    false
+}
+
 /// Validates a URL inside a shared-addon payload published by an admin.
 pub fn validate_shared_addon_url(url: &str) -> Result<(), &'static str> {
     if url.is_empty() || url.len() > 4096 {
@@ -116,6 +154,9 @@ pub fn validate_shared_addon_url(url: &str) -> Result<(), &'static str> {
     if host.is_empty() {
         return Err("addon URL must specify a host");
     }
+    if is_restricted_local_host(host) {
+        return Err("addon URL must not target a local or private network address");
+    }
     if addon_url_has_private_config(url) {
         return Err("addon URL contains private configuration");
     }
@@ -133,10 +174,27 @@ mod tests {
             "https://opensubtitles-v3.strem.io/manifest.json",
             "https://watchhub-v2.strem.io/manifest.json",
             "https://x/manifest.json",
-            "http://127.0.0.1:7000/v1.2/manifest.json",
+            "http://100.64.1.2:7000/v1.2/manifest.json",
         ] {
             assert!(!addon_url_has_private_config(url), "{url}");
             assert!(validate_shared_addon_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn local_and_private_hosts_are_rejected_for_shared_addons() {
+        for url in [
+            "http://127.0.0.1:7000/v1.2/manifest.json",
+            "http://localhost:7000/manifest.json",
+            "http://[::1]:7000/manifest.json",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.10:8080/manifest.json",
+            "http://10.0.0.5:8080/manifest.json",
+        ] {
+            assert!(
+                validate_shared_addon_url(url).is_err(),
+                "expected local/private rejection: {url}"
+            );
         }
     }
 

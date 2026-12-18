@@ -334,3 +334,25 @@ async fn concurrent_pushes_never_make_a_pull_skip_a_change() {
     }
     assert_eq!(seen.len(), 2 * ROUNDS, "a pull skipped changes");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_pushes_on_wal_never_fail_with_sqlite_busy() {
+    let (app, pool) = setup_on_file("concurrent-push").await;
+    let token = admin(&app, &pool).await;
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let app = app.clone();
+        let token = token.clone();
+        set.spawn(async move {
+            let body = json!({
+                "history": [movie(&format!("tt{i}"), 10_000 + i as i64)],
+                "watchlist": [movie(&format!("wl{i}"), 10_000 + i as i64)]
+            });
+            push(&app, &token, body).await
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        let (status, body) = res.unwrap();
+        assert_eq!(status, StatusCode::OK, "concurrent push failed: {body}");
+    }
+}

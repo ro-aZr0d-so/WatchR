@@ -19,6 +19,7 @@ import {
     TraktStateData,
 } from "types.slint";
 export { SettingsExtras } from "types.slint";
+export { Theme } from "theme.slint";
 import { Sidebar, BottomNavBar } from "components/sidebar.slint";
 import { TopBar } from "components/top_bar.slint";
 import { PillTabs, PillSelect, Toggle, IconButton, Skeleton, PageTitle } from "components/kit.slint";
@@ -55,6 +56,9 @@ export component MainWindow inherits Window {
     callback party-join();
     callback party-decline();
     callback party-leave();
+    in-out property <string> pending-deep-link-addon: "";
+    callback deep-link-confirm();
+    callback deep-link-cancel();
     in-out property <bool> show-login: false;
     in-out property <bool> nav-can-back: false;
     in-out property <bool> nav-can-forward: false;
@@ -319,8 +323,8 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
 
-        property <bool> phone: root.width < 640px;
-        property <bool> compact: root.width < 960px;
+        property <bool> phone: root.width < Theme.bp-phone;
+        property <bool> compact: root.width < Theme.bp-compact;
 
         init => { self.focus(); }
 
@@ -355,6 +359,7 @@ export component MainWindow inherits Window {
         if !root.player-open: VerticalLayout {
             width: parent.width;
             height: parent.height;
+            padding-top: Theme.safe-inset-top;
 
             HorizontalLayout {
                 vertical-stretch: 1;
@@ -817,7 +822,7 @@ export component MainWindow inherits Window {
 
     if root.party-invite-text != "": Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 16px;
+        y: 16px + Theme.safe-inset-top;
         width: Math.min(parent.width - 32px, 560px);
         height: invite-row.preferred-height;
         border-radius: Theme.radius-lg;
@@ -840,6 +845,34 @@ export component MainWindow inherits Window {
             }
             WatchrButton { label: "Rejoindre"; primary: true; clicked => { root.party-join(); } }
             WatchrButton { label: "Ignorer"; clicked => { root.party-decline(); } }
+        }
+    }
+
+    if root.pending-deep-link-addon != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (root.party-invite-text != "" ? 86px : 16px) + Theme.safe-inset-top;
+        width: Math.min(parent.width - 32px, 560px);
+        height: dl-row.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: #111a2c;
+        border-width: 1px;
+        border-color: Theme.accent;
+
+        dl-row := HorizontalLayout {
+            padding: 12px;
+            padding-left: 18px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.pending-deep-link-addon;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            WatchrButton { label: "Installer"; primary: true; clicked => { root.deep-link-confirm(); } }
+            WatchrButton { label: "Annuler"; clicked => { root.deep-link-cancel(); } }
         }
     }
 

@@ -306,7 +306,9 @@ impl StremioClient {
         loop {
             if let Some((best_idx, _)) = best {
                 if (0..best_idx).all(|i| completed[i]) {
-                    return Ok(best.expect("best checked").1);
+                    if let Some((_, meta)) = best.take() {
+                        return Ok(meta);
+                    }
                 }
             }
 
@@ -473,12 +475,43 @@ impl StremioClient {
             });
         }
 
-        while let Some(res) = join_set.join_next().await {
+        // Once at least one addon has returned playable streams, allow slow addons a 5s grace window
+        // instead of blocking the entire UI for the full 30s HTTP timeout.
+        let mut grace_deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let next_res = match grace_deadline {
+                Some(dl) => match tokio::time::timeout_at(dl, join_set.join_next()).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        let pending = join_set.len();
+                        if pending > 0 {
+                            tracing::debug!(
+                                target: "watchr::stremio",
+                                pending,
+                                "Fenêtre de grâce /stream expirée, restitution des sources déjà reçues"
+                            );
+                            addon_errors.push(format!(
+                                "{pending} addon(s) trop lent(s) ignoré(s) après 5 s"
+                            ));
+                        }
+                        join_set.abort_all();
+                        break;
+                    }
+                },
+                None => join_set.join_next().await,
+            };
+            let Some(res) = next_res else {
+                break;
+            };
             match res {
                 Ok((idx, addon_id, addon_name, url, Ok((streams, val)))) => {
                     if !streams.is_empty() {
                         let mut guard = self.cache.lock().await;
                         insert_cache_entry(&mut guard, url, STREAM_TTL, val);
+                        if grace_deadline.is_none() {
+                            grace_deadline =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        }
                     } else {
                         empty_addons.push(addon_name.clone());
                     }

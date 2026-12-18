@@ -9,6 +9,8 @@ pub struct Config {
     pub bind: SocketAddr,
     pub database_path: PathBuf,
     pub jwt_secret: String,
+    /// Optional dedicated key for encrypting stored user secrets (`WATCHR_DATA_KEY`).
+    pub data_key: Option<String>,
     pub access_ttl_secs: u64,
     pub refresh_ttl_secs: u64,
     /// Empty: no CORS layer (the desktop client does not need one). `*`: any origin.
@@ -18,6 +20,8 @@ pub struct Config {
     pub auth_rate_per_min: u32,
     /// Desktop AppImage offered to clients for download and self-update.
     pub client_appimage: Option<PathBuf>,
+    /// Directory of multi-OS client release artifacts (`watchr-{os}-{arch}.{ext}`).
+    pub client_releases_dir: Option<PathBuf>,
     /// AIOStreams instance where each account gets its own configuration.
     pub aiostreams_url: Option<String>,
 }
@@ -44,10 +48,20 @@ impl Config {
             ));
         }
 
+        let data_key = var("WATCHR_DATA_KEY");
+        if let Some(dk) = data_key.as_deref()
+            && dk.len() < MIN_SECRET_LEN
+        {
+            return Err(format!(
+                "WATCHR_DATA_KEY must be at least {MIN_SECRET_LEN} bytes"
+            ));
+        }
+
         Ok(Self {
             bind: parse(&var, "WATCHR_BIND", "0.0.0.0:8080")?,
             database_path: parse(&var, "WATCHR_DATABASE_PATH", "watchr-server.db")?,
             jwt_secret,
+            data_key,
             access_ttl_secs: parse(&var, "WATCHR_ACCESS_TTL_SECS", "900")?,
             refresh_ttl_secs: parse::<u64>(&var, "WATCHR_REFRESH_TTL_DAYS", "30")? * 86_400,
             cors_origins: var("WATCHR_CORS_ORIGINS")
@@ -61,6 +75,7 @@ impl Config {
             trust_proxy: parse(&var, "WATCHR_TRUST_PROXY", "false")?,
             auth_rate_per_min: parse(&var, "WATCHR_AUTH_RATE_PER_MIN", "10")?,
             client_appimage: var("WATCHR_CLIENT_APPIMAGE").map(PathBuf::from),
+            client_releases_dir: var("WATCHR_CLIENT_RELEASES_DIR").map(PathBuf::from),
             aiostreams_url: var("WATCHR_AIOSTREAMS_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),
         })

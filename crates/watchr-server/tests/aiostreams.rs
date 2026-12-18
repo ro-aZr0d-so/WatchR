@@ -55,11 +55,46 @@ async fn each_account_gets_one_aiostreams_config() {
     assert_eq!(status, StatusCode::OK, "{first}");
     let base = url.trim_end_matches('/');
     let uuid = first["uuid"].as_str().unwrap().to_string();
+    let plain_pw = first["password"].as_str().unwrap().to_string();
     assert_eq!(
         first["manifest_url"],
         format!("{base}/stremio/{uuid}/enc/manifest.json")
     );
     assert_eq!(first["configure_url"], format!("{base}/stremio/configure"));
+
+    let (stored_pw, stored_mf): (String, String) =
+        sqlx::query_as("SELECT password, manifest_url FROM user_aiostreams WHERE uuid = ?1")
+            .bind(&uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        stored_pw.starts_with("enc:v1:"),
+        "password must be encrypted at rest"
+    );
+    assert!(
+        stored_mf.starts_with("enc:v1:"),
+        "manifest_url must be encrypted at rest"
+    );
+    assert!(!stored_pw.contains(&plain_pw));
+    assert!(!stored_mf.contains("/enc/manifest.json"));
+
+    let (stored_pw, stored_mf): (String, String) =
+        sqlx::query_as("SELECT password, manifest_url FROM user_aiostreams WHERE uuid = ?1")
+            .bind(&uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        stored_pw.starts_with("enc:v1:"),
+        "password must be encrypted at rest"
+    );
+    assert!(
+        stored_mf.starts_with("enc:v1:"),
+        "manifest_url must be encrypted at rest"
+    );
+    assert!(!stored_pw.contains(&plain_pw));
+    assert!(!stored_mf.contains("/enc/manifest.json"));
 
     let (_, again) = call(&app, Method::POST, "/api/me/aiostreams", Some(&token), None).await;
     assert_eq!(again, first, "created once, then reused");

@@ -51,7 +51,24 @@ async fn load_existing(
     .bind(user_id)
     .fetch_optional(&state.db)
     .await?;
-    Ok(existing.map(|(uuid, password, manifest)| account(base, uuid, password, manifest)))
+    let Some((uuid, stored_password, stored_manifest)) = existing else {
+        return Ok(None);
+    };
+    let (password, pw_legacy) = state.data_key.open(&stored_password)?;
+    let (manifest, mf_legacy) = state.data_key.open(&stored_manifest)?;
+    if pw_legacy || mf_legacy {
+        let sealed_pw = state.data_key.seal(&password)?;
+        let sealed_mf = state.data_key.seal(&manifest)?;
+        let _ = sqlx::query(
+            "UPDATE user_aiostreams SET password = ?1, manifest_url = ?2 WHERE user_id = ?3",
+        )
+        .bind(&sealed_pw)
+        .bind(&sealed_mf)
+        .bind(user_id)
+        .execute(&state.db)
+        .await;
+    }
+    Ok(Some(account(base, uuid, password, manifest)))
 }
 
 /// The user's account, created on first call. `None` when no instance is configured.
@@ -62,8 +79,10 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
     if let Some(acc) = load_existing(state, user_id, base).await? {
         return Ok(Some(acc));
     }
-    // Double-checked under lock so already-provisioned users never wait on another user's HTTP call.
-    let _creating = state.aiostreams_lock.lock().await;
+    // Per-user lock: double-checked so concurrent calls for one user never create
+    // orphaned configs, while slow/failing AIOStreams never stalls other users.
+    let user_lock = state.aiostreams_lock_for(user_id);
+    let _creating = user_lock.lock().await;
     if let Some(acc) = load_existing(state, user_id, base).await? {
         return Ok(Some(acc));
     }
@@ -100,14 +119,16 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
         "{base}/stremio/{}/{}/manifest.json",
         created.uuid, created.encrypted_password
     );
+    let sealed_password = state.data_key.seal(&password)?;
+    let sealed_manifest = state.data_key.seal(&manifest)?;
     sqlx::query(
         "INSERT INTO user_aiostreams (user_id, uuid, password, manifest_url, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (user_id) DO NOTHING",
     )
     .bind(user_id)
     .bind(&created.uuid)
-    .bind(&password)
-    .bind(&manifest)
+    .bind(&sealed_password)
+    .bind(&sealed_manifest)
     .bind(now_ms())
     .execute(&state.db)
     .await?;

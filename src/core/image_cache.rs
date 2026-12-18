@@ -7,6 +7,10 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Mutex};
 
 const MAX_DISK_CACHE_BYTES: u64 = 150 * 1024 * 1024;
+#[cfg(target_os = "android")]
+const MAX_MEM_CACHE_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
+const MAX_MEM_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Posters and backdrops come from third-party addons: cap the download and
 /// the decoded size so a huge or "decompression bomb" image cannot exhaust memory.
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -44,6 +48,7 @@ pub struct ImageCache {
     order: Mutex<Vec<String>>,
     in_flight: InFlightMap,
     max_entries: usize,
+    max_mem_bytes: usize,
     max_disk_bytes: u64,
     disk_writes: AtomicUsize,
 }
@@ -70,6 +75,7 @@ impl ImageCache {
             order: Mutex::new(Vec::new()),
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             max_entries: 260,
+            max_mem_bytes: MAX_MEM_CACHE_BYTES,
             max_disk_bytes,
             disk_writes: AtomicUsize::new(0),
         })
@@ -108,9 +114,14 @@ impl ImageCache {
         }
         order.push(key.clone());
         mem.insert(key, img);
-        while order.len() > self.max_entries {
+        let mut total_bytes: usize = mem.values().map(|v| v.rgba.len()).sum();
+        while (order.len() > self.max_entries || total_bytes > self.max_mem_bytes)
+            && !order.is_empty()
+        {
             let oldest = order.remove(0);
-            mem.remove(&oldest);
+            if let Some(evicted) = mem.remove(&oldest) {
+                total_bytes = total_bytes.saturating_sub(evicted.rgba.len());
+            }
         }
     }
 

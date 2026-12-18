@@ -190,6 +190,7 @@ pub async fn aiostreams(
     user: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<watchr_shared::AioStreamsAccount>> {
+    state.aiostreams_limiter.check(Some(user.id))?;
     crate::aiostreams::ensure(&state, user.id)
         .await?
         .map(Json)

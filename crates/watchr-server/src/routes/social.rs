@@ -22,6 +22,7 @@ pub async fn send(
     State(state): State<AppState>,
     Json(req): Json<SendRecommendation>,
 ) -> AppResult<(StatusCode, Json<Recommendation>)> {
+    state.user_action_limiter.check(Some(user.id))?;
     let to = req.to_user_id;
     let rec = validate(req)?;
     if to == user.id || !are_friends(&state.db, user.id, to).await? {

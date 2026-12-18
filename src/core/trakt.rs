@@ -16,7 +16,7 @@ fn trakt_client() -> &'static reqwest::Client {
             .timeout(Duration::from_secs(12))
             .user_agent("WatchR-Rust/0.1")
             .build()
-            .expect("Client HTTP Trakt impossible")
+            .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 

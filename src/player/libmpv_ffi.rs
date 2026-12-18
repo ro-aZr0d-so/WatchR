@@ -111,6 +111,7 @@ pub struct MpvOpenGlFbo {
 
 pub type MpvRenderUpdateFn = unsafe extern "C" fn(cb_ctx: *mut c_void);
 
+type FnMpvClientApiVersion = unsafe extern "C" fn() -> libc::c_ulong;
 type FnMpvCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnMpvInitialize = unsafe extern "C" fn(ctx: *mut MpvHandle) -> c_int;
 type FnMpvTerminateDestroy = unsafe extern "C" fn(ctx: *mut MpvHandle);
@@ -232,6 +233,19 @@ fn candidate_library_paths() -> Vec<String> {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            {
+                for name in [
+                    "../Frameworks/libmpv.2.dylib",
+                    "libmpv.2.dylib",
+                    "../lib/libmpv.2.dylib",
+                ] {
+                    let p: PathBuf = dir.join(name);
+                    if p.exists() {
+                        out.push(p.to_string_lossy().to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -244,7 +258,6 @@ fn candidate_library_paths() -> Vec<String> {
             "/usr/lib64/libmpv.so.2".to_string(),
             "/usr/lib/x86_64-linux-gnu/libmpv.so.2".to_string(),
             "/usr/lib/aarch64-linux-gnu/libmpv.so.2".to_string(),
-            "libmpv.so".to_string(),
         ]);
     }
     #[cfg(target_os = "windows")]
@@ -257,7 +270,6 @@ fn candidate_library_paths() -> Vec<String> {
             "/opt/homebrew/lib/libmpv.2.dylib".to_string(),
             "/usr/local/lib/libmpv.2.dylib".to_string(),
             "libmpv.2.dylib".to_string(),
-            "libmpv.dylib".to_string(),
         ]);
     }
 
@@ -266,6 +278,17 @@ fn candidate_library_paths() -> Vec<String> {
 
 impl LibMpv {
     unsafe fn resolve_symbols(lib: Library, loaded_path: String) -> Result<Self, String> {
+        let mpv_client_api_version = *lib
+            .get::<FnMpvClientApiVersion>(b"mpv_client_api_version\0")
+            .map_err(|e| e.to_string())?;
+        let api_version = unsafe { mpv_client_api_version() };
+        if !is_supported_api_version(api_version) {
+            return Err(format!(
+                "ABI libmpv incompatible (version {:#x}, >= 0x20000 requise)",
+                api_version
+            ));
+        }
+
         let mpv_create = *lib
             .get::<FnMpvCreate>(b"mpv_create\0")
             .map_err(|e| e.to_string())?;
@@ -657,9 +680,21 @@ impl LibMpv {
     }
 }
 
+pub fn is_supported_api_version(version: libc::c_ulong) -> bool {
+    version >= (2 << 16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_version_requires_v2_or_newer() {
+        assert!(!is_supported_api_version(0));
+        assert!(!is_supported_api_version((1 << 16) | 109));
+        assert!(is_supported_api_version(2 << 16));
+        assert!(is_supported_api_version((2 << 16) | 4));
+    }
 
     #[test]
     fn ensure_c_numeric_locale_sets_c_locale() {

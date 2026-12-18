@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::response::Response;
+use axum::http::{Extensions, HeaderMap};
+use axum::response::{IntoResponse, Response};
 use watchr_shared::friends::Activity;
 use watchr_shared::ws::{ClientEvent, ServerEvent};
 
@@ -13,6 +14,7 @@ use crate::auth::AuthUser;
 use crate::friends::{are_friends, broadcast_presence};
 use crate::hub::channel;
 use crate::party::{Caller, ConnId, Outbox, PartyError};
+use crate::rate_limit::client_rate_key;
 use crate::util::{now_ms, room_code};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,8 +35,23 @@ const IDLE_LIMIT: Duration = Duration::from_millis(600);
 const CHATTY_PER_SEC: u32 = 5;
 const ROOM_OPS_WINDOW: Duration = Duration::from_secs(10);
 const ROOM_OPS_PER_WINDOW: u32 = 10;
+const PRESENCE_WINDOW: Duration = Duration::from_secs(10);
+const PRESENCE_PER_WINDOW: u32 = 5;
+const BUFFERING_WINDOW: Duration = Duration::from_secs(10);
+const BUFFERING_PER_WINDOW: u32 = 10;
 
-pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+pub async fn upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = state
+        .ws_limiter
+        .check(client_rate_key(&ext, &headers, state.cfg.trust_proxy))
+    {
+        return err.into_response();
+    }
     ws.max_message_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| session(socket, state))
 }
@@ -63,7 +80,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
     let Some(username) = username else { return };
 
     let (tx, mut rx) = channel();
-    let Some(conn) = state.hub.register(user.id, tx) else {
+    let Some((conn, is_first_conn)) = state.hub.register(user.id, tx) else {
         let _ = send(
             &mut socket,
             &error("too_many_connections", "too many open sessions"),
@@ -80,7 +97,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
         .await
         .is_ok()
     {
-        if state.hub.connection_count(user.id) == 1 {
+        if is_first_conn {
             broadcast_presence(&state, user.id).await;
         }
         run(&mut socket, &mut rx, &state, &me).await;
@@ -99,6 +116,8 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
     ping.tick().await;
     let mut chatty = FixedThrottle::new(Duration::from_secs(1), CHATTY_PER_SEC);
     let mut room_ops = FixedThrottle::new(ROOM_OPS_WINDOW, ROOM_OPS_PER_WINDOW);
+    let mut presence_ops = FixedThrottle::new(PRESENCE_WINDOW, PRESENCE_PER_WINDOW);
+    let mut buffering_ops = FixedThrottle::new(BUFFERING_WINDOW, BUFFERING_PER_WINDOW);
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -116,6 +135,17 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
                             | ClientEvent::RoomInvite { .. },
                         ) if !room_ops.allow(Instant::now()) => {
                             state.hub.send_to_conn(me.conn, error("rate_limited", "too many room actions, slow down"));
+                        }
+                        Ok(
+                            ClientEvent::PresenceInvisible { .. }
+                            | ClientEvent::PresenceSet { .. },
+                        ) if !presence_ops.allow(Instant::now()) => {
+                            state.hub.send_to_conn(me.conn, error("rate_limited", "too many presence updates, slow down"));
+                        }
+                        Ok(ClientEvent::Buffering { .. })
+                            if !buffering_ops.allow(Instant::now()) =>
+                        {
+                            state.hub.send_to_conn(me.conn, error("rate_limited", "too many buffering updates, slow down"));
                         }
                         Ok(event) => handle(state, me, event).await,
                         Err(_) => state.hub.send_to_conn(me.conn, error("bad_message", "unknown or malformed event")),

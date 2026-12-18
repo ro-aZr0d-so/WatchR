@@ -2,6 +2,7 @@ slint::include_modules!();
 
 mod core;
 mod desktop;
+mod platform;
 mod player;
 mod ui_bridge;
 
@@ -14,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 fn main() {
     crate::player::libmpv_ffi::ensure_c_numeric_locale();
+    crate::platform::startup_cleanup();
 
     tracing_subscriber::fmt()
         .with_env_filter(

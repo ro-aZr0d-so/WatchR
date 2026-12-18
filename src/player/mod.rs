@@ -1,3 +1,36 @@
+#[cfg(target_os = "android")]
+pub mod android_media;
 pub mod engine;
+#[cfg(not(target_os = "android"))]
 pub mod gl_renderer;
+#[cfg(not(target_os = "android"))]
 pub mod libmpv_ffi;
+
+use engine::{
+    MpvActionResult, MpvBinaryInfo, MpvOpenRequest, MpvPlaybackState, PlayerEventCallback,
+    RedrawCallback,
+};
+
+/// Platform video backend abstraction implemented by `EmbeddedMpvPlayer` on desktop
+/// and `AndroidMediaBackend` on Android/Android TV.
+#[allow(dead_code)]
+pub trait VideoBackend: Send + Sync {
+    fn check_info(&self) -> MpvBinaryInfo;
+    fn get_state(&self) -> MpvPlaybackState;
+    fn has_active_playback(&self) -> bool;
+    fn set_event_callback(&self, cb: PlayerEventCallback);
+    fn set_redraw_callback(&self, cb: RedrawCallback);
+    fn open(self: &std::sync::Arc<Self>, req: MpvOpenRequest, api_base: &str) -> MpvActionResult;
+    fn toggle_pause(&self) -> MpvActionResult;
+    fn seek(&self, seconds: f64, mode: &str) -> MpvActionResult;
+    fn set_volume(&self, volume: f64) -> MpvActionResult;
+    fn set_paused(&self, paused: bool) -> MpvActionResult;
+    fn set_muted(&self, muted: bool) -> MpvActionResult;
+    fn set_audio_track(&self, track_id: i64) -> MpvActionResult;
+    fn set_subtitle_track(&self, track_id: serde_json::Value) -> MpvActionResult;
+    fn set_speed(&self, speed: f64) -> MpvActionResult;
+    fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult;
+    fn set_sub_scale(&self, scale: f64) -> MpvActionResult;
+    fn stop(&self) -> MpvActionResult;
+    fn shutdown(&self);
+}

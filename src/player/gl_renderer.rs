@@ -53,13 +53,13 @@ pub fn queue_video_redraw() {
     {
         return;
     }
-    if let Some(lock) = RENDER_NOTIFY_CB.get() {
-        if let Ok(guard) = lock.lock() {
-            if let Some(cb) = guard.as_ref() {
-                cb();
-                return;
-            }
-        }
+    let cb = RENDER_NOTIFY_CB
+        .get()
+        .and_then(|lock| lock.lock().ok())
+        .and_then(|guard| guard.as_ref().cloned());
+    if let Some(cb) = cb {
+        cb();
+        return;
     }
     REDRAW_PENDING.store(false, Ordering::Release);
 }

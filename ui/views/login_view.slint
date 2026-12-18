@@ -47,7 +47,13 @@ export component LoginView inherits Rectangle {
         width: parent.width;
         height: parent.height;
         init => { self.focus(); }
-        key-pressed => { accept }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.skip();
+                return accept;
+            }
+            reject
+        }
 
         Rectangle { background: Theme.page-ambient; }
 

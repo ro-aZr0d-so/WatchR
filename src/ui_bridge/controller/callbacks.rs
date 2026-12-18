@@ -13,7 +13,6 @@ use crate::ui_bridge::formatters::episode_to_item;
 use crate::{MainWindow, SettingsData};
 use chrono::Utc;
 use serde_json::json;
-use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -33,23 +32,13 @@ impl AppController {
     fn bind_nav_and_catalog_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let weak_fs = ui.as_weak();
-            ui.window().on_winit_window_event(move |win, event| {
-                if let EventResult::PreventDefault =
-                    crate::ui_bridge::zoom::on_window_event(win, event)
-                {
-                    return EventResult::PreventDefault;
-                }
-                if matches!(event, winit::event::WindowEvent::Resized(_)) {
-                    let real_fs = win
-                        .with_winit_window(|w| w.fullscreen().is_some())
-                        .unwrap_or_else(|| win.is_fullscreen());
-                    if let Some(ui) = weak_fs.upgrade() {
-                        if ui.get_is_fullscreen() != real_fs {
-                            ui.set_is_fullscreen(real_fs);
-                        }
+            crate::platform::window::install_event_filter(ui.window(), move |win| {
+                let real_fs = crate::platform::window::is_fullscreen(win);
+                if let Some(ui) = weak_fs.upgrade() {
+                    if ui.get_is_fullscreen() != real_fs {
+                        ui.set_is_fullscreen(real_fs);
                     }
                 }
-                EventResult::Propagate
             });
         }
         {
@@ -1075,6 +1064,10 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_update_restart(move || ctrl.restart_app());
             let ctrl = Arc::clone(self);
+            ui.on_deep_link_confirm(move || ctrl.confirm_deep_link_addon());
+            let ctrl = Arc::clone(self);
+            ui.on_deep_link_cancel(move || ctrl.cancel_deep_link_addon());
+            let ctrl = Arc::clone(self);
             ui.on_show_toast(move |msg| ctrl.show_toast(msg.to_string()));
             let ctrl = Arc::clone(self);
             ui.on_server_sync(move || ctrl.spawn_server_sync(true));
@@ -1281,10 +1274,7 @@ impl AppController {
             let weak = ui.as_weak();
             ui.on_player_toggle_fullscreen(move || {
                 if let Some(ui) = weak.upgrade() {
-                    let currently_fs = ui
-                        .window()
-                        .with_winit_window(|w| w.fullscreen().is_some())
-                        .unwrap_or_else(|| ui.window().is_fullscreen() || ui.get_is_fullscreen());
+                    let currently_fs = crate::platform::window::is_fullscreen(ui.window());
                     apply_fullscreen(&ui, !currently_fs);
                 }
             });

@@ -141,11 +141,29 @@ pub struct SharedAddons {
     pub updated_at: i64,
 }
 
-/// Desktop AppImage published by the server (`GET /api/client/latest`).
+/// Desktop or mobile client release published by the server (`GET /api/client/latest`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientRelease {
     pub sha256: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+impl ClientRelease {
+    pub fn new(sha256: String, size: u64) -> Self {
+        Self {
+            sha256,
+            size,
+            version: None,
+            download_url: None,
+            signature: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

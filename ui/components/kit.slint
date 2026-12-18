@@ -23,11 +23,33 @@ export component PillTabs inherits Rectangle {
             width: txt.preferred-width + (root.compact ? 22px : 34px);
             border-radius: (root.compact ? 30px : 38px) / 2;
             background: i == root.current ? Theme.accent : (t.has-hover ? Theme.bg-hover : transparent);
+            border-width: tab-focus.has-focus ? 2px : 0px;
+            border-color: Theme.focus-ring;
             txt := Text {
                 text: label;
                 color: i == root.current ? #ffffff : Theme.text-secondary;
                 font-size: root.compact ? 13px : 15px;
                 font-weight: i == root.current ? 700 : 500;
+            }
+            tab-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        root.current = i;
+                        root.changed(i);
+                        return accept;
+                    }
+                    if event.text == Key.RightArrow && i + 1 < root.labels.length {
+                        root.current = i + 1;
+                        root.changed(i + 1);
+                        return accept;
+                    }
+                    if event.text == Key.LeftArrow && i > 0 {
+                        root.current = i - 1;
+                        root.changed(i - 1);
+                        return accept;
+                    }
+                    reject
+                }
             }
             t := TouchArea {
                 mouse-cursor: pointer;
@@ -151,6 +173,8 @@ export component Toggle inherits Rectangle {
     height: 30px;
     border-radius: 15px;
     background: root.checked ? Theme.toggle-on : Theme.bg-hover;
+    border-width: toggle-focus.has-focus ? 2px : 0px;
+    border-color: Theme.focus-ring;
     animate background { duration: 150ms; }
 
     Rectangle {
@@ -161,6 +185,16 @@ export component Toggle inherits Rectangle {
         border-radius: 12px;
         background: #ffffff;
         animate x { duration: 150ms; easing: ease-out; }
+    }
+    toggle-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
+        }
     }
     TouchArea {
         mouse-cursor: pointer;
@@ -181,17 +215,26 @@ export component IconButton inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    width: root.size;
-    height: root.size;
-    border-radius: root.size / 2;
+    width: Theme.is-touch ? Math.max(44px, root.size) : root.size;
+    height: self.width;
+    border-radius: self.width / 2;
     background: root.active ? #10b98126 : (t.has-hover ? #ffffff1f : #ffffff0f);
-    border-width: 1px;
-    border-color: root.active ? #10b98199 : #ffffff33;
+    border-width: icon-focus.has-focus ? 2px : 1px;
+    border-color: icon-focus.has-focus ? Theme.focus-ring : (root.active ? #10b98199 : #ffffff33);
     Image {
         source: root.icon;
         width: root.size * 0.38;
         height: root.size * 0.38;
         colorize: root.active ? #34d399 : Theme.text-primary;
+    }
+    icon-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
     }
     t := TouchArea {
         mouse-cursor: pointer;

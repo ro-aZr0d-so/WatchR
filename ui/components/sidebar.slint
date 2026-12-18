@@ -14,8 +14,8 @@ component NavItem inherits Rectangle {
     border-radius: root.compact ? 12px : 14px;
     background: root.active ? #f2542626 : (touch.has-hover ? Theme.bg-elevated : transparent);
     animate background { duration: 120ms; }
-    border-width: 1px;
-    border-color: root.active ? #f2542680 : transparent;
+    border-width: nav-focus.has-focus ? 2px : 1px;
+    border-color: nav-focus.has-focus ? Theme.focus-ring : (root.active ? #f2542680 : transparent);
     clip: true;
 
     Image {
@@ -47,6 +47,16 @@ component NavItem inherits Rectangle {
         height: 22px;
         border-radius: 2px;
         background: Theme.accent;
+    }
+
+    nav-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
     }
 
     touch := TouchArea {
@@ -209,7 +219,7 @@ export component BottomNavBar inherits Rectangle {
     in property <bool> show-addons: true;
     callback navigate(string);
 
-    height: 58px;
+    height: 58px + Theme.safe-inset-bottom;
     background: #0b1019;
 
     Rectangle {
@@ -226,6 +236,7 @@ export component BottomNavBar inherits Rectangle {
         height: parent.height;
         padding-left: 6px;
         padding-right: 6px;
+        padding-bottom: Theme.safe-inset-bottom;
         spacing: 2px;
 
         for page in [
@@ -242,6 +253,8 @@ export component BottomNavBar inherits Rectangle {
             max-width: self.visible ? 9999px : 0px;
             background: nav-touch.has-hover ? #ffffff0a : transparent;
             border-radius: 10px;
+            border-width: bnav-focus.has-focus ? 2px : 0px;
+            border-color: Theme.focus-ring;
 
             if root.current-page == page.id: Rectangle {
                 y: 2px;
@@ -257,6 +270,16 @@ export component BottomNavBar inherits Rectangle {
                 width: 20px;
                 height: 20px;
                 colorize: root.current-page == page.id ? Theme.accent-hover : Theme.text-secondary;
+            }
+
+            bnav-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        root.navigate(page.id);
+                        return accept;
+                    }
+                    reject
+                }
             }
 
             nav-touch := TouchArea {

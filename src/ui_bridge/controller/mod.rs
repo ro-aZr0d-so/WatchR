@@ -32,9 +32,8 @@ use crate::player::engine::{EmbeddedMpvPlayer, MpvOpenRequest};
 use crate::ui_bridge::formatters::{
     addon_to_item, library_entry_to_card, progress_entry_to_card, settings_to_ui, trakt_to_ui,
 };
-use crate::{AddonItemData, MainWindow, MediaCardData};
+use crate::{AddonItemData, MainWindow, MediaCardData, Theme};
 use serde_json::json;
-use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -290,8 +289,9 @@ pub struct AppController {
     pub(super) update_in_progress: std::sync::atomic::AtomicBool,
     pub(super) trakt_auth_gen: AtomicU64,
     pub(super) realtime_tx:
-        Mutex<Option<tokio::sync::mpsc::UnboundedSender<watchr_shared::ws::ClientEvent>>>,
+        Mutex<Option<tokio::sync::mpsc::Sender<watchr_shared::ws::ClientEvent>>>,
     pub(super) realtime_gen: AtomicU64,
+    pub(super) pending_deep_link_addon: Mutex<Option<String>>,
     pub(super) friends: Mutex<Vec<watchr_shared::friends::Friend>>,
     pub(super) profile: Mutex<Option<watchr_shared::UserProfile>>,
     pub(super) current_activity: Mutex<Option<watchr_shared::friends::Activity>>,
@@ -355,6 +355,7 @@ impl AppController {
             trakt_auth_gen: AtomicU64::new(0),
             realtime_tx: Mutex::new(None),
             realtime_gen: AtomicU64::new(0),
+            pending_deep_link_addon: Mutex::new(None),
             friends: Mutex::new(Vec::new()),
             profile: Mutex::new(None),
             current_activity: Mutex::new(None),
@@ -371,6 +372,10 @@ impl AppController {
             continue_gen: AtomicU64::new(0),
             desktop: crate::desktop::Desktop::start(media_command_sink(ui.as_weak())),
         });
+
+        let theme = ui.global::<Theme>();
+        theme.set_is_touch(crate::platform::is_touch_device());
+        theme.set_is_tv(crate::platform::is_tv_mode());
 
         controller.bind_player_events();
         controller.bind_ui_callbacks(ui);
@@ -419,6 +424,47 @@ impl AppController {
         }
     }
 
+    pub(super) fn confirm_deep_link_addon(self: &Arc<Self>) {
+        let url = self
+            .pending_deep_link_addon
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let has_url = url.is_some();
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_pending_deep_link_addon(String::new().into());
+                if has_url {
+                    ui.set_current_page("addons".into());
+                }
+            }
+        });
+        if let Some(url) = url {
+            if !self.server_session().can_manage_addons() {
+                self.show_toast(ADDONS_ADMIN_ONLY);
+                return;
+            }
+            if let Ok(mut prev) = self.previous_page.lock() {
+                *prev = "addons".into();
+            }
+            self.install_addon_from_url(url);
+        }
+    }
+
+    pub(super) fn cancel_deep_link_addon(&self) {
+        *self
+            .pending_deep_link_addon
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_pending_deep_link_addon(String::new().into());
+            }
+        });
+    }
+
     pub fn flush_store(&self) {
         self.store_worker.flush();
     }
@@ -430,16 +476,31 @@ impl AppController {
                     self.show_toast(ADDONS_ADMIN_ONLY);
                     return;
                 }
-                if let Ok(mut prev) = self.previous_page.lock() {
-                    *prev = "addons".into();
+                let already_installed = self
+                    .store
+                    .lock()
+                    .ok()
+                    .is_some_and(|s| s.list_addons().iter().any(|a| a.manifest_url == url));
+                if already_installed {
+                    self.show_toast("Cet addon est déjà installé.");
+                    return;
                 }
+                let host = url::Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| "source externe".to_string());
+                *self
+                    .pending_deep_link_addon
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(url);
                 let weak = self.ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
-                        ui.set_current_page("addons".into());
+                        ui.set_pending_deep_link_addon(
+                            format!("Installer l'addon externe depuis {host} ?").into(),
+                        );
                     }
                 });
-                self.install_addon_from_url(url);
             }
             DeepLink::Detail {
                 media_type,
@@ -836,27 +897,13 @@ pub(super) fn close_player_ui(ui: &MainWindow) {
 }
 
 pub(super) fn set_cursor_visible(ui: &MainWindow, visible: bool) {
-    ui.window()
-        .with_winit_window(|w| w.set_cursor_visible(visible));
+    crate::platform::window::set_cursor_visible(ui.window(), visible);
 }
 
 /// Applies borderless fullscreen reliably on Wayland/KDE, X11, Windows, and macOS.
 pub(super) fn apply_fullscreen(ui: &MainWindow, enabled: bool) {
     ui.set_is_fullscreen(enabled);
-    if enabled {
-        ui.window().set_maximized(false);
-    }
-    ui.window().set_fullscreen(enabled);
-    ui.window().with_winit_window(|w| {
-        let target = if enabled {
-            Some(winit::window::Fullscreen::Borderless(w.current_monitor()))
-        } else {
-            None
-        };
-        w.set_fullscreen(target);
-        w.request_redraw();
-    });
-    ui.window().request_redraw();
+    crate::platform::window::set_borderless_fullscreen(ui.window(), enabled);
 }
 
 /// Routes MPRIS commands through the player's UI callbacks, so Watch Party rules still apply.
@@ -892,8 +939,7 @@ fn media_command_sink(weak: slint::Weak<MainWindow>) -> crate::desktop::CommandS
 /// Only plain web links reach the system opener: addons supply these URLs, and
 /// `file://` or custom schemes would launch arbitrary local handlers.
 pub(super) fn browser_url(raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw.trim()).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then(|| url.to_string())
+    crate::platform::desktop::browser_url(raw)
 }
 
 /// `https://www.youtube.com/watch?v=…` for a well-formed YouTube video id.
@@ -908,22 +954,7 @@ pub(super) fn youtube_url(yt_id: &str) -> Option<String> {
 
 /// Opens `url` in the system browser without blocking the UI.
 pub(super) fn open_in_browser(url: &str) {
-    let Some(url) = browser_url(url) else {
-        tracing::warn!("Lien externe refusé (seuls http et https sont ouverts)");
-        return;
-    };
-    // Not `cmd /C start`: cmd would interpret `&` in the URL as a command separator.
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(&url).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
-    if let Err(err) = result {
-        tracing::warn!("Impossible d'ouvrir le navigateur : {err}");
-    }
+    crate::platform::desktop::open_in_browser(url);
 }
 
 /// Rebuilds the visible Addons list filtered by title/id/description.

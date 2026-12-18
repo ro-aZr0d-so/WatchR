@@ -59,7 +59,7 @@ export component WatchrButton inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 36px;
+    height: Theme.is-touch || Theme.is-tv ? 44px : 36px;
     min-width: 84px;
     border-radius: Theme.radius-md;
     background: root.disabled ? Theme.bg-elevated :
@@ -67,8 +67,9 @@ export component WatchrButton inherits Rectangle {
                 root.danger ? (touch.has-hover ? #dc2626 : Theme.danger-soft) :
                 root.active ? Theme.accent-soft :
                 (touch.has-hover ? Theme.bg-hover : Theme.bg-elevated);
-    border-width: 1px;
-    border-color: root.primary ? transparent :
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? Theme.focus-ring :
+                  root.primary ? transparent :
                   root.danger ? #ef444444 :
                   root.active ? Theme.accent :
                   Theme.border-subtle;
@@ -84,10 +85,21 @@ export component WatchrButton inherits Rectangle {
                    root.active ? Theme.accent-hover :
                    root.danger ? #fca5a5 :
                    Theme.text-primary;
-            font-size: 13px;
+            font-size: Theme.is-tv ? 15px : 13px;
             font-weight: root.primary || root.active ? 700 : 600;
             vertical-alignment: center;
             horizontal-alignment: center;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: !root.disabled;
+        key-pressed(event) => {
+            if !root.disabled && (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
         }
     }
 
@@ -98,4 +110,7 @@ export component WatchrButton inherits Rectangle {
             root.clicked();
         }
     }
+
+    accessible-role: button;
+    accessible-label: root.label;
 }

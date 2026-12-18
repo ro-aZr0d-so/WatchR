@@ -27,7 +27,7 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 
 /// Drops what was queued while offline: replayed after a reconnect, an old
 /// seek or pause would rewind or stop the whole watch party.
-fn drain_stale(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> usize {
+fn drain_stale(rx: &mut mpsc::Receiver<ClientEvent>) -> usize {
     std::iter::from_fn(|| rx.try_recv().ok()).count()
 }
 
@@ -64,7 +64,7 @@ fn unauthorized_retry_delay(streak: u32, backoff: Duration) -> Option<Duration> 
 impl AppController {
     pub(super) fn start_realtime(self: &Arc<Self>) {
         let gen = self.realtime_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(128);
         *self.realtime_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let ctrl = Arc::clone(self);
         self.rt
@@ -94,7 +94,7 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            let _ = tx.send(event);
+            let _ = tx.try_send(event);
         }
     }
 
@@ -113,11 +113,7 @@ impl AppController {
         });
     }
 
-    async fn realtime_loop(
-        self: &Arc<Self>,
-        gen: u64,
-        mut rx: mpsc::UnboundedReceiver<ClientEvent>,
-    ) {
+    async fn realtime_loop(self: &Arc<Self>, gen: u64, mut rx: mpsc::Receiver<ClientEvent>) {
         let mut backoff = MIN_BACKOFF;
         let mut unauth_streak: u32 = 0;
         while self.realtime_gen.load(Ordering::Acquire) == gen {
@@ -168,7 +164,7 @@ impl AppController {
         self: &Arc<Self>,
         url: &str,
         token: String,
-        rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+        rx: &mut mpsc::Receiver<ClientEvent>,
     ) -> LinkEnd {
         let connect = tokio::time::timeout(
             Duration::from_secs(15),
@@ -289,6 +285,10 @@ impl AppController {
             }
             ServerEvent::Error { code, message } => {
                 tracing::debug!(target: "watchr::server", %code, %message, "Erreur temps réel");
+                *self
+                    .party_pending_invite
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 if party_gone(&code) && self.party_active() {
                     self.clear_party();
                 } else if party_gone(&code) {
@@ -379,7 +379,6 @@ impl AppController {
         self.rt.spawn(async move {
             ctrl.update_server_session(move |s| s.invisible = invisible)
                 .await;
-            ctrl.realtime_send(ClientEvent::PresenceInvisible { invisible });
             let body = PatchMeRequest {
                 invisible: Some(invisible),
                 ..PatchMeRequest::default()
@@ -460,9 +459,9 @@ mod tests {
 
     #[test]
     fn offline_queue_is_dropped_before_reconnecting() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(16);
         for p in [1.0, 2.0, 3.0] {
-            tx.send(ClientEvent::Seek { position_secs: p }).unwrap();
+            tx.try_send(ClientEvent::Seek { position_secs: p }).unwrap();
         }
         assert_eq!(drain_stale(&mut rx), 3);
         assert!(rx.try_recv().is_err());

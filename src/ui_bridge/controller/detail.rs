@@ -177,7 +177,11 @@ impl AppController {
                         .is_some()
                 };
                 let weak_ui = ctrl.ui_weak.clone();
+                let ctrl_gen = Arc::clone(&ctrl);
                 let _ = slint::invoke_from_event_loop(move || {
+                    if ctrl_gen.detail_gen.load(Ordering::Acquire) != gen {
+                        return;
+                    }
                     let Some(ui) = weak_ui.upgrade() else {
                         return;
                     };
@@ -305,7 +309,13 @@ impl AppController {
             }
 
             let weak_err = ctrl.ui_weak.clone();
+            let ctrl_gen = Arc::clone(&ctrl);
             let _ = slint::invoke_from_event_loop(move || {
+                if ctrl_gen.detail_gen.load(Ordering::Acquire) != gen
+                    || ctrl_gen.streams_gen.load(Ordering::Acquire) != sgen
+                {
+                    return;
+                }
                 if let Some(ui) = weak_err.upgrade() {
                     ui.set_detail_stream_error(err_banner_ui.into());
                 }
@@ -405,7 +415,13 @@ impl AppController {
                 }
             }
             let weak_err = ctrl.ui_weak.clone();
+            let ctrl_gen = Arc::clone(&ctrl);
             let _ = slint::invoke_from_event_loop(move || {
+                if ctrl_gen.detail_gen.load(Ordering::Acquire) != gen
+                    || ctrl_gen.streams_gen.load(Ordering::Acquire) != sgen
+                {
+                    return;
+                }
                 if let Some(ui) = weak_err.upgrade() {
                     ui.set_detail_stream_error(err_banner_ui.into());
                 }

@@ -14,7 +14,9 @@ tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 tower = { version = "0.5", features = ["util"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 argon2 = "0.6"
+base64 = "0.22"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+ring = "0.17"
 sha2 = "0.11"
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }

@@ -3,7 +3,8 @@
 
 use crate::MainWindow;
 use slint::platform::WindowEvent;
-use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+#[cfg(not(target_os = "android"))]
+use slint::winit_030::{winit, EventResult};
 use slint::ComponentHandle;
 use std::cell::Cell;
 
@@ -31,6 +32,7 @@ fn env_override() -> bool {
 /// Part of the window's winit event filter (Slint keeps a single filter per window): keeps the
 /// zoom across system scale changes (monitor change, desktop setting) and applies a zoom
 /// requested before the window existed.
+#[cfg(not(target_os = "android"))]
 pub fn on_window_event(window: &slint::Window, event: &winit::event::WindowEvent) -> EventResult {
     if env_override() {
         return EventResult::Propagate;
@@ -59,7 +61,7 @@ pub fn apply(ui: &MainWindow, zoom: i64) {
 }
 
 fn apply_current(window: &slint::Window) -> bool {
-    let Some(system) = window.with_winit_window(|w| w.scale_factor() as f32) else {
+    let Some(system) = crate::platform::window::scale_factor(window) else {
         return false;
     };
     set_scale(window, system * ZOOM.with(Cell::get));

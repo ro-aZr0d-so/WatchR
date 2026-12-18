@@ -763,7 +763,11 @@ impl AppController {
             })
             .collect();
         let weak_ui = self.ui_weak.clone();
+        let ctrl_gen = Arc::clone(self);
         let _ = slint::invoke_from_event_loop(move || {
+            if ctrl_gen.explore_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
             if let Some(ui) = weak_ui.upgrade() {
                 let cards: Vec<MediaCardData> = batch.iter().map(catalog_meta_to_card).collect();
                 ui.set_explore_loading(false);

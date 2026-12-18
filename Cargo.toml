@@ -9,8 +9,7 @@ edition = "2021"
 description = "WatchR — Application desktop 100 % Rust native avec Slint et libmpv intégré"
 
 [dependencies]
-slint = { version = "1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "unstable-winit-030"] }
-glow = "0.16"
+slint = { version = "1", default-features = false, features = ["compat-1-2", "std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,18 +20,26 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-libloading = "0.8"
-libc = "0.2"
-# Verifies self-updates of the AppImage (already used by watchr-server).
+# Verifies self-updates (SHA-256 + Ed25519 signature).
 sha2 = "0.11"
+ring = "0.17"
+base64 = "0.22"
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
-# Desktop integration: OS notifications (new episodes, invites) and Discord presence.
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
+slint = { version = "1", default-features = false, features = ["backend-winit", "renderer-femtovg", "unstable-winit-030"] }
+glow = "0.16"
+libloading = "0.8"
+libc = "0.2"
 notify-rust = "4"
 discord-rich-presence = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1", default-features = false, features = ["backend-android-activity-06", "renderer-skia"] }
 
 # Media keys and desktop media widgets through MPRIS (D-Bus, already pulled in by slint's zbus).
 [target.'cfg(target_os = "linux")'.dependencies]

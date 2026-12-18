@@ -33,6 +33,12 @@ async fn run() -> Result<(), String> {
     tokio::spawn(purge_expired_tokens(pool.clone()));
 
     let bind = cfg.bind;
+    if bind.ip().is_loopback() && !cfg.trust_proxy {
+        tracing::warn!(
+            %bind,
+            "WATCHR_BIND is loopback while WATCHR_TRUST_PROXY=false; behind tailscale serve all users will share one 127.0.0.1 rate-limit bucket"
+        );
+    }
     let state = AppState::new(pool, cfg)?;
     tokio::spawn(expire_empty_rooms(state.hub.clone()));
     let listener = tokio::net::TcpListener::bind(bind)

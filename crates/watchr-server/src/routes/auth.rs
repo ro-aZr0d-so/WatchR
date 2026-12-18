@@ -9,19 +9,19 @@ use crate::auth::{
     hash_password, hash_refresh_token, issue_tokens, revoke_family, verify_password,
 };
 use crate::error::{AppError, AppResult, is_unique_violation};
-use crate::rate_limit::{RateLimiter, client_ip};
+use crate::rate_limit::{RateLimiter, client_rate_key};
 use crate::util::{friend_code, now_ms};
 
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
 
 fn throttle(
-    limiter: &RateLimiter,
+    limiter: &RateLimiter<String>,
     state: &AppState,
     ext: &Extensions,
     headers: &HeaderMap,
 ) -> AppResult<()> {
-    limiter.check(client_ip(ext, headers, state.cfg.trust_proxy))
+    limiter.check(client_rate_key(ext, headers, state.cfg.trust_proxy))
 }
 
 pub(super) fn validate_username(raw: &str) -> AppResult<&str> {
@@ -58,7 +58,7 @@ pub async fn register(
     let password_hash = hash_password(req.password).await?;
 
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)")
         .bind(&username)
         .fetch_one(&mut *tx)
@@ -144,7 +144,7 @@ pub async fn refresh(
     throttle(&state.refresh_limiter, &state, &ext, &headers)?;
     let hash = hash_refresh_token(req.refresh_token.trim());
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
 
     // Claim the token atomically: two concurrent refreshes cannot both succeed.
     let claimed: Option<(i64, String)> = sqlx::query_as(
@@ -241,16 +241,31 @@ async fn replay_within_grace(
 /// Ends the session the refresh token belongs to. Always 204, known token or not.
 pub async fn logout(
     State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
     Json(req): Json<RefreshRequest>,
 ) -> AppResult<StatusCode> {
-    let family: Option<String> =
-        sqlx::query_scalar("SELECT family_id FROM refresh_tokens WHERE token_hash = ?1")
+    throttle(&state.refresh_limiter, &state, &ext, &headers)?;
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = ?1")
             .bind(hash_refresh_token(req.refresh_token.trim()))
             .fetch_optional(&state.db)
             .await?;
-    if let Some(family) = family {
+    if let Some((user_id, family)) = row {
         let mut conn = state.db.acquire().await?;
         revoke_family(&mut conn, &family).await?;
+        let active_sessions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM refresh_tokens
+             WHERE user_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+        )
+        .bind(user_id)
+        .bind(now_ms())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap_or(0);
+        if active_sessions == 0 {
+            state.hub.disconnect_user(user_id);
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

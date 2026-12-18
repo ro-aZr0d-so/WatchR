@@ -114,11 +114,15 @@ impl AppController {
                 aiostreams_manifest: String::new(),
             };
             let stored = session.clone();
+            let can_addons = stored.can_manage_addons();
             ctrl.update_server_session(move |s| *s = stored).await;
             let weak = ctrl.ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_show_login(false);
+                    if !can_addons && ui.get_current_page() == "addons" {
+                        ui.set_current_page("discover".into());
+                    }
                 }
             });
             ctrl.show_toast(format!(
@@ -327,18 +331,27 @@ impl AppController {
             return 0;
         }
         self.run_store_write(move |store| {
-            let mut changed = 0;
-            for h in &history {
-                let remote = (!h.deleted).then(|| history_to_progress(h));
-                changed +=
-                    usize::from(store.merge_remote_progress(&h.item_key, remote, h.updated_at));
-            }
-            for w in &watchlist {
-                let remote = (!w.deleted).then(|| watchlist_to_library(w));
-                changed +=
-                    usize::from(store.merge_remote_library(&w.item_key, remote, w.updated_at));
-            }
-            changed
+            let h_batch: Vec<(String, Option<serde_json::Value>, i64)> = history
+                .iter()
+                .map(|h| {
+                    (
+                        h.item_key.clone(),
+                        (!h.deleted).then(|| history_to_progress(h)),
+                        h.updated_at,
+                    )
+                })
+                .collect();
+            let w_batch: Vec<(String, Option<serde_json::Value>, i64)> = watchlist
+                .iter()
+                .map(|w| {
+                    (
+                        w.item_key.clone(),
+                        (!w.deleted).then(|| watchlist_to_library(w)),
+                        w.updated_at,
+                    )
+                })
+                .collect();
+            store.apply_remote_batch(&h_batch, &w_batch)
         })
         .await
         .unwrap_or(0)

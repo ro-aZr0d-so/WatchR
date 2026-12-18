@@ -224,6 +224,7 @@ impl Rooms {
     }
 
     pub fn join(&mut self, c: &Caller, code: &str, now: i64) -> Result<Outbox, PartyError> {
+        self.gc(now);
         let code = code.trim().to_ascii_uppercase();
         let room = self.rooms.get(&code).ok_or(PartyError(
             "room_not_found",
@@ -255,6 +256,9 @@ impl Rooms {
         for old_conn in evicted {
             self.by_conn.remove(&old_conn);
             out.push((old_conn, ServerEvent::RoomLeft { code: code.clone() }));
+        }
+        if room.members.is_empty() {
+            room.host_id = c.user_id;
         }
         room.members.push(Member {
             conn: c.conn,

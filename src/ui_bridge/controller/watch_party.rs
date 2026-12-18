@@ -389,7 +389,7 @@ impl AppController {
             {
                 p.last_heartbeat = Some(Instant::now());
                 out.push(ClientEvent::Heartbeat {
-                    position_secs: state.time_pos,
+                    position_secs: state.time_pos.max(0.0),
                     playing: !state.paused,
                 });
             }

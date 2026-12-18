@@ -69,6 +69,7 @@ pub async fn request(
     State(state): State<AppState>,
     Json(req): Json<FriendRequest>,
 ) -> AppResult<(StatusCode, Json<Friend>)> {
+    state.user_action_limiter.check(Some(user.id))?;
     let lookup = match (req.friend_code.as_deref(), req.username.as_deref()) {
         (Some(code), _) if !code.trim().is_empty() => {
             sqlx::query_as::<_, UserCard>(
@@ -186,11 +187,12 @@ pub async fn block(
     State(state): State<AppState>,
     Path(other): Path<i64>,
 ) -> AppResult<StatusCode> {
+    state.user_action_limiter.check(Some(user.id))?;
     if other == user.id {
         return Err(AppError::BadRequest("you cannot block yourself"));
     }
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     // A user blocked by `other` cannot overwrite that block (404, like an unknown user).
     let blocked_by_other: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM friendships

@@ -2,8 +2,11 @@
 //! Each integration runs on its own thread and only receives snapshots, so a missing
 //! D-Bus session or a closed Discord never blocks playback.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+#[cfg(not(target_os = "android"))]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,27 +73,35 @@ impl Desktop {
 
     /// Starts, restarts or stops the Discord presence; `None` or an empty id disables it.
     pub fn set_discord(&self, client_id: Option<&str>) {
-        let client_id = client_id
-            .map(str::trim)
-            .filter(|id| is_discord_client_id(id));
-        let Ok(mut guard) = self.discord.lock() else {
-            return;
-        };
-        if guard.as_ref().map(|(id, _)| id.as_str()) == client_id {
+        #[cfg(target_os = "android")]
+        {
+            let _ = client_id;
             return;
         }
-        // Dropping the sender ends the previous thread, which clears its activity.
-        *guard = client_id.map(|id| {
-            let (tx, rx) = mpsc::channel();
-            let current = self.last.lock().ok().and_then(|l| l.clone());
-            let _ = tx.send(current);
-            let owned = id.to_string();
-            std::thread::Builder::new()
-                .name("watchr-discord".into())
-                .spawn(move || discord::run(&owned, rx))
-                .ok();
-            (id.to_string(), tx)
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let client_id = client_id
+                .map(str::trim)
+                .filter(|id| is_discord_client_id(id));
+            let Ok(mut guard) = self.discord.lock() else {
+                return;
+            };
+            if guard.as_ref().map(|(id, _)| id.as_str()) == client_id {
+                return;
+            }
+            // Dropping the sender ends the previous thread, which clears its activity.
+            *guard = client_id.map(|id| {
+                let (tx, rx) = mpsc::channel();
+                let current = self.last.lock().ok().and_then(|l| l.clone());
+                let _ = tx.send(current);
+                let owned = id.to_string();
+                std::thread::Builder::new()
+                    .name("watchr-discord".into())
+                    .spawn(move || discord::run(&owned, rx))
+                    .ok();
+                (id.to_string(), tx)
+            });
+        }
     }
 }
 
@@ -101,18 +112,26 @@ fn is_discord_client_id(id: &str) -> bool {
 
 /// Shows an OS notification without blocking the caller; failures are only logged.
 pub fn notify(summary: &str, body: &str) {
-    let (summary, body) = (summary.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        if let Err(err) = notify_rust::Notification::new()
-            .appname("WatchR")
-            .summary(&summary)
-            .body(&body)
-            .icon("watchr-rust")
-            .show()
-        {
-            tracing::debug!("Notification système impossible : {err}");
-        }
-    });
+    #[cfg(target_os = "android")]
+    {
+        let _ = (summary, body);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (summary, body) = (summary.to_string(), body.to_string());
+        std::thread::spawn(move || {
+            if let Err(err) = notify_rust::Notification::new()
+                .appname("WatchR")
+                .summary(&summary)
+                .body(&body)
+                .icon("watchr")
+                .show()
+            {
+                tracing::debug!("Notification système impossible : {err}");
+            }
+        });
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -219,6 +238,7 @@ mod mpris {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 mod discord {
     use super::{Duration, NowPlaying, Receiver, RecvTimeoutError};
     use discord_rich_presence::activity::{Activity, ActivityType, Assets, Timestamps};

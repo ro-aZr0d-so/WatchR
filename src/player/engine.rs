@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -193,7 +193,7 @@ pub struct EmbeddedMpvPlayer {
     lib: Option<Arc<LibMpv>>,
     load_error: Option<String>,
     gl_error: Mutex<Option<String>>,
-    handle: Mutex<Option<HandlePtr>>,
+    handle: RwLock<Option<HandlePtr>>,
     render_ctx: Mutex<Option<RenderCtxPtr>>,
     state: Arc<Mutex<MpvPlaybackState>>,
     pending_subtitles: Arc<Mutex<Vec<MpvExternalSubtitle>>>,
@@ -218,7 +218,7 @@ impl EmbeddedMpvPlayer {
             lib,
             load_error,
             gl_error: Mutex::new(None),
-            handle: Mutex::new(None),
+            handle: RwLock::new(None),
             render_ctx: Mutex::new(None),
             state: Arc::new(Mutex::new(MpvPlaybackState::default())),
             pending_subtitles: Arc::new(Mutex::new(Vec::new())),
@@ -278,7 +278,7 @@ impl EmbeddedMpvPlayer {
                 .unwrap_or_else(|| "libmpv introuvable sur ce système.".into())
         })?;
 
-        let mut h_guard = self.handle.lock().map_err(|_| "Verrou libmpv corrompu")?;
+        let mut h_guard = self.handle.write().map_err(|_| "Verrou libmpv corrompu")?;
         if h_guard.is_some() {
             return Ok(());
         }
@@ -360,11 +360,10 @@ impl EmbeddedMpvPlayer {
     ) -> Result<(), String> {
         self.ensure_initialized()?;
         let lib = self.lib.as_ref().ok_or("libmpv non chargé")?;
-        let raw_handle = self
-            .handle
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.0))
+        let h_guard = self.handle.read().map_err(|_| "Verrou libmpv corrompu")?;
+        let raw_handle = h_guard
+            .as_ref()
+            .map(|p| p.0)
             .ok_or("Handle libmpv non initialisé")?;
 
         let mut r_guard = self.render_ctx.lock().map_err(|_| "Verrou render_ctx")?;
@@ -454,7 +453,7 @@ impl EmbeddedMpvPlayer {
                 };
                 let raw_handle = player
                     .handle
-                    .lock()
+                    .read()
                     .ok()
                     .and_then(|g| g.as_ref().map(|p| p.0));
                 let Some(handle) = raw_handle else {
@@ -926,12 +925,8 @@ impl EmbeddedMpvPlayer {
             };
         };
 
-        let raw_handle = self
-            .handle
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.0));
-        let Some(handle) = raw_handle else {
+        let h_guard = self.handle.read().ok();
+        let Some(handle) = h_guard.as_ref().and_then(|g| g.as_ref().map(|p| p.0)) else {
             return MpvActionResult {
                 ok: false,
                 error: Some("Instance libmpv non initialisée.".into()),
@@ -1113,12 +1108,8 @@ impl EmbeddedMpvPlayer {
                 state: None,
             };
         };
-        let raw_handle = self
-            .handle
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.0));
-        let Some(handle) = raw_handle else {
+        let h_guard = self.handle.read().ok();
+        let Some(handle) = h_guard.as_ref().and_then(|g| g.as_ref().map(|p| p.0)) else {
             return MpvActionResult {
                 ok: false,
                 error: Some("Lecteur libmpv non initialisé.".into()),
@@ -1281,7 +1272,7 @@ impl EmbeddedMpvPlayer {
 
         // 1. Wake up mpv_wait_event so the event thread exits immediately
         if let Some(lib) = self.lib.as_ref() {
-            if let Ok(guard) = self.handle.lock() {
+            if let Ok(guard) = self.handle.read() {
                 if let Some(ref h) = *guard {
                     lib.wakeup(h.0);
                 }
@@ -1317,12 +1308,69 @@ impl EmbeddedMpvPlayer {
 
         // 4. Finally destroy the mpv core handle
         if let Some(lib) = self.lib.as_ref() {
-            if let Ok(mut guard) = self.handle.lock() {
+            if let Ok(mut guard) = self.handle.write() {
                 if let Some(h) = guard.take() {
                     lib.terminate_destroy(h.0);
                 }
             }
         }
+    }
+}
+
+impl crate::player::VideoBackend for EmbeddedMpvPlayer {
+    fn check_info(&self) -> MpvBinaryInfo {
+        EmbeddedMpvPlayer::check_info(self)
+    }
+    fn get_state(&self) -> MpvPlaybackState {
+        EmbeddedMpvPlayer::get_state(self)
+    }
+    fn has_active_playback(&self) -> bool {
+        EmbeddedMpvPlayer::has_active_playback(self)
+    }
+    fn set_event_callback(&self, cb: PlayerEventCallback) {
+        EmbeddedMpvPlayer::set_event_callback(self, cb);
+    }
+    fn set_redraw_callback(&self, cb: RedrawCallback) {
+        EmbeddedMpvPlayer::set_redraw_callback(self, cb);
+    }
+    fn open(self: &Arc<Self>, req: MpvOpenRequest, api_base: &str) -> MpvActionResult {
+        EmbeddedMpvPlayer::open(self, req, api_base)
+    }
+    fn toggle_pause(&self) -> MpvActionResult {
+        EmbeddedMpvPlayer::toggle_pause(self)
+    }
+    fn seek(&self, seconds: f64, mode: &str) -> MpvActionResult {
+        EmbeddedMpvPlayer::seek(self, seconds, mode)
+    }
+    fn set_volume(&self, volume: f64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_volume(self, volume)
+    }
+    fn set_paused(&self, paused: bool) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_paused(self, paused)
+    }
+    fn set_muted(&self, muted: bool) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_muted(self, muted)
+    }
+    fn set_audio_track(&self, track_id: i64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_audio_track(self, track_id)
+    }
+    fn set_subtitle_track(&self, track_id: serde_json::Value) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_subtitle_track(self, track_id)
+    }
+    fn set_speed(&self, speed: f64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_speed(self, speed)
+    }
+    fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_sub_delay(self, delay_secs)
+    }
+    fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_sub_scale(self, scale)
+    }
+    fn stop(&self) -> MpvActionResult {
+        EmbeddedMpvPlayer::stop(self)
+    }
+    fn shutdown(&self) {
+        EmbeddedMpvPlayer::shutdown(self);
     }
 }
 

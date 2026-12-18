@@ -201,7 +201,7 @@ pub async fn push(
     }
 
     let mut res = PushResponse::default();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     for item in req.history {
         if upsert_history(&mut tx, user.id, &item).await? {
             res.applied += 1;

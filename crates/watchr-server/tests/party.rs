@@ -168,3 +168,40 @@ async fn room_created_mid_playback_preserves_host_position_and_playing_state() {
     assert_eq!(joined["playing"], true);
     assert!(joined["position_secs"].as_f64().unwrap() >= 1500.0);
 }
+
+#[tokio::test]
+async fn joining_empty_room_transfers_host_and_ws_presence_is_throttled() {
+    let p = pair(true).await;
+    let mut host = ws_connect(p.addr, &p.admin_token).await;
+    ws_send(
+        &mut host,
+        json!({"type": "room:create", "data": {"media": {"media_id": "tt1", "media_type": "movie"}}}),
+    )
+    .await;
+    let code = expect(&mut host, "room:state").await["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Host disconnects alone: room stays alive for TTL, then Neo joins and becomes host.
+    drop(host);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let mut guest = ws_connect(p.addr, &p.neo_token).await;
+    ws_send(
+        &mut guest,
+        json!({"type": "room:join", "data": {"code": code}}),
+    )
+    .await;
+    let joined = expect(&mut guest, "room:state").await;
+    assert_eq!(joined["host_id"], p.neo_id);
+
+    for _ in 0..8 {
+        ws_send(
+            &mut guest,
+            json!({"type": "presence:invisible", "data": {"invisible": true}}),
+        )
+        .await;
+    }
+    let err = expect(&mut guest, "error").await;
+    assert_eq!(err["code"], "rate_limited");
+}

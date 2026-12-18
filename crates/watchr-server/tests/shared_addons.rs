@@ -49,6 +49,7 @@ async fn admin_publishes_and_users_read_shared_addons() {
         json!([{"id": "x", "manifestUrl": "https://addon.example/manifest.json?token=abc"}]),
         json!([{"id": "x", "manifestUrl": "file:///etc/passwd"}]),
         json!([{"id": "x", "manifestUrl": "https://x/manifest.json", "baseUrl": "https://x/rd=123"}]),
+        json!([{"id": "x", "manifestUrl": "http://127.0.0.1:7000/manifest.json"}]),
         json!(["not-an-object"]),
     ] {
         let (status, _) = publish(p.admin_token.clone(), bad_payload.to_string()).await;
@@ -58,4 +59,25 @@ async fn admin_publishes_and_users_read_shared_addons() {
             "server must reject {bad_payload}"
         );
     }
+
+    // Disallowed arbitrary/secret fields are stripped when publishing.
+    let dirty = json!([{
+        "id": "clean",
+        "manifestUrl": "https://x/manifest.json",
+        "headers": {"Authorization": "Bearer TOP_SECRET"},
+        "manifest": {
+            "id": "clean",
+            "name": "Clean",
+            "config": [{"key": "debridKey"}],
+            "secrets": "nope"
+        }
+    }])
+    .to_string();
+    let (status, published) = publish(p.admin_token.clone(), dirty).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = published["data"].as_str().unwrap();
+    assert!(!stored.contains("TOP_SECRET"));
+    assert!(!stored.contains("debridKey"));
+    assert!(!stored.contains("\"headers\""));
+    assert!(!stored.contains("\"secrets\""));
 }

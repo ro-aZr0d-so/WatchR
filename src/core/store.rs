@@ -482,6 +482,13 @@ pub fn analyze_addon_mask(manifest_url: &str, name: &str) -> (bool, String) {
 
 /// Removes any raw addon URL or embedded API keys/opaque path segments/query tokens from error strings.
 pub fn scrub_secrets_from_text(text: &str, target_url: &str) -> String {
+    static RE_INLINE_SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(apikey|api_key|token|password|secret|rd|ad|pm|dl|ed|torbox|tb)(?:=|%3d)[^&\s|/]+",
+        )
+        .expect("static inline secret regex")
+    });
+
     let mut out = text.to_string();
     if !target_url.is_empty() {
         out = out.replace(target_url, "[addon]");
@@ -500,8 +507,11 @@ pub fn scrub_secrets_from_text(text: &str, target_url: &str) -> String {
                     out = out.replace(s, "[redacted]");
                 }
                 for part in s.split(['|', '&', ';']) {
-                    if let Some((_, val)) = part.split_once('=').or_else(|| part.split_once("%3D"))
-                    {
+                    let kv = part
+                        .split_once('=')
+                        .or_else(|| part.split_once("%3D"))
+                        .or_else(|| part.split_once("%3d"));
+                    if let Some((_, val)) = kv {
                         if val.len() >= 6 {
                             out = out.replace(val, "[redacted]");
                         }
@@ -520,7 +530,9 @@ pub fn scrub_secrets_from_text(text: &str, target_url: &str) -> String {
             }
         }
     }
-    out
+    RE_INLINE_SECRET
+        .replace_all(&out, "$1=[redacted]")
+        .into_owned()
 }
 
 pub fn to_public_local_addon(addon: &LocalInstalledAddon) -> LocalInstalledAddon {
@@ -570,77 +582,19 @@ pub struct LocalStandaloneStore {
     next_progress_pos: i64,
 }
 
-fn non_empty_env_path(key: &str) -> Option<PathBuf> {
-    std::env::var_os(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-/// Default legacy data directory used as fallback before XDG/Windows user dirs.
+/// Default legacy data directory used as fallback before XDG/OS user dirs.
 pub fn default_legacy_app_data_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        non_empty_env_path("LOCALAPPDATA")
-            .or_else(|| non_empty_env_path("APPDATA"))
-            .or_else(|| non_empty_env_path("USERPROFILE").map(|h| h.join("AppData").join("Local")))
-            .unwrap_or_else(std::env::temp_dir)
-            .join("watchr")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        non_empty_env_path("HOME")
-            .map(|h| h.join(".local").join("share").join("watchr"))
-            .unwrap_or_else(|| std::env::temp_dir().join("watchr"))
-    }
+    crate::platform::paths::default_legacy_app_data_dir()
 }
 
-/// Resolves standard config and data directories:
-/// - Linux/macOS: `$XDG_CONFIG_HOME/watchr` (`~/.config/watchr`) & `$XDG_DATA_HOME/watchr` (`~/.local/share/watchr`)
-/// - Windows: `%APPDATA%\watchr` & `%LOCALAPPDATA%\watchr`
+/// Resolves standard config and data directories for the active OS.
 pub fn resolve_watchr_dirs(fallback_dir: &Path) -> (PathBuf, PathBuf) {
-    #[cfg(target_os = "windows")]
-    let (config_root, data_root) = {
-        let profile = non_empty_env_path("USERPROFILE");
-        let cfg = non_empty_env_path("APPDATA")
-            .or_else(|| profile.as_ref().map(|h| h.join("AppData").join("Roaming")));
-        let data = non_empty_env_path("LOCALAPPDATA")
-            .or_else(|| non_empty_env_path("APPDATA"))
-            .or_else(|| profile.as_ref().map(|h| h.join("AppData").join("Local")));
-        (cfg, data)
-    };
-    #[cfg(not(target_os = "windows"))]
-    let (config_root, data_root) = {
-        let home = non_empty_env_path("HOME");
-        let cfg = non_empty_env_path("XDG_CONFIG_HOME")
-            .or_else(|| home.as_ref().map(|h| h.join(".config")));
-        let data = non_empty_env_path("XDG_DATA_HOME")
-            .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
-        (cfg, data)
-    };
-
-    let config_dir = config_root
-        .map(|p| p.join("watchr"))
-        .unwrap_or_else(|| fallback_dir.join("config"));
-    let data_dir = data_root
-        .map(|p| p.join("watchr"))
-        .unwrap_or_else(|| fallback_dir.join("data"));
-
-    let _ = fs::create_dir_all(&config_dir);
-    let _ = fs::create_dir_all(&data_dir);
-    (config_dir, data_dir)
+    crate::platform::paths::resolve_watchr_dirs(fallback_dir)
 }
 
 /// Resolves the standard cache root directory for WatchR (images, temporary cache).
 pub fn resolve_watchr_cache_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    let cache_root = non_empty_env_path("LOCALAPPDATA")
-        .or_else(|| non_empty_env_path("USERPROFILE").map(|h| h.join("AppData").join("Local")))
-        .unwrap_or_else(std::env::temp_dir);
-    #[cfg(not(target_os = "windows"))]
-    let cache_root = non_empty_env_path("XDG_CACHE_HOME")
-        .or_else(|| non_empty_env_path("HOME").map(|h| h.join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    cache_root.join("watchr-rust")
+    crate::platform::paths::resolve_watchr_cache_dir()
 }
 
 const SCHEMA_VERSION: i64 = 1;
@@ -849,60 +803,11 @@ fn init_and_migrate_db(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Impossible de créer le dossier parent : {e}"))?;
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Impossible d'ouvrir le fichier : {e}"))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Impossible d'écrire le fichier : {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Impossible de synchroniser le fichier : {e}"))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("Impossible de restreindre les permissions : {e}"))?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes).map_err(|e| format!("Impossible d'écrire le fichier : {e}"))
-    }
+    crate::platform::permissions::write_private_file(path, bytes)
 }
 
 fn restrict_db_permissions(db_path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let wal = PathBuf::from(format!("{}-wal", db_path.display()));
-        let shm = PathBuf::from(format!("{}-shm", db_path.display()));
-        for path in [db_path, wal.as_path(), shm.as_path()] {
-            if path.exists() {
-                if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
-                    tracing::warn!(
-                        target: "watchr::store",
-                        path = %path.display(),
-                        error = %err,
-                        "Impossible de restreindre les permissions SQLite à 0600"
-                    );
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = db_path;
-    }
+    crate::platform::permissions::restrict_db_permissions(db_path);
 }
 
 fn open_db(db_path: &Path) -> (Connection, Option<String>) {
@@ -1759,17 +1664,37 @@ impl LocalStandaloneStore {
 
     pub fn clear_all_progress(&mut self) -> usize {
         let count = self.state.progress.len();
-        if count > 0 {
-            for item in std::mem::take(&mut self.state.progress) {
-                if let Some(key) = progress_item_key(&item) {
-                    self.record_tombstone("progress", &key, &item);
+        if count == 0 {
+            return 0;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let track_tombstones = self.server_sync_enabled();
+        let res = (|| -> rusqlite::Result<()> {
+            let tx = self.db.unchecked_transaction()?;
+            if track_tombstones {
+                for item in &self.state.progress {
+                    if let (Some(key), Ok(json)) = (progress_item_key(item), to_json(item)) {
+                        tx.execute(
+                            "INSERT INTO sync_tombstones (kind, item_key, deleted_at, data) VALUES (?1, ?2, ?3, ?4)
+                             ON CONFLICT (kind, item_key) DO UPDATE SET deleted_at = excluded.deleted_at, data = excluded.data",
+                            params!["progress", key, now_ms, json],
+                        )?;
+                    }
                 }
             }
-            if let Err(err) = self.db.execute("DELETE FROM progress", []) {
+            tx.execute("DELETE FROM progress", [])?;
+            tx.commit()
+        })();
+        match res {
+            Ok(()) => {
+                self.state.progress.clear();
+                count
+            }
+            Err(err) => {
                 self.log_db_err("clear_all_progress", err);
+                0
             }
         }
-        count
     }
 
     fn server_sync_enabled(&self) -> bool {
@@ -1914,6 +1839,7 @@ impl LocalStandaloneStore {
 
     /// Applies a progress entry from the server if it is newer than the local
     /// one (`None` = remote deletion). Returns whether anything changed.
+    #[cfg(test)]
     pub fn merge_remote_progress(
         &mut self,
         key: &str,
@@ -1970,6 +1896,7 @@ impl LocalStandaloneStore {
     }
 
     /// Library counterpart of [`Self::merge_remote_progress`]; `key` is `type:id`.
+    #[cfg(test)]
     pub fn merge_remote_library(
         &mut self,
         key: &str,
@@ -2015,6 +1942,161 @@ impl LocalStandaloneStore {
             None => return false,
         }
         true
+    }
+
+    /// Applies an entire remote pull batch in a single SQLite transaction,
+    /// mutating in-memory state only if the commit succeeds.
+    pub fn apply_remote_batch(
+        &mut self,
+        history: &[(String, Option<Value>, i64)],
+        watchlist: &[(String, Option<Value>, i64)],
+    ) -> usize {
+        if history.is_empty() && watchlist.is_empty() {
+            return 0;
+        }
+        let mut next_progress = self.state.progress.clone();
+        let mut next_library = self.state.library.clone();
+        let mut prog_pos = self.next_progress_pos;
+        let mut lib_pos = self.next_library_pos;
+        let mut changed = 0usize;
+
+        enum Op {
+            UpsertProgress { key: String, pos: i64, json: String },
+            DeleteProgress { key: String },
+            UpsertLibrary { key: String, pos: i64, json: String },
+            DeleteLibrary { key: String },
+        }
+        let mut ops = Vec::new();
+
+        for (key, remote, remote_ms) in history {
+            let local = next_progress
+                .iter()
+                .position(|existing| progress_item_key(existing).as_deref() == Some(key.as_str()));
+            if local.is_some_and(|i| item_updated_ms(&next_progress[i]) >= *remote_ms) {
+                continue;
+            }
+            match remote {
+                Some(raw) => {
+                    let mut item = raw.clone();
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("lastStreamUrl");
+                    }
+                    let Ok(json) = to_json(&item) else { continue };
+                    if let Some(i) = local {
+                        next_progress.remove(i);
+                    }
+                    let at = next_progress
+                        .iter()
+                        .position(|existing| item_updated_ms(existing) < *remote_ms)
+                        .unwrap_or(next_progress.len());
+                    next_progress.insert(at, item);
+                    ops.push(Op::UpsertProgress {
+                        key: key.clone(),
+                        pos: prog_pos,
+                        json,
+                    });
+                    prog_pos += 1;
+                    changed += 1;
+                }
+                None if local.is_some() => {
+                    if let Some(i) = local {
+                        next_progress.remove(i);
+                    }
+                    ops.push(Op::DeleteProgress { key: key.clone() });
+                    changed += 1;
+                }
+                None => {}
+            }
+        }
+
+        for (key, remote, remote_ms) in watchlist {
+            let local = next_library
+                .iter()
+                .position(|existing| library_item_key(existing).as_deref() == Some(key.as_str()));
+            if local.is_some_and(|i| item_updated_ms(&next_library[i]) >= *remote_ms) {
+                continue;
+            }
+            match remote {
+                Some(raw) => {
+                    let item = raw.clone();
+                    let Ok(json) = to_json(&item) else { continue };
+                    if let Some(i) = local {
+                        next_library.remove(i);
+                    }
+                    next_library.insert(0, item);
+                    ops.push(Op::UpsertLibrary {
+                        key: key.clone(),
+                        pos: lib_pos,
+                        json,
+                    });
+                    lib_pos += 1;
+                    changed += 1;
+                }
+                None if local.is_some() => {
+                    if let Some(i) = local {
+                        next_library.remove(i);
+                    }
+                    ops.push(Op::DeleteLibrary { key: key.clone() });
+                    changed += 1;
+                }
+                None => {}
+            }
+        }
+
+        if ops.is_empty() {
+            return 0;
+        }
+
+        let res = (|| -> rusqlite::Result<()> {
+            let tx = self.db.unchecked_transaction()?;
+            for op in &ops {
+                match op {
+                    Op::UpsertProgress { key, pos, json } => {
+                        tx.execute(
+                            "INSERT INTO progress (key, pos, data) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, data = excluded.data",
+                            params![key, pos, json],
+                        )?;
+                        tx.execute(
+                            "DELETE FROM sync_tombstones WHERE kind = 'progress' AND item_key = ?1",
+                            params![key],
+                        )?;
+                    }
+                    Op::DeleteProgress { key } => {
+                        tx.execute("DELETE FROM progress WHERE key = ?1", params![key])?;
+                    }
+                    Op::UpsertLibrary { key, pos, json } => {
+                        tx.execute(
+                            "INSERT INTO library (item_key, pos, data) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(item_key) DO UPDATE SET pos = excluded.pos, data = excluded.data",
+                            params![key, pos, json],
+                        )?;
+                        tx.execute(
+                            "DELETE FROM sync_tombstones WHERE kind = 'library' AND item_key = ?1",
+                            params![key],
+                        )?;
+                    }
+                    Op::DeleteLibrary { key } => {
+                        tx.execute("DELETE FROM library WHERE item_key = ?1", params![key])?;
+                    }
+                }
+            }
+            tx.commit()
+        })();
+
+        match res {
+            Ok(()) => {
+                self.state.progress = next_progress;
+                self.state.library = next_library;
+                self.next_progress_pos = prog_pos;
+                self.next_library_pos = lib_pos;
+                changed
+            }
+            Err(err) => {
+                self.log_db_err("apply_remote_batch", err);
+                0
+            }
+        }
     }
 
     pub fn get_settings(&self) -> Value {
@@ -3000,6 +3082,59 @@ mod tests {
         write_private_file(&target, b"{\"version\":1}").unwrap();
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scrub_secrets_redacts_inline_secrets_even_without_target_url() {
+        let s = scrub_secrets_from_text(
+            "failed on https://x.org/rd%3dMYSECRETKEY/manifest.json?token=TOK123",
+            "",
+        );
+        assert!(!s.contains("MYSECRETKEY"));
+        assert!(!s.contains("TOK123"));
+    }
+
+    #[test]
+    fn apply_remote_batch_commits_atomically_and_reloads_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-batch-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let db_path = tmp.join("watchr.db");
+        let mut store = LocalStandaloneStore::open_at(&db_path, tmp.clone(), &[], None);
+        let changed = store.apply_remote_batch(
+            &[(
+                "movie:tt0133093".into(),
+                Some(json!({
+                    "key": "movie:tt0133093",
+                    "mediaId": "tt0133093",
+                    "mediaType": "movie",
+                    "name": "Matrix",
+                    "position": 120.0,
+                    "duration": 6000.0,
+                    "watched": false,
+                    "updatedAt": "2026-01-01T00:00:10.000Z"
+                })),
+                1_767_225_610_000,
+            )],
+            &[(
+                "movie:tt0133093".into(),
+                Some(json!({
+                    "id": "tt0133093",
+                    "type": "movie",
+                    "name": "Matrix",
+                    "updatedAt": "2026-01-01T00:00:10.000Z"
+                })),
+                1_767_225_610_000,
+            )],
+        );
+        assert_eq!(changed, 2);
+        drop(store);
+
+        let reopened = LocalStandaloneStore::open_at(&db_path, tmp.clone(), &[], None);
+        assert_eq!(reopened.list_progress().len(), 1);
+        assert_eq!(reopened.list_library().len(), 1);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

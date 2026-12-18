@@ -39,14 +39,24 @@ pub fn channel() -> (EventTx, EventRx) {
 
 impl Hub {
     /// `None` when the user already has `MAX_CONNS_PER_USER` connections.
-    pub fn register(&self, user_id: i64, tx: EventTx) -> Option<ConnId> {
+    /// Returns `(conn_id, is_first_connection)` atomically under the write lock.
+    pub fn register(&self, user_id: i64, tx: EventTx) -> Option<(ConnId, bool)> {
         let mut conns = self.conns.write().unwrap_or_else(PoisonError::into_inner);
-        if conns.values().filter(|c| c.user_id == user_id).count() >= MAX_CONNS_PER_USER {
+        let existing = conns.values().filter(|c| c.user_id == user_id).count();
+        if existing >= MAX_CONNS_PER_USER {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         conns.insert(id, Conn { user_id, tx });
-        Some(id)
+        Some((id, existing == 0))
+    }
+
+    /// Drops all active WebSocket senders for `user_id` (causing their tasks to close).
+    pub fn disconnect_user(&self, user_id: i64) {
+        let mut conns = self.conns.write().unwrap_or_else(PoisonError::into_inner);
+        conns.retain(|_, c| c.user_id != user_id);
+        drop(conns);
+        self.set_activity(user_id, None);
     }
 
     /// Returns whether the user still has another connection.
@@ -161,8 +171,10 @@ mod tests {
     fn tracks_connections_and_hides_invisible_users() {
         let hub = Hub::default();
         let (tx, mut rx) = channel();
-        let a = hub.register(7, tx.clone()).unwrap();
-        let b = hub.register(7, tx).unwrap();
+        let (a, a_first) = hub.register(7, tx.clone()).unwrap();
+        let (b, b_first) = hub.register(7, tx).unwrap();
+        assert!(a_first);
+        assert!(!b_first);
         assert_ne!(a, b);
         hub.set_activity(
             7,

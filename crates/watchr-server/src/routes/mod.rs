@@ -7,12 +7,15 @@ mod social;
 mod sync;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, Method, header};
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::AppState;
+
+const SYNC_AND_ADDONS_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
@@ -29,8 +32,15 @@ pub fn router(state: AppState) -> Router {
         .route("/recommendations", get(social::list).post(social::send))
         .route("/recommendations/{id}", delete(social::remove))
         .route("/sync/pull", get(sync::pull))
-        .route("/sync/push", post(sync::push))
-        .route("/admin/shared-addons", put(admin::publish_shared_addons))
+        .route(
+            "/sync/push",
+            post(sync::push).layer(DefaultBodyLimit::max(SYNC_AND_ADDONS_BODY_LIMIT)),
+        )
+        .route(
+            "/admin/shared-addons",
+            put(admin::publish_shared_addons)
+                .layer(DefaultBodyLimit::max(SYNC_AND_ADDONS_BODY_LIMIT)),
+        )
         .route("/shared-addons", get(admin::shared_addons))
         .route("/me/aiostreams", post(me::aiostreams))
         .route("/client/latest", get(client::latest));
@@ -39,6 +49,14 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws", get(crate::ws::upgrade))
         .route("/download/WatchR.AppImage", get(client::download))
+        .route(
+            "/download/{os}/{arch}/{filename}",
+            get(client::download_artifact),
+        )
+        .route(
+            "/download/beta/{os}/{arch}/{filename}",
+            get(client::download_beta_artifact),
+        )
         .nest("/api", api)
         .layer(TraceLayer::new_for_http());
     if let Some(cors) = cors_layer(&state.cfg.cors_origins) {
