@@ -1,12 +1,21 @@
-#[cfg(target_os = "android")]
-pub mod android_media;
+pub mod types;
+
+#[cfg(not(target_os = "android"))]
 pub mod engine;
 #[cfg(not(target_os = "android"))]
 pub mod gl_renderer;
 #[cfg(not(target_os = "android"))]
 pub mod libmpv_ffi;
 
-use engine::{
+#[cfg(target_os = "android")]
+pub mod android_media;
+#[cfg(target_os = "android")]
+pub mod engine {
+    pub use super::android_media::AndroidMediaBackend as EmbeddedMpvPlayer;
+    pub use super::types::*;
+}
+
+use types::{
     MpvActionResult, MpvBinaryInfo, MpvOpenRequest, MpvPlaybackState, PlayerEventCallback,
     RedrawCallback,
 };

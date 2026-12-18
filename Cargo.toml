@@ -6,7 +6,15 @@ resolver = "2"
 name = "watchr-rust"
 version = "0.1.0"
 edition = "2021"
-description = "WatchR — Application desktop 100 % Rust native avec Slint et libmpv intégré"
+description = "WatchR — Application desktop & mobile 100 % Rust native avec Slint et lecteur natif"
+
+[lib]
+name = "watchr_rust"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "watchr-rust"
+path = "src/main.rs"
 
 [dependencies]
 slint = { version = "1", default-features = false, features = ["compat-1-2", "std"] }

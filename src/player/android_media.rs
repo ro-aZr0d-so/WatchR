@@ -1,13 +1,17 @@
-use crate::player::engine::{
-    MpvActionResult, MpvBinaryInfo, MpvOpenRequest, MpvPlaybackState, PlayerEventCallback,
-    RedrawCallback,
+use crate::player::types::{
+    clamp_sub_scale, MpvActionResult, MpvBinaryInfo, MpvOpenRequest, MpvPlaybackState, PlayerEvent,
+    PlayerEventCallback, RedrawCallback,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Android Media3 / ExoPlayer backend (populated in Lot 3).
+/// Android Media3 / ExoPlayer backend implementing `VideoBackend`.
+/// Synchronizes playback state with Kotlin `PlayerActivity` (ExoPlayer) via `state` and `on_event`,
+/// keeping Watch Party sync, progress saving and Trakt scrobbling working identically to desktop.
 #[allow(dead_code)]
 pub struct AndroidMediaBackend {
     state: Arc<Mutex<MpvPlaybackState>>,
+    active_playback: AtomicBool,
     on_event: Mutex<Option<PlayerEventCallback>>,
 }
 
@@ -16,13 +20,55 @@ impl AndroidMediaBackend {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Arc::new(Mutex::new(MpvPlaybackState::default())),
+            active_playback: AtomicBool::new(false),
             on_event: Mutex::new(None),
         })
     }
-}
 
-impl crate::player::VideoBackend for AndroidMediaBackend {
-    fn check_info(&self) -> MpvBinaryInfo {
+    fn emit_state(&self) {
+        let snapshot = self.get_state();
+        if let Ok(g) = self.on_event.lock() {
+            if let Some(cb) = g.as_ref() {
+                cb(PlayerEvent::State(snapshot));
+            }
+        }
+    }
+
+    fn emit_closed(&self) {
+        let snapshot = self.get_state();
+        if let Ok(g) = self.on_event.lock() {
+            if let Some(cb) = g.as_ref() {
+                cb(PlayerEvent::Closed(snapshot));
+            }
+        }
+    }
+
+    pub fn update_from_native_player(
+        &self,
+        position_secs: f64,
+        duration_secs: f64,
+        paused: bool,
+        buffering: bool,
+    ) {
+        if let Ok(mut s) = self.state.lock() {
+            s.video_ready = true;
+            s.time_pos = position_secs.max(0.0);
+            s.duration = duration_secs.max(0.0);
+            s.paused = paused;
+            s.buffering = buffering;
+            s.status = if buffering {
+                "buffering"
+            } else if paused {
+                "paused"
+            } else {
+                "playing"
+            }
+            .into();
+        }
+        self.emit_state();
+    }
+
+    pub fn check_info(&self) -> MpvBinaryInfo {
         MpvBinaryInfo {
             available: true,
             binary_path: None,
@@ -32,129 +78,277 @@ impl crate::player::VideoBackend for AndroidMediaBackend {
         }
     }
 
-    fn get_state(&self) -> MpvPlaybackState {
+    pub fn get_state(&self) -> MpvPlaybackState {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    fn has_active_playback(&self) -> bool {
-        false
+    pub fn has_active_playback(&self) -> bool {
+        self.active_playback.load(Ordering::Acquire)
     }
 
-    fn set_event_callback(&self, cb: PlayerEventCallback) {
+    pub fn set_event_callback(&self, cb: PlayerEventCallback) {
         if let Ok(mut g) = self.on_event.lock() {
             *g = Some(cb);
         }
     }
 
-    fn set_redraw_callback(&self, _cb: RedrawCallback) {}
+    pub fn set_redraw_callback(&self, _cb: RedrawCallback) {}
 
-    fn open(self: &Arc<Self>, _req: MpvOpenRequest, _api_base: &str) -> MpvActionResult {
+    pub fn open(self: &Arc<Self>, req: MpvOpenRequest, _api_base: &str) -> MpvActionResult {
+        self.active_playback.store(true, Ordering::Release);
+        if let Ok(mut s) = self.state.lock() {
+            s.title = req.title.clone();
+            s.time_pos = req.start_time.unwrap_or(0.0).max(0.0);
+            s.paused = false;
+            s.buffering = true;
+            s.video_ready = true;
+            s.status = "starting".into();
+            s.error = None;
+        }
+        tracing::info!(
+            target: "watchr::android",
+            url = %req.url,
+            title = %req.title,
+            "Ouverture flux sur Android Media3"
+        );
+        self.emit_state();
         MpvActionResult {
-            ok: false,
-            error: Some("Pont Media3 Android en attente d'initialisation".into()),
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: Some(self.get_state()),
+        }
+    }
+
+    pub fn toggle_pause(&self) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.paused = !s.paused;
+            s.status = if s.paused { "paused" } else { "playing" }.into();
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: Some(self.get_state()),
+        }
+    }
+
+    pub fn seek(&self, seconds: f64, mode: &str) -> MpvActionResult {
+        if !seconds.is_finite() {
+            return MpvActionResult {
+                ok: false,
+                error: Some("Position invalide.".into()),
+                install_hint: None,
+                state: None,
+            };
+        }
+        if let Ok(mut s) = self.state.lock() {
+            let next = if mode == "relative" {
+                s.time_pos + seconds
+            } else {
+                seconds
+            };
+            s.time_pos = next.max(0.0);
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: Some(self.get_state()),
+        }
+    }
+
+    pub fn set_volume(&self, volume: f64) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.volume = volume.clamp(0.0, 100.0).round() as i64;
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
             install_hint: None,
             state: None,
         }
     }
 
+    pub fn set_paused(&self, paused: bool) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.paused = paused;
+            s.status = if paused { "paused" } else { "playing" }.into();
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.muted = muted;
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_audio_track(&self, track_id: i64) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.active_audio_id = Some(track_id);
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_subtitle_track(&self, track_id: serde_json::Value) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.active_subtitle_id = track_id.as_i64();
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_speed(&self, speed: f64) -> MpvActionResult {
+        let clamped = if speed.is_finite() {
+            speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        if let Ok(mut s) = self.state.lock() {
+            s.speed = clamped;
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.sub_delay = if delay_secs.is_finite() {
+                delay_secs.clamp(-60.0, 60.0)
+            } else {
+                0.0
+            };
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
+        if let Ok(mut s) = self.state.lock() {
+            s.sub_scale = clamp_sub_scale(scale);
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn stop(&self) -> MpvActionResult {
+        self.active_playback.store(false, Ordering::Release);
+        if let Ok(mut s) = self.state.lock() {
+            s.status = "idle".into();
+            s.video_ready = false;
+            s.buffering = false;
+            s.time_pos = 0.0;
+        }
+        self.emit_closed();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.active_playback.store(false, Ordering::Release);
+    }
+}
+
+impl crate::player::VideoBackend for AndroidMediaBackend {
+    fn check_info(&self) -> MpvBinaryInfo {
+        AndroidMediaBackend::check_info(self)
+    }
+    fn get_state(&self) -> MpvPlaybackState {
+        AndroidMediaBackend::get_state(self)
+    }
+    fn has_active_playback(&self) -> bool {
+        AndroidMediaBackend::has_active_playback(self)
+    }
+    fn set_event_callback(&self, cb: PlayerEventCallback) {
+        AndroidMediaBackend::set_event_callback(self, cb);
+    }
+    fn set_redraw_callback(&self, cb: RedrawCallback) {
+        AndroidMediaBackend::set_redraw_callback(self, cb);
+    }
+    fn open(self: &Arc<Self>, req: MpvOpenRequest, api_base: &str) -> MpvActionResult {
+        AndroidMediaBackend::open(self, req, api_base)
+    }
     fn toggle_pause(&self) -> MpvActionResult {
-        MpvActionResult {
-            ok: false,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+        AndroidMediaBackend::toggle_pause(self)
     }
-
-    fn seek(&self, _seconds: f64, _mode: &str) -> MpvActionResult {
-        MpvActionResult {
-            ok: false,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn seek(&self, seconds: f64, mode: &str) -> MpvActionResult {
+        AndroidMediaBackend::seek(self, seconds, mode)
     }
-
-    fn set_volume(&self, _volume: f64) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_volume(&self, volume: f64) -> MpvActionResult {
+        AndroidMediaBackend::set_volume(self, volume)
     }
-
-    fn set_paused(&self, _paused: bool) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_paused(&self, paused: bool) -> MpvActionResult {
+        AndroidMediaBackend::set_paused(self, paused)
     }
-
-    fn set_muted(&self, _muted: bool) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_muted(&self, muted: bool) -> MpvActionResult {
+        AndroidMediaBackend::set_muted(self, muted)
     }
-
-    fn set_audio_track(&self, _track_id: i64) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_audio_track(&self, track_id: i64) -> MpvActionResult {
+        AndroidMediaBackend::set_audio_track(self, track_id)
     }
-
-    fn set_subtitle_track(&self, _track_id: serde_json::Value) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_subtitle_track(&self, track_id: serde_json::Value) -> MpvActionResult {
+        AndroidMediaBackend::set_subtitle_track(self, track_id)
     }
-
-    fn set_speed(&self, _speed: f64) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_speed(&self, speed: f64) -> MpvActionResult {
+        AndroidMediaBackend::set_speed(self, speed)
     }
-
-    fn set_sub_delay(&self, _delay_secs: f64) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult {
+        AndroidMediaBackend::set_sub_delay(self, delay_secs)
     }
-
-    fn set_sub_scale(&self, _scale: f64) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+    fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
+        AndroidMediaBackend::set_sub_scale(self, scale)
     }
-
     fn stop(&self) -> MpvActionResult {
-        MpvActionResult {
-            ok: true,
-            error: None,
-            install_hint: None,
-            state: None,
-        }
+        AndroidMediaBackend::stop(self)
     }
-
-    fn shutdown(&self) {}
+    fn shutdown(&self) {
+        AndroidMediaBackend::shutdown(self);
+    }
 }
