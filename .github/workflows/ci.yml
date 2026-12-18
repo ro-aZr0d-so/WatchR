@@ -4,36 +4,61 @@ on:
   push:
     branches: ["main", "feat/*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  verify:
+  linux:
     name: Format, Clippy & Tests (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libfontconfig1-dev \
+            libfreetype6-dev \
             libxkbcommon-dev \
-            libgl1-mesa-dev \
-            libdbus-1-dev \
+            libwayland-dev \
             libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
-            libwayland-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+            libgl1-mesa-dev \
+            libdbus-1-dev
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Run workspace verification
         run: bash scripts/verify.sh
+
+  windows:
+    name: Clippy & Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # libmpv is loaded at runtime (libloading): no DLL needed to compile and test.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
