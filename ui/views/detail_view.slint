@@ -74,9 +74,11 @@ component DetailInfoPane inherits Flickable {
     property <length> text-max: 640px;
     property <length> logo-h: root.short ? 56px : (root.phone ? 72px : (root.compact ? 96px : 132px));
 
-    VerticalLayout {
+    // At least the pane's height (content sits at the bottom), more when the episodes overflow.
+    content-height: Math.max(self.height, info.preferred-height);
+    info := VerticalLayout {
         width: parent.width;
-        min-height: root.height;
+        height: parent.content-height;
         alignment: end;
         spacing: root.short ? 10px : (root.compact ? 16px : 22px);
         padding-top: root.short ? 8px : 24px;
