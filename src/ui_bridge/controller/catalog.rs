@@ -785,6 +785,39 @@ impl AppController {
         self.hydrate_list_urls(poster_jobs, CardTarget::Explore(gen));
     }
 
+    /// Top-bar suggestions: the first titles matching what is being typed.
+    pub(super) fn suggest_search(self: &Arc<Self>, query: String) {
+        const SUGGESTIONS: usize = 8;
+        let gen = self.suggest_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let query = query.trim().to_string();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            // Cards hold a Slint image (not Send): convert on the UI thread.
+            let metas: Vec<CatalogMeta> = if query.chars().count() < 2 {
+                Vec::new()
+            } else {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if ctrl.suggest_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                let addons = ctrl.enabled_addons();
+                let items = ctrl.stremio.search_all_addons(&addons, &query, None).await;
+                items.into_iter().take(SUGGESTIONS).collect()
+            };
+            if ctrl.suggest_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            let weak = ctrl.ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let cards: Vec<MediaCardData> =
+                        metas.iter().map(catalog_meta_to_card).collect();
+                    ui.set_search_suggestions(ModelRc::new(VecModel::from(cards)));
+                }
+            });
+        });
+    }
+
     pub(super) fn search_explore(
         self: &Arc<Self>,
         query: String,

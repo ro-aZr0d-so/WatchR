@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { SettingsExtras } from "../types.slint";
+import { MediaCardData, SettingsExtras } from "../types.slint";
 
 component RoundButton inherits Rectangle {
     in property <image> icon;
@@ -79,7 +79,11 @@ export component TopBar inherits Rectangle {
     in property <string> account-initial;
     in property <bool> friends-active: false;
     in-out property <string> query;
+    // Titles matching the query, shown under the search pill while typing.
+    in property <[MediaCardData]> suggestions;
     callback search(string);
+    callback suggest(string);
+    callback open-suggestion(MediaCardData);
     callback go-back();
     callback go-forward();
     callback toggle-fullscreen();
@@ -90,6 +94,7 @@ export component TopBar inherits Rectangle {
     callback logout();
 
     property <bool> tight: root.width < 760px;
+    property <bool> suggest-open: false;
     property <length> pad-h: root.phone ? 10px : (root.tight ? 14px : (root.width < 1080px ? 24px : 44px));
     property <length> btn: root.phone ? 32px : 36px;
 
@@ -316,7 +321,7 @@ export component TopBar inherits Rectangle {
     property <length> slot-right: root.width - root.pad-h - right-group.preferred-width - 8px;
     property <length> avail: Math.max(40px, root.slot-right - root.slot-left);
     property <length> side: Math.max(left-group.preferred-width, right-group.preferred-width) + root.pad-h + 12px;
-    Rectangle {
+    pill := Rectangle {
         width: Math.min(root.avail, Math.clamp(root.width - 2 * root.side, 90px, 640px));
         x: Math.clamp((root.width - self.width) / 2, root.slot-left, Math.max(root.slot-left, root.slot-right - self.width));
         y: (root.height - self.height) / 2;
@@ -337,7 +342,14 @@ export component TopBar inherits Rectangle {
                     font-size: root.phone ? 13px : (root.compact ? 14px : 16px);
                     vertical-alignment: center;
                     single-line: true;
-                    accepted => { root.search(self.text); }
+                    accepted => {
+                        root.suggest-open = false;
+                        root.search(self.text);
+                    }
+                    edited => {
+                        root.suggest-open = self.text != "";
+                        root.suggest(self.text);
+                    }
                 }
                 Image {
                     source: @image-url("../../assets/icons/search.svg");
@@ -357,4 +369,55 @@ export component TopBar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+
+    if root.suggest-open && input.has-focus && root.query != "" && root.suggestions.length > 0: Rectangle {
+        x: pill.x;
+        y: pill.y + pill.height + 6px;
+        width: Math.max(pill.width, 280px);
+        height: list.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000099;
+        list := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+            for s in root.suggestions: Rectangle {
+                height: 44px;
+                border-radius: 10px;
+                background: s-touch.has-hover ? Theme.bg-hover : transparent;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: s.title;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: (s.media-type == "series" ? "Série" : "Film") + (s.year != "" ? " · " + s.year : "");
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                s-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.suggest-open = false;
+                        root.open-suggestion(s);
+                    }
+                }
+                accessible-role: button;
+                accessible-label: s.title;
+            }
+        }
+    }
 }

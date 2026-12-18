@@ -242,6 +242,8 @@ export component MainWindow inherits Window {
         root.explore-filter-changed("series", "Tous");
     }
     callback open-detail(MediaCardData);
+    in property <[MediaCardData]> search-suggestions;
+    callback search-suggest(string);
     callback quick-play(MediaCardData);
     callback hero-goto(int);
     callback hero-toggle-library();
@@ -733,6 +735,9 @@ export component MainWindow inherits Window {
                         open-settings => { root.navigate("settings"); }
                         open-login => { root.show-login = true; }
                         logout => { root.server-disconnect(); }
+                        suggestions: root.search-suggestions;
+                        suggest(q) => { root.search-suggest(q); }
+                        open-suggestion(m) => { root.open-detail(m); }
                         search(q) => {
                             root.explore-query = q;
                             root.navigate("explore");

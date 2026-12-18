@@ -150,6 +150,8 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
+            let suggest = Arc::clone(&ctrl);
+            ui.on_search_suggest(move |query| suggest.suggest_search(query.to_string()));
             ui.on_explore_search_changed(move |query| {
                 let (mtype, genre) = weak
                     .upgrade()
