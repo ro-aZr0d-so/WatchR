@@ -205,3 +205,27 @@ async fn joining_empty_room_transfers_host_and_ws_presence_is_throttled() {
     let err = expect(&mut guest, "error").await;
     assert_eq!(err["code"], "rate_limited");
 }
+
+#[tokio::test]
+async fn strangers_cannot_join_room_without_friendship_or_invite() {
+    let p = pair(false).await;
+    let mut host = ws_connect(p.addr, &p.admin_token).await;
+    let mut stranger = ws_connect(p.addr, &p.neo_token).await;
+
+    ws_send(
+        &mut host,
+        json!({"type": "room:create", "data": {"media": {"media_id": "tt1", "media_type": "movie"}}}),
+    )
+    .await;
+    let code = expect(&mut host, "room:state").await["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws_send(
+        &mut stranger,
+        json!({"type": "room:join", "data": {"code": code}}),
+    )
+    .await;
+    assert_eq!(expect(&mut stranger, "error").await["code"], "forbidden");
+}

@@ -2,7 +2,7 @@
 //! returns the events to deliver (`Outbox`) and the hub sends them, so the
 //! lock is never held while talking to a socket.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use watchr_shared::ws::{
     ControlMode, Participant, ParticipantStatus, RoomMedia, RoomState, ServerEvent, StreamHint,
@@ -50,6 +50,7 @@ pub struct Room {
     last_updated_ms: i64,
     paused_for_buffering: bool,
     members: Vec<Member>,
+    invited_users: HashSet<i64>,
     empty_since: Option<i64>,
 }
 
@@ -158,6 +159,25 @@ impl Rooms {
         Some((code.clone(), room.media.clone()))
     }
 
+    pub fn mark_invited(&mut self, conn: ConnId, user_id: i64) {
+        if let Some(code) = self.by_conn.get(&conn)
+            && let Some(room) = self.rooms.get_mut(code)
+        {
+            room.invited_users.insert(user_id);
+        }
+    }
+
+    /// Returns `(host_id, already_allowed)` for a room code if it exists.
+    /// `already_allowed` is true for the host, existing members, or explicitly invited users.
+    pub fn join_access(&self, code: &str, user_id: i64) -> Option<(i64, bool)> {
+        let code = code.trim().to_ascii_uppercase();
+        let room = self.rooms.get(&code)?;
+        let allowed = user_id == room.host_id
+            || room.members.iter().any(|m| m.user_id == user_id)
+            || room.invited_users.contains(&user_id);
+        Some((room.host_id, allowed))
+    }
+
     fn room_mut(&mut self, conn: ConnId) -> Result<&mut Room, PartyError> {
         let code = self.by_conn.get(&conn).ok_or(NOT_IN_ROOM)?;
         self.rooms.get_mut(code).ok_or(NOT_IN_ROOM)
@@ -215,6 +235,7 @@ impl Rooms {
                 username: c.username.to_string(),
                 buffering: false,
             }],
+            invited_users: HashSet::new(),
             empty_since: None,
         };
         out.push((c.conn, ServerEvent::RoomState(room.snapshot(now))));

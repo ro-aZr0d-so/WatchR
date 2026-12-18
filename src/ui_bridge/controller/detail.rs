@@ -272,13 +272,17 @@ impl AppController {
                 return;
             }
 
+            let ctrl_partial = Arc::clone(&ctrl);
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio.fetch_streams_detailed(
+                ctrl.stremio.fetch_streams_progressive(
                     &addons,
                     &media_type,
                     &target_video_id,
                     &settings,
-                    false
+                    false,
+                    move |partial| {
+                        ctrl_partial.apply_partial_streams(gen, sgen, partial.streams);
+                    }
                 ),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &target_video_id)
@@ -382,13 +386,17 @@ impl AppController {
         let ctrl = Arc::clone(self);
 
         let task_handle = self.rt.spawn(async move {
+            let ctrl_partial = Arc::clone(&ctrl);
             let (stream_report, subs) = tokio::join!(
-                ctrl.stremio.fetch_streams_detailed(
+                ctrl.stremio.fetch_streams_progressive(
                     &addons,
                     &media_type,
                     &video_id,
                     &settings,
-                    bypass_cache
+                    bypass_cache,
+                    move |partial| {
+                        ctrl_partial.apply_partial_streams(gen, sgen, partial.streams);
+                    }
                 ),
                 ctrl.stremio
                     .fetch_subtitles(&addons, &media_type, &video_id)
@@ -433,11 +441,40 @@ impl AppController {
         }
     }
 
+    fn apply_partial_streams(
+        &self,
+        gen: u64,
+        sgen: u64,
+        streams: Vec<crate::core::models::ResolvedStream>,
+    ) {
+        if self.detail_gen.load(Ordering::Acquire) != gen
+            || self.streams_gen.load(Ordering::Acquire) != sgen
+        {
+            return;
+        }
+        if let Ok(mut d) = self.detail.lock() {
+            if let Some(ctx) = d.as_mut() {
+                ctx.all_streams = streams;
+            }
+        }
+        self.apply_stream_filters_inner("all", "all", "default", false);
+    }
+
     pub(super) fn apply_stream_filters(
         &self,
         quality_filter: &str,
         lang_filter: &str,
         sort_mode: &str,
+    ) {
+        self.apply_stream_filters_inner(quality_filter, lang_filter, sort_mode, true);
+    }
+
+    fn apply_stream_filters_inner(
+        &self,
+        quality_filter: &str,
+        lang_filter: &str,
+        sort_mode: &str,
+        clear_loading: bool,
     ) {
         let mut filtered: Vec<(usize, ResolvedStream)> = {
             let Ok(guard) = self.detail.lock() else {
@@ -462,7 +499,9 @@ impl AppController {
                     .iter()
                     .map(|(idx, s)| stream_to_item(*idx, s))
                     .collect();
-                ui.set_detail_loading_streams(false);
+                if clear_loading {
+                    ui.set_detail_loading_streams(false);
+                }
                 ui.set_detail_streams(ModelRc::from(Rc::new(VecModel::from(ui_items))));
             }
         });

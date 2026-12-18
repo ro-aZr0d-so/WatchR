@@ -621,9 +621,15 @@ component DetailStreamsPane inherits Rectangle {
             }
         }
 
-        if root.loading-streams: VerticalLayout {
+        if root.loading-streams && root.streams.length == 0: VerticalLayout {
             spacing: 10px;
             for i in 4: Skeleton { height: 74px; }
+        }
+
+        if root.loading-streams && root.streams.length > 0: Text {
+            text: "Chargement des autres addons…";
+            color: Theme.text-muted;
+            font-size: 12px;
         }
 
         if !root.loading-streams && root.streams.length == 0: Rectangle {
@@ -650,7 +656,7 @@ component DetailStreamsPane inherits Rectangle {
             }
         }
 
-        if !root.loading-streams && root.streams.length > 0: Flickable {
+        if root.streams.length > 0: Flickable {
             vertical-stretch: 1;
 
             VerticalLayout {

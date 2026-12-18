@@ -285,7 +285,23 @@ async fn handle(state: &AppState, me: &Session, event: ClientEvent) {
             }
             result
         }
-        ClientEvent::RoomJoin { code } => hub.with_rooms(|r| r.join(&c, &code, now)),
+        ClientEvent::RoomJoin { code } => {
+            if let Some((host_id, false)) = hub.with_rooms(|r| r.join_access(&code, me.user_id)) {
+                match are_friends(&state.db, me.user_id, host_id).await {
+                    Ok(true) => hub.with_rooms(|r| r.join(&c, &code, now)),
+                    Ok(false) => Err(PartyError(
+                        "forbidden",
+                        "only friends or invited users can join this room",
+                    )),
+                    Err(err) => {
+                        tracing::error!(error = %err, "room join friendship lookup failed");
+                        Err(PartyError("internal", "could not verify room access"))
+                    }
+                }
+            } else {
+                hub.with_rooms(|r| r.join(&c, &code, now))
+            }
+        }
         ClientEvent::RoomLeave => Ok(hub.with_rooms(|r| r.leave(me.conn, now))),
         ClientEvent::RoomInvite { user_id } => invite(state, me, user_id).await,
         ClientEvent::RoomMedia { media } => hub.with_rooms(|r| r.set_media(&c, media, now)),
@@ -351,6 +367,7 @@ async fn invite(state: &AppState, me: &Session, friend_id: i64) -> Result<Outbox
     if !friends {
         return Err(PartyError("forbidden", "you can only invite friends"));
     }
+    state.hub.with_rooms(|r| r.mark_invited(me.conn, friend_id));
     // Kept so the friend still sees it after a restart or while offline.
     let stored = crate::social::NewRecommendation {
         media_id: media.media_id.clone(),

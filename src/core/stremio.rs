@@ -1,5 +1,6 @@
 use crate::core::models::{
-    CatalogMeta, MetaDetail, StreamFetchReport, StremioStream, SubtitleItem, UserSettings,
+    CatalogMeta, MetaDetail, ResolvedStream, StreamFetchReport, StremioStream, SubtitleItem,
+    UserSettings,
 };
 use crate::core::store::{
     build_stremio_resource_url, normalize_and_validate_manifest, normalize_stremio_manifest_url,
@@ -363,6 +364,24 @@ impl StremioClient {
         settings: &UserSettings,
         bypass_cache: bool,
     ) -> StreamFetchReport {
+        self.fetch_streams_progressive(addons, media_type, video_id, settings, bypass_cache, |_| {})
+            .await
+    }
+
+    /// Queries enabled stream addons in parallel, invoking `on_partial` with ranked intermediate
+    /// snapshots as fast addons respond while waiting up to 5 s for slower addons.
+    pub async fn fetch_streams_progressive<F>(
+        &self,
+        addons: &[LocalInstalledAddon],
+        media_type: &str,
+        video_id: &str,
+        settings: &UserSettings,
+        bypass_cache: bool,
+        mut on_partial: F,
+    ) -> StreamFetchReport
+    where
+        F: FnMut(StreamFetchReport) + Send,
+    {
         let mut join_set = JoinSet::new();
         let mut addon_errors = Vec::new();
         let mut addons_queried = 0usize;
@@ -475,6 +494,15 @@ impl StremioClient {
             });
         }
 
+        // Emit already-cached streams right away if other network addons are still pending.
+        if !join_set.is_empty() && batches.iter().any(|(_, _, _, s)| !s.is_empty()) {
+            on_partial(StreamFetchReport {
+                streams: rank_batches(&batches, settings),
+                addon_errors: addon_errors.clone(),
+                addons_queried,
+            });
+        }
+
         // Once at least one addon has returned playable streams, allow slow addons a 5s grace window
         // instead of blocking the entire UI for the full 30s HTTP timeout.
         let mut grace_deadline: Option<tokio::time::Instant> = None;
@@ -505,7 +533,8 @@ impl StremioClient {
             };
             match res {
                 Ok((idx, addon_id, addon_name, url, Ok((streams, val)))) => {
-                    if !streams.is_empty() {
+                    let had_streams = !streams.is_empty();
+                    if had_streams {
                         let mut guard = self.cache.lock().await;
                         insert_cache_entry(&mut guard, url, STREAM_TTL, val);
                         if grace_deadline.is_none() {
@@ -516,6 +545,13 @@ impl StremioClient {
                         empty_addons.push(addon_name.clone());
                     }
                     batches.push((idx, addon_id, addon_name, streams));
+                    if had_streams && !join_set.is_empty() {
+                        on_partial(StreamFetchReport {
+                            streams: rank_batches(&batches, settings),
+                            addon_errors: addon_errors.clone(),
+                            addons_queried,
+                        });
+                    }
                 }
                 Ok((_, _, addon_name, _, Err(err))) => {
                     addon_errors.push(format!("{addon_name} : {err}"));
@@ -526,15 +562,7 @@ impl StremioClient {
             }
         }
 
-        batches.sort_by_key(|(idx, _, _, _)| *idx);
-        let mut raw_entries = Vec::new();
-        for (_, addon_id, addon_name, streams) in batches {
-            for s in streams {
-                raw_entries.push((addon_id.clone(), addon_name.clone(), s));
-            }
-        }
-
-        let ranked = build_and_rank_streams(raw_entries, settings);
+        let ranked = rank_batches(&batches, settings);
         if ranked.is_empty() && addon_errors.is_empty() && !empty_addons.is_empty() {
             addon_errors.push(format!(
                 "0 source retournée par {} — vérifiez la configuration de vos addons.",
@@ -1183,6 +1211,21 @@ fn parse_subtitle_array(root: &Value) -> Vec<SubtitleItem> {
     out
 }
 
+fn rank_batches(
+    batches: &[(usize, String, String, Vec<StremioStream>)],
+    settings: &UserSettings,
+) -> Vec<ResolvedStream> {
+    let mut sorted = batches.to_vec();
+    sorted.sort_by_key(|(idx, _, _, _)| *idx);
+    let mut raw_entries = Vec::new();
+    for (_, addon_id, addon_name, streams) in sorted {
+        for s in streams {
+            raw_entries.push((addon_id.clone(), addon_name.clone(), s));
+        }
+    }
+    build_and_rank_streams(raw_entries, settings)
+}
+
 fn parse_stream_array(root: &Value, addon_name: &str) -> Vec<StremioStream> {
     let Some(arr) = root.get("streams").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -1480,5 +1523,43 @@ mod tests {
         }
         client.clear_cache().await;
         assert!(client.cache.lock().await.is_empty());
+    }
+
+    #[test]
+    fn rank_batches_preserves_order_for_progressive_snapshots() {
+        let s_second = StremioStream {
+            name: Some("Addon B 720p".into()),
+            title: None,
+            description: None,
+            url: Some("https://cdn.example/b.mkv".into()),
+            external_url: None,
+            yt_id: None,
+            info_hash: None,
+            file_idx: None,
+            sources: Vec::new(),
+            behavior_hints: None,
+            subtitles: Vec::new(),
+        };
+        let s_first = StremioStream {
+            name: Some("Addon A 1080p".into()),
+            title: None,
+            description: None,
+            url: Some("https://cdn.example/a.mkv".into()),
+            external_url: None,
+            yt_id: None,
+            info_hash: None,
+            file_idx: None,
+            sources: Vec::new(),
+            behavior_hints: None,
+            subtitles: Vec::new(),
+        };
+        let batches = vec![
+            (1usize, "b".into(), "Addon B".into(), vec![s_second]),
+            (0usize, "a".into(), "Addon A".into(), vec![s_first]),
+        ];
+        let settings = UserSettings::default();
+        let ranked = rank_batches(&batches, &settings);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].addon_name, "Addon A");
     }
 }
