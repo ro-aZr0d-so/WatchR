@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="WatchR">
+  <meta name="theme-color" content="#0e131d">
+  <title>WatchR — Compagnon Web &amp; iOS</title>
+  <link rel="manifest" href="/app/manifest.webmanifest">
+  <link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">WatchR</div>
+    <nav class="tabs" id="nav-tabs" hidden>
+      <button type="button" class="tab active" data-view="library">Bibliothèque</button>
+      <button type="button" class="tab" data-view="discover">Rechercher</button>
+      <button type="button" class="tab" data-view="party">Watch Party</button>
+      <button type="button" class="tab" data-view="account">Compte</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section id="view-auth" class="card">
+      <h1>Connexion à WatchR</h1>
+      <p class="muted">Retrouve ta progression, tes addons partagés et tes Watch Party depuis iOS / iPadOS.</p>
+      <div class="row">
+        <button type="button" id="mode-login" class="btn primary">Se connecter</button>
+        <button type="button" id="mode-register" class="btn">Créer un compte</button>
+      </div>
+      <form id="auth-form" class="stack">
+        <input id="auth-user" type="text" autocomplete="username" placeholder="Nom d'utilisateur" required>
+        <input id="auth-pass" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+        <button type="submit" class="btn primary" id="auth-submit">Connexion</button>
+      </form>
+      <p id="auth-error" class="error" hidden></p>
+    </section>
+
+    <section id="view-library" class="stack" hidden>
+      <div class="section-head">
+        <h2>Continuer à regarder</h2>
+        <button type="button" id="btn-sync" class="btn small">Actualiser</button>
+      </div>
+      <div id="continue-list" class="grid"></div>
+      <h2>Ma bibliothèque</h2>
+      <div id="watchlist-list" class="grid"></div>
+    </section>
+
+    <section id="view-discover" class="stack" hidden>
+      <form id="search-form" class="row">
+        <input id="search-input" type="search" placeholder="Rechercher un film ou une série…">
+        <button type="submit" class="btn primary">Chercher</button>
+      </form>
+      <p id="discover-status" class="muted"></p>
+      <div id="search-results" class="grid"></div>
+    </section>
+
+    <section id="view-detail" class="card stack" hidden>
+      <button type="button" id="btn-back" class="btn small">← Retour</button>
+      <h2 id="detail-title"></h2>
+      <p id="detail-sub" class="muted"></p>
+      <div id="streams-list" class="stack"></div>
+      <video id="hls-player" class="video" controls playsinline hidden></video>
+    </section>
+
+    <section id="view-party" class="stack" hidden>
+      <div class="card stack">
+        <h2>Rejoindre une Watch Party</h2>
+        <form id="party-join-form" class="row">
+          <input id="party-code" type="text" maxlength="6" placeholder="Code à 6 caractères">
+          <button type="submit" class="btn primary">Rejoindre</button>
+        </form>
+        <p id="party-status" class="muted">Non connecté à une séance.</p>
+        <div id="party-controls" class="row" hidden>
+          <button type="button" id="party-play" class="btn small">Lecture</button>
+          <button type="button" id="party-pause" class="btn small">Pause</button>
+          <button type="button" id="party-leave" class="btn small danger">Quitter</button>
+        </div>
+        <div id="party-chat-log" class="chat-log" hidden></div>
+        <form id="party-chat-form" class="row" hidden>
+          <input id="party-chat-input" type="text" placeholder="Message…">
+          <button type="submit" class="btn small primary">Envoyer</button>
+        </form>
+      </div>
+      <div class="card stack">
+        <h2>Amis</h2>
+        <div id="friends-list" class="stack"></div>
+      </div>
+    </section>
+
+    <section id="view-account" class="card stack" hidden>
+      <h2>Mon compte</h2>
+      <p id="account-info" class="muted"></p>
+      <div class="stack">
+        <h3>Lecteur iOS préféré</h3>
+        <select id="ios-player">
+          <option value="infuse">Infuse (infuse://)</option>
+          <option value="vlc">VLC (vlc://)</option>
+          <option value="outplayer">Outplayer (outplayer://)</option>
+          <option value="native">Lecteur intégré Safari (HLS / MP4)</option>
+        </select>
+      </div>
+      <button type="button" id="btn-logout" class="btn danger">Se déconnecter</button>
+    </section>
+  </main>
+
+  <script src="/app/app.js" defer></script>
+</body>
+</html>

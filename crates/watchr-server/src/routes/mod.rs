@@ -5,6 +5,7 @@ mod friends;
 mod me;
 mod social;
 mod sync;
+mod web;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -47,6 +48,12 @@ pub fn router(state: AppState) -> Router {
 
     let mut app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/app", get(web::index))
+        .route("/app/", get(web::index))
+        .route("/app/style.css", get(web::style))
+        .route("/app/app.js", get(web::script))
+        .route("/app/manifest.webmanifest", get(web::manifest))
+        .route("/app/sw.js", get(web::sw))
         .route("/ws", get(crate::ws::upgrade))
         .route("/download/WatchR.AppImage", get(client::download))
         .route(

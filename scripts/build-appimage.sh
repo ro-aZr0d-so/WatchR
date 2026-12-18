@@ -9,16 +9,32 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APPDIR="$ROOT_DIR/build/AppDir"
 DIST_DIR="$ROOT_DIR/dist"
-OUT="$DIST_DIR/WatchR-rust-x86_64.AppImage"
+ARCH="${WATCHR_ARCH:-x86_64}"
+case "$ARCH" in
+  x86_64|aarch64) ;;
+  *) echo "Erreur : architecture AppImage non supportée : $ARCH (attendu x86_64 ou aarch64)." >&2; exit 1 ;;
+esac
+
+OUT="$DIST_DIR/WatchR-rust-${ARCH}.AppImage"
 TOOLS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/watchr-appimage"
 
 APPIMAGETOOL_VERSION="1.9.1"
-APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
-
 RUNTIME_VERSION="20251108"
-RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
-RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64"
+if [[ "$ARCH" == "x86_64" ]]; then
+  APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+  RUNTIME_SHA256="2fca8b443c92510f1483a883a883f60061ad09b46b978b2631c807cd873a47ec260d"
+  APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+  RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64"
+else
+  APPIMAGETOOL_SHA256="${WATCHR_APPIMAGETOOL_SHA256:-}"
+  RUNTIME_SHA256="${WATCHR_RUNTIME_SHA256:-}"
+  [[ -n "$APPIMAGETOOL_SHA256" && -n "$RUNTIME_SHA256" ]] || {
+    echo "Erreur : pour ARCH=aarch64, définissez WATCHR_APPIMAGETOOL_SHA256 et WATCHR_RUNTIME_SHA256." >&2
+    exit 1
+  }
+  APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-aarch64.AppImage"
+  RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-aarch64"
+fi
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "Erreur : AppImage uniquement sous Linux." >&2; exit 1; }
 PORTABLE="${WATCHR_PORTABLE:-1}"
@@ -71,10 +87,10 @@ fetch_verified() {
   mv "${dest}.part" "$dest"
 }
 
-APPIMAGETOOL="$TOOLS_DIR/appimagetool-${APPIMAGETOOL_VERSION}-x86_64.AppImage"
+APPIMAGETOOL="$TOOLS_DIR/appimagetool-${APPIMAGETOOL_VERSION}-${ARCH}.AppImage"
 fetch_verified "$APPIMAGETOOL_URL" "$APPIMAGETOOL" "$APPIMAGETOOL_SHA256" 1
 
-RUNTIME_FILE="$TOOLS_DIR/runtime-${RUNTIME_VERSION}-x86_64"
+RUNTIME_FILE="$TOOLS_DIR/runtime-${RUNTIME_VERSION}-${ARCH}"
 fetch_verified "$RUNTIME_URL" "$RUNTIME_FILE" "$RUNTIME_SHA256" 0
 
 PORTABLE_OUT="$ROOT_DIR/build/portable"
@@ -122,7 +138,7 @@ chmod 755 "$APPDIR/AppRun"
 echo "[WatchR] Génération de $OUT..."
 rm -f "$OUT"
 # --appimage-extract-and-run avoids needing FUSE (CI containers, fresh installs).
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
+ARCH="$ARCH" "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"
 

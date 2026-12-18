@@ -1,0 +1,11 @@
+{
+  "name": "WatchR",
+  "short_name": "WatchR",
+  "description": "Compagnon WatchR pour iOS, iPadOS et navigateur",
+  "start_url": "/app",
+  "scope": "/app",
+  "display": "standalone",
+  "background_color": "#0e131d",
+  "theme_color": "#0e131d",
+  "lang": "fr"
+}
