@@ -2,6 +2,8 @@ package fr.watchr.app
 
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
@@ -10,6 +12,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
@@ -18,10 +21,29 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_URL = "watchr.url"
         const val EXTRA_TITLE = "watchr.title"
         const val EXTRA_START_MS = "watchr.start_ms"
+        private const val POLL_INTERVAL_MS = 500L
     }
+
+    private external fun nativeOnPlayerState(
+        positionSecs: Double,
+        durationSecs: Double,
+        paused: Boolean,
+        buffering: Boolean
+    )
+
+    private external fun nativeOnPlayerClosed()
 
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            pushNativeState()
+            if (!isFinishing && !isDestroyed) {
+                mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,11 +70,34 @@ class PlayerActivity : AppCompatActivity() {
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
                 .build()
             p.setMediaItem(mediaItem, startMs)
+            p.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    pushNativeState()
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    pushNativeState()
+                }
+            })
             p.prepare()
             p.playWhenReady = true
         }
         player = exo
         playerView.player = exo
+        mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+    }
+
+    private fun pushNativeState() {
+        val exo = player ?: return
+        val posSecs = exo.currentPosition.coerceAtLeast(0L) / 1000.0
+        val durMs = exo.duration
+        val durSecs = if (durMs > 0L) durMs / 1000.0 else 0.0
+        val buffering = exo.playbackState == Player.STATE_BUFFERING
+        val paused = !exo.playWhenReady
+        try {
+            nativeOnPlayerState(posSecs, durSecs, paused, buffering)
+        } catch (_: UnsatisfiedLinkError) {
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -77,12 +122,18 @@ class PlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         player?.pause()
+        pushNativeState()
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(pollRunnable)
         playerView.player = null
         player?.release()
         player = null
+        try {
+            nativeOnPlayerClosed()
+        } catch (_: UnsatisfiedLinkError) {
+        }
         super.onDestroy()
     }
 }

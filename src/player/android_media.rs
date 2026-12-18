@@ -4,6 +4,115 @@ use crate::player::types::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "android")]
+use std::sync::{OnceLock, Weak};
+
+#[cfg(target_os = "android")]
+struct AndroidJni {
+    vm: jni::JavaVM,
+    activity: jni::objects::GlobalRef,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_JNI: OnceLock<AndroidJni> = OnceLock::new();
+#[cfg(target_os = "android")]
+static ACTIVE_BACKEND: OnceLock<Mutex<Option<Weak<AndroidMediaBackend>>>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn init_jni(vm_ptr: *mut std::ffi::c_void, activity_ptr: *mut std::ffi::c_void) {
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return;
+    }
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm_ptr.cast()) }) else {
+        tracing::error!(target: "watchr::android", "Impossible de récupérer JavaVM depuis AndroidApp");
+        return;
+    };
+    let Ok(env) = vm.attach_current_thread() else {
+        tracing::error!(target: "watchr::android", "Impossible d'attacher le thread courant à JavaVM");
+        return;
+    };
+    let activity = unsafe { jni::objects::JObject::from_raw(activity_ptr.cast()) };
+    let Ok(global_activity) = env.new_global_ref(activity) else {
+        tracing::error!(target: "watchr::android", "Impossible de créer GlobalRef sur MainActivity");
+        return;
+    };
+    let _ = ANDROID_JNI.set(AndroidJni {
+        vm,
+        activity: global_activity,
+    });
+}
+
+#[cfg(target_os = "android")]
+fn launch_android_player(url: &str, title: &str, start_ms: i64) {
+    let Some(jni_state) = ANDROID_JNI.get() else {
+        tracing::warn!(target: "watchr::android", "Pont JNI non initialisé, lancement PlayerActivity ignoré");
+        return;
+    };
+    let Ok(mut env) = jni_state.vm.attach_current_thread() else {
+        tracing::error!(target: "watchr::android", "Échec attach_current_thread pour launchPlayer");
+        return;
+    };
+    let Ok(j_url) = env.new_string(url) else {
+        tracing::error!(target: "watchr::android", "Échec allocation JString url");
+        return;
+    };
+    let Ok(j_title) = env.new_string(title) else {
+        tracing::error!(target: "watchr::android", "Échec allocation JString title");
+        return;
+    };
+    if let Err(err) = env.call_method(
+        jni_state.activity.as_obj(),
+        "launchPlayer",
+        "(Ljava/lang/String;Ljava/lang/String;J)V",
+        &[
+            jni::objects::JValue::Object(&j_url),
+            jni::objects::JValue::Object(&j_title),
+            jni::objects::JValue::Long(start_ms),
+        ],
+    ) {
+        tracing::error!(target: "watchr::android", error = %err, "Échec appel JNI MainActivity.launchPlayer");
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fr_watchr_app_PlayerActivity_nativeOnPlayerState(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    position_secs: f64,
+    duration_secs: f64,
+    paused: jni::sys::jboolean,
+    buffering: jni::sys::jboolean,
+) {
+    let Some(cell) = ACTIVE_BACKEND.get() else {
+        return;
+    };
+    let backend = cell
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(Weak::upgrade));
+    if let Some(b) = backend {
+        b.update_from_native_player(position_secs, duration_secs, paused != 0, buffering != 0);
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_fr_watchr_app_PlayerActivity_nativeOnPlayerClosed(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    let Some(cell) = ACTIVE_BACKEND.get() else {
+        return;
+    };
+    let backend = cell
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(Weak::upgrade));
+    if let Some(b) = backend {
+        b.stop();
+    }
+}
 
 /// Android Media3 / ExoPlayer backend implementing `VideoBackend`.
 /// Synchronizes playback state with Kotlin `PlayerActivity` (ExoPlayer) via `state` and `on_event`,
@@ -18,11 +127,19 @@ pub struct AndroidMediaBackend {
 #[allow(dead_code)]
 impl AndroidMediaBackend {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
+        let backend = Arc::new(Self {
             state: Arc::new(Mutex::new(MpvPlaybackState::default())),
             active_playback: AtomicBool::new(false),
             on_event: Mutex::new(None),
-        })
+        });
+        #[cfg(target_os = "android")]
+        {
+            let cell = ACTIVE_BACKEND.get_or_init(|| Mutex::new(None));
+            if let Ok(mut g) = cell.lock() {
+                *g = Some(Arc::downgrade(&backend));
+            }
+        }
+        backend
     }
 
     fn emit_state(&self) {
@@ -111,6 +228,11 @@ impl AndroidMediaBackend {
             title = %req.title,
             "Ouverture flux sur Android Media3"
         );
+        #[cfg(target_os = "android")]
+        {
+            let start_ms = (req.start_time.unwrap_or(0.0).max(0.0) * 1000.0).round() as i64;
+            launch_android_player(&req.url, &req.title, start_ms);
+        }
         self.emit_state();
         MpvActionResult {
             ok: true,

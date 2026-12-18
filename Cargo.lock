@@ -6632,6 +6632,7 @@ dependencies = [
  "futures-util",
  "glow 0.16.0",
  "image",
+ "jni 0.21.1",
  "libc",
  "libloading",
  "mpris-server",

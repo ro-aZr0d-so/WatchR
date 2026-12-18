@@ -48,6 +48,7 @@ discord-rich-presence = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { version = "1", default-features = false, features = ["backend-android-activity-06", "renderer-skia"] }
+jni = "0.21"
 
 # Media keys and desktop media widgets through MPRIS (D-Bus, already pulled in by slint's zbus).
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -80,6 +80,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let internal_data = app.internal_data_path();
     let is_tv = std::env::var_os("WATCHR_TV_MODE").is_some_and(|v| v == "1" || v == "true");
     crate::platform::android::init_from_android_app(internal_data, is_tv);
+    crate::player::android_media::init_jni(app.vm_as_ptr(), app.activity_as_ptr());
 
     if let Err(err) = slint::android::init(app) {
         tracing::error!("Initialisation Slint Android impossible : {err}");
