@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use tracing_subscriber::EnvFilter;
-use watchr_server::{AppState, Config, app, bootstrap, db, util::now_ms};
+use watchr_server::{AppState, Config, app, db, util::now_ms};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -29,19 +29,6 @@ async fn run() -> Result<(), String> {
             cfg.database_path.display()
         )
     })?;
-
-    let configured = cfg.bootstrap_invite.as_deref();
-    match bootstrap::ensure_bootstrap_invite(&pool, configured).await {
-        Ok(Some(_)) if configured.is_some() => {
-            tracing::warn!("no account yet: register the admin with WATCHR_BOOTSTRAP_INVITE")
-        }
-        // The one secret deliberately logged: without it nobody can create the first account.
-        Ok(Some(code)) => tracing::warn!(
-            "no account yet: register the admin with invite code {code} (single use, valid 7 days)"
-        ),
-        Ok(None) => {}
-        Err(_) => return Err("cannot prepare the bootstrap invite".into()),
-    }
 
     tokio::spawn(purge_expired_tokens(pool.clone()));
 

@@ -2,7 +2,7 @@
 name = "watchr-server"
 version = "0.1.0"
 edition = "2024"
-description = "Self-hosted WatchR backend: invite-only accounts, sync, friends and watch parties"
+description = "Self-hosted WatchR backend: open registration (first account is admin), sync, friends and watch parties"
 publish = false
 
 [dependencies]

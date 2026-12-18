@@ -10,9 +10,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
-use watchr_server::{AppState, Config, app, bootstrap, db};
-
-pub const ADMIN_INVITE: &str = "BOOT-STRAP-TEST-0001";
+use watchr_server::{AppState, Config, app, db};
 
 pub async fn setup() -> (Router, SqlitePool) {
     let (state, pool) = state().await;
@@ -82,24 +80,22 @@ pub async fn call(
     (status, value)
 }
 
-pub async fn register(app: &Router, invite: &str, username: &str) -> (StatusCode, Value) {
+pub async fn register(app: &Router, username: &str) -> (StatusCode, Value) {
     call(
         app,
         Method::POST,
         "/api/auth/register",
         None,
-        Some(json!({"invite_code": invite, "username": username, "password": "hunter2-hunter2"})),
+        Some(json!({"username": username, "password": "hunter2-hunter2"})),
     )
     .await
 }
 
-/// Registers the bootstrap admin and returns their access token.
-pub async fn admin(app: &Router, pool: &SqlitePool) -> String {
-    bootstrap::ensure_bootstrap_invite(pool, Some(ADMIN_INVITE))
-        .await
-        .unwrap();
-    let (status, body) = register(app, &ADMIN_INVITE.to_lowercase(), "Morpheus").await;
+/// Registers the first account, which becomes admin, and returns its access token.
+pub async fn admin(app: &Router, _pool: &SqlitePool) -> String {
+    let (status, body) = register(app, "Morpheus").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user"]["role"], "admin");
     body["tokens"]["access_token"].as_str().unwrap().to_string()
 }
 
@@ -107,18 +103,9 @@ pub fn str_at<'a>(v: &'a Value, path: &[&str]) -> &'a str {
     path.iter().fold(v, |v, key| &v[key]).as_str().unwrap()
 }
 
-/// Has the admin invite `name` and returns `(access token, user id)`.
-pub async fn invited_user(app: &Router, admin_token: &str, name: &str) -> (String, i64) {
-    let (status, invite) = call(
-        app,
-        Method::POST,
-        "/api/admin/invites",
-        Some(admin_token),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let (status, body) = register(app, str_at(&invite, &["code"]), name).await;
+/// Registers `name` once the admin exists and returns `(access token, user id)`.
+pub async fn invited_user(app: &Router, _admin_token: &str, name: &str) -> (String, i64) {
+    let (status, body) = register(app, name).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     (
         str_at(&body, &["tokens", "access_token"]).to_string(),

@@ -30,10 +30,6 @@ pub fn router(state: AppState) -> Router {
         .route("/recommendations/{id}", delete(social::remove))
         .route("/sync/pull", get(sync::pull))
         .route("/sync/push", post(sync::push))
-        .route(
-            "/admin/invites",
-            post(admin::create_invite).get(admin::list_invites),
-        )
         .route("/admin/shared-addons", put(admin::publish_shared_addons))
         .route("/shared-addons", get(admin::shared_addons))
         .route("/me/aiostreams", post(me::aiostreams))

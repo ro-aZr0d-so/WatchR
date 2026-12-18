@@ -15,7 +15,6 @@ pub struct Config {
     pub cors_origins: Vec<String>,
     /// Read the client IP from `X-Forwarded-For` (only behind a trusted reverse proxy).
     pub trust_proxy: bool,
-    pub bootstrap_invite: Option<String>,
     pub auth_rate_per_min: u32,
     /// Desktop AppImage offered to clients for download and self-update.
     pub client_appimage: Option<PathBuf>,
@@ -44,10 +43,6 @@ impl Config {
                 "WATCHR_JWT_SECRET must be at least {MIN_SECRET_LEN} bytes"
             ));
         }
-        let bootstrap_invite = var("WATCHR_BOOTSTRAP_INVITE");
-        if bootstrap_invite.as_ref().is_some_and(|c| c.len() < 12) {
-            return Err("WATCHR_BOOTSTRAP_INVITE must be at least 12 characters".into());
-        }
 
         Ok(Self {
             bind: parse(&var, "WATCHR_BIND", "0.0.0.0:8080")?,
@@ -64,7 +59,6 @@ impl Config {
                 })
                 .unwrap_or_default(),
             trust_proxy: parse(&var, "WATCHR_TRUST_PROXY", "false")?,
-            bootstrap_invite,
             auth_rate_per_min: parse(&var, "WATCHR_AUTH_RATE_PER_MIN", "10")?,
             client_appimage: var("WATCHR_CLIENT_APPIMAGE").map(PathBuf::from),
             aiostreams_url: var("WATCHR_AIOSTREAMS_URL")

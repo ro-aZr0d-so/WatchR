@@ -1047,15 +1047,13 @@ impl AppController {
     fn bind_social_and_party_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let ctrl = Arc::clone(self);
-            ui.on_server_connect(move |url, username, password, invite| {
-                ctrl.connect_server(url.into(), username.into(), password.into(), invite.into());
+            ui.on_server_connect(move |url, username, password, register| {
+                ctrl.connect_server(url.into(), username.into(), password.into(), register);
             });
             let ctrl = Arc::clone(self);
             ui.on_server_disconnect(move || ctrl.disconnect_server());
             let ctrl = Arc::clone(self);
             ui.on_server_skip_login(move || ctrl.dismiss_login());
-            let ctrl = Arc::clone(self);
-            ui.on_server_create_invite(move || ctrl.create_server_invite());
             let ctrl = Arc::clone(self);
             ui.on_friends_refresh(move || ctrl.refresh_friends());
         }

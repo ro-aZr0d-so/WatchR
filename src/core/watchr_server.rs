@@ -7,9 +7,7 @@ use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use watchr_shared::friends::{Friend, FriendRequest, Recommendation, SendRecommendation};
 use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
-use watchr_shared::{
-    AioStreamsAccount, CreateInviteRequest, Invite, PatchMeRequest, SharedAddons, UserProfile,
-};
+use watchr_shared::{AioStreamsAccount, PatchMeRequest, SharedAddons, UserProfile};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
@@ -138,14 +136,6 @@ impl ServerApi {
             .await
     }
 
-    pub async fn create_invite(&self, token: String) -> Result<Invite, ApiError> {
-        let req = self
-            .http
-            .post(self.url("/api/admin/invites"))
-            .bearer_auth(token);
-        self.send(req.json(&CreateInviteRequest::default())).await
-    }
-
     pub async fn friends(&self, token: String) -> Result<Vec<Friend>, ApiError> {
         let req = self.http.get(self.url("/api/friends")).bearer_auth(token);
         self.send(req).await
@@ -189,14 +179,8 @@ impl ServerApi {
             .await
     }
 
-    pub async fn register(
-        &self,
-        invite_code: &str,
-        username: &str,
-        password: &str,
-    ) -> Result<AuthResponse, ApiError> {
+    pub async fn register(&self, username: &str, password: &str) -> Result<AuthResponse, ApiError> {
         let body = RegisterRequest {
-            invite_code: invite_code.into(),
             username: username.into(),
             password: password.into(),
         };
@@ -299,9 +283,6 @@ fn french_error(code: &str, message: &str) -> String {
         (_, "request already sent") => "Demande d'ami déjà envoyée.",
         (_, "you cannot add yourself") => "Tu ne peux pas t'ajouter toi-même.",
         (_, "you cannot block yourself") => "Tu ne peux pas te bloquer toi-même.",
-        (_, "invalid, used or expired invite code") => {
-            "Code d'invitation invalide, déjà utilisé ou expiré."
-        }
         (_, m) if m.starts_with("username:") => {
             "Pseudo : 3 à 24 caractères parmi lettres, chiffres, « _ », « - » et « . »."
         }

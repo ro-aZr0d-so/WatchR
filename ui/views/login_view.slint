@@ -29,7 +29,7 @@ component ModeTab inherits Rectangle {
 // Full-window account screen, shown at startup until the user signs in or skips.
 export component LoginView inherits Rectangle {
     in-out property <ServerStateData> server;
-    callback submit(string, string, string, string);
+    callback submit(string, string, string, bool);
     callback skip();
 
     property <bool> register: false;
@@ -37,7 +37,7 @@ export component LoginView inherits Rectangle {
 
     function send() {
         if !root.server.busy {
-            root.submit(root.server.url, root.server.username, root.server.password, root.register ? root.server.invite-code : "");
+            root.submit(root.server.url, root.server.username, root.server.password, root.register);
         }
     }
 
@@ -96,11 +96,6 @@ export component LoginView inherits Rectangle {
             WatchrInput { text <=> root.server.url; placeholder: "Adresse du serveur (https://…)"; accepted => { root.send(); } }
             WatchrInput { text <=> root.server.username; placeholder: "Nom d'utilisateur"; accepted => { root.send(); } }
             WatchrInput { text <=> root.server.password; placeholder: "Mot de passe"; password: true; accepted => { root.send(); } }
-            if root.register: WatchrInput {
-                text <=> root.server.invite-code;
-                placeholder: "Code d'invitation (donné par l'admin du serveur)";
-                accepted => { root.send(); }
-            }
 
             if root.server.status-message != "": Text {
                 text: root.server.status-message;
@@ -113,8 +108,7 @@ export component LoginView inherits Rectangle {
                 label: root.server.busy ? "Connexion…" : root.register ? "Créer mon compte" : "Se connecter";
                 primary: true;
                 disabled: root.server.busy
-                    || root.server.url == "" || root.server.username == "" || root.server.password == ""
-                    || (root.register && root.server.invite-code == "");
+                    || root.server.url == "" || root.server.username == "" || root.server.password == "";
                 clicked => { root.send(); }
             }
 

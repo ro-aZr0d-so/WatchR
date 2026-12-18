@@ -7,18 +7,11 @@ use axum::http::{Method, Request, StatusCode};
 use common::*;
 use serde_json::json;
 use tower::ServiceExt;
-use watchr_server::bootstrap;
 
 #[tokio::test]
-async fn bootstrap_invite_is_single_use_and_creates_an_admin() {
-    let (app, pool) = setup().await;
-    let (status, _) = register(&app, "NOPE-NOPE-NOPE-NOPE", "Neo").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    bootstrap::ensure_bootstrap_invite(&pool, Some(ADMIN_INVITE))
-        .await
-        .unwrap();
-    let (status, body) = register(&app, ADMIN_INVITE, "Morpheus").await;
+async fn first_account_is_admin_and_later_ones_are_users() {
+    let (app, _) = setup().await;
+    let (status, body) = register(&app, "Morpheus").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["user"]["role"], "admin");
     let friend_code = str_at(&body, &["user", "friend_code"]);
@@ -26,96 +19,15 @@ async fn bootstrap_invite_is_single_use_and_creates_an_admin() {
     assert!(tag.len() == 5 && tag.bytes().all(|b| b.is_ascii_alphanumeric()));
     assert!(body["user"].get("password_hash").is_none());
 
-    let (status, _) = register(&app, ADMIN_INVITE, "Trinity").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "invite reused");
-
-    // Once a user exists, restarting the server issues no new bootstrap invite.
-    let again = bootstrap::ensure_bootstrap_invite(&pool, None)
-        .await
-        .unwrap();
-    assert!(again.is_none());
-}
-
-#[tokio::test]
-async fn admin_invites_create_regular_users_only_admins_can_invite() {
-    let (app, pool) = setup().await;
-    let admin_token = admin(&app, &pool).await;
-
-    let (status, invite) = call(
-        &app,
-        Method::POST,
-        "/api/admin/invites",
-        Some(&admin_token),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(invite["role"], "user");
-    let code = str_at(&invite, &["code"]).to_string();
-
-    let (status, body) = register(&app, &code, "morpheus").await;
+    let (status, _) = register(&app, "morpheus").await;
     assert_eq!(
         status,
         StatusCode::CONFLICT,
         "usernames are case-insensitive"
     );
-    let (status, body2) = register(&app, &code, "Neo").await;
+    let (status, body) = register(&app, "Neo").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body2["user"]["role"], "user");
-    let user_token = str_at(&body2, &["tokens", "access_token"]);
-
-    let (status, _) = call(
-        &app,
-        Method::POST,
-        "/api/admin/invites",
-        Some(user_token),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = call(
-        &app,
-        Method::POST,
-        "/api/admin/invites",
-        None,
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = call(
-        &app,
-        Method::POST,
-        "/api/admin/invites",
-        Some(&admin_token),
-        Some(json!({"expires_in_hours": 0})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    let (status, list) = call(
-        &app,
-        Method::GET,
-        "/api/admin/invites",
-        Some(&admin_token),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 1);
-    assert!(list[0]["used_by"].is_i64());
-}
-
-#[tokio::test]
-async fn expired_invites_are_rejected() {
-    let (app, pool) = setup().await;
-    sqlx::query(
-        "INSERT INTO invite_codes (code, role, created_at, expires_at) VALUES ('OLD-CODE', 'user', 0, 1)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (status, _) = register(&app, "old-code", "Neo").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["user"]["role"], "user");
 }
 
 #[tokio::test]
@@ -315,7 +227,7 @@ async fn rejects_malformed_input_and_serves_health() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let (status, body) = register(&app, "ANY", "a b").await;
+    let (status, body) = register(&app, "a b").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "bad_request");
 

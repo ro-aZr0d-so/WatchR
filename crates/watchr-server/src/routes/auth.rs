@@ -8,7 +8,6 @@ use crate::AppState;
 use crate::auth::{
     hash_password, hash_refresh_token, issue_tokens, revoke_family, verify_password,
 };
-use crate::bootstrap::normalize_invite;
 use crate::error::{AppError, AppResult, is_unique_violation};
 use crate::rate_limit::{RateLimiter, client_ip};
 use crate::util::{friend_code, now_ms};
@@ -55,62 +54,35 @@ pub async fn register(
     throttle(&state.limiter, &state, &ext, &headers)?;
     let username = validate_username(&req.username)?.to_string();
     validate_password(&req.password)?;
-    let code = normalize_invite(&req.invite_code);
-    let invite_valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM invite_codes
-             WHERE code = ?1 AND used_at IS NULL AND expires_at > ?2
-         )",
-    )
-    .bind(&code)
-    .bind(now_ms())
-    .fetch_one(&state.db)
-    .await?;
-    if !invite_valid {
-        return Err(AppError::BadRequest("invalid, used or expired invite code"));
-    }
     // Hash before opening the transaction so the write lock is held briefly.
     let password_hash = hash_password(req.password).await?;
 
     let now = now_ms();
     let mut tx = state.db.begin().await?;
-    let role: Option<String> = sqlx::query_scalar(
-        "UPDATE invite_codes SET used_at = ?1
-         WHERE code = ?2 AND used_at IS NULL AND expires_at > ?1
-         RETURNING role",
-    )
-    .bind(now)
-    .bind(&code)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let role = role
-        .as_deref()
-        .and_then(Role::parse)
-        .ok_or(AppError::BadRequest("invalid, used or expired invite code"))?;
-
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)")
         .bind(&username)
         .fetch_one(&mut *tx)
         .await?;
     if taken {
-        // Dropping `tx` rolls back, so the invite stays usable.
         return Err(AppError::Conflict("username already taken"));
     }
     let mut attempts = 0;
-    let user_id: i64 = loop {
-        let inserted = sqlx::query_scalar(
+    let (user_id, role): (i64, String) = loop {
+        // The first account on the server becomes its admin.
+        let inserted = sqlx::query_as(
             "INSERT INTO users (username, friend_code, password_hash, role, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+             VALUES (?1, ?2, ?3,
+                     CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'user' ELSE 'admin' END, ?4)
+             RETURNING id, role",
         )
         .bind(&username)
         .bind(friend_code()?)
         .bind(&password_hash)
-        .bind(role.as_str())
         .bind(now)
         .fetch_one(&mut *tx)
         .await;
         match inserted {
-            Ok(id) => break id,
+            Ok(row) => break row,
             // A friend code collision (1 in 33 million per user): draw again.
             Err(err) if is_unique_violation(&err) && attempts < 3 => attempts += 1,
             Err(err) if is_unique_violation(&err) => {
@@ -119,11 +91,7 @@ pub async fn register(
             Err(err) => return Err(err.into()),
         }
     };
-    sqlx::query("UPDATE invite_codes SET used_by = ?1 WHERE code = ?2")
-        .bind(user_id)
-        .bind(&code)
-        .execute(&mut *tx)
-        .await?;
+    let role = Role::parse(&role).unwrap_or(Role::User);
     let tokens = issue_tokens(&mut tx, &state, user_id, role, None).await?;
     tx.commit().await?;
 

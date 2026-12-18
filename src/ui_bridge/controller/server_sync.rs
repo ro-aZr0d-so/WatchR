@@ -60,21 +60,18 @@ impl AppController {
                 }
                 // Keep what was typed on the login screen across status updates.
                 next.password = typed.password;
-                next.invite_code = typed.invite_code;
-            } else {
-                next.created_invite = ui.get_server().created_invite;
             }
             ui.set_server(next);
         });
     }
 
-    /// Logs in, or registers when an invite code is given, then syncs.
+    /// Logs in, or creates the account when `register` is set, then syncs.
     pub(super) fn connect_server(
         self: &Arc<Self>,
         url: String,
         username: String,
         password: String,
-        invite: String,
+        register: bool,
     ) {
         let ctrl = Arc::clone(self);
         self.show_server_state("Connexion…", true);
@@ -84,10 +81,10 @@ impl AppController {
                 Err(err) => return ctrl.show_server_state(&err, false),
             };
             let username = username.trim().to_string();
-            let result = if invite.trim().is_empty() {
-                api.login(&username, &password).await
+            let result = if register {
+                api.register(&username, &password).await
             } else {
-                api.register(invite.trim(), &username, &password).await
+                api.login(&username, &password).await
             };
             let auth = match result {
                 Ok(auth) => auth,
@@ -367,30 +364,6 @@ impl AppController {
         self.rt.spawn(async move {
             ctrl.update_server_session(|s| s.login_dismissed = true)
                 .await;
-        });
-    }
-
-    /// Admin only: makes a single-use invite code and shows it for copying.
-    pub(super) fn create_server_invite(self: &Arc<Self>) {
-        let ctrl = Arc::clone(self);
-        self.rt.spawn(async move {
-            match ctrl
-                .friends_call(|api, token| async move { api.create_invite(token).await })
-                .await
-            {
-                Ok(invite) => {
-                    let weak = ctrl.ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade() {
-                            let mut server = ui.get_server();
-                            server.created_invite = invite.code.into();
-                            ui.set_server(server);
-                        }
-                    });
-                    ctrl.show_toast("Code d'invitation créé : envoie-le à ton ami.");
-                }
-                Err(err) => ctrl.show_toast(scrub_secrets_from_text(&err, "")),
-            }
         });
     }
 

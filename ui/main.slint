@@ -66,7 +66,6 @@ export component MainWindow inherits Window {
     callback server-skip-login();
     callback show-toast(string);
     in-out property <string> settings-section: "interface";
-    callback server-create-invite();
     callback friends-refresh();
     // "" | available | downloading | ready
     in-out property <string> update-status: "";
@@ -274,7 +273,7 @@ export component MainWindow inherits Window {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
-    callback server-connect(string, string, string, string);
+    callback server-connect(string, string, string, bool);
     callback server-disconnect();
     callback server-sync();
     callback friend-add(string);
@@ -687,7 +686,6 @@ export component MainWindow inherits Window {
                             start-trakt-auth(id, sec) => { root.start-trakt-auth(id, sec); }
                             disconnect-trakt => { root.disconnect-trakt(); }
                             open-login => { root.show-login = true; }
-                            create-invite => { root.server-create-invite(); }
                             copied => { root.show-toast("Copié dans le presse-papiers."); }
                             section <=> root.settings-section;
                             server-disconnect => { root.server-disconnect(); }

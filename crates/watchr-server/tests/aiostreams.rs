@@ -125,15 +125,7 @@ async fn provisioned_user_does_not_wait_on_slow_user_and_500_is_rejected() {
     .unwrap();
     let app = app(AppState::new(pool.clone(), cfg).unwrap());
     let admin_token = admin(&app, &pool).await;
-    let (_, invite) = call(
-        &app,
-        Method::POST,
-        "/api/admin/invites",
-        Some(&admin_token),
-        Some(json!({})),
-    )
-    .await;
-    let (_, neo) = register(&app, str_at(&invite, &["code"]), "Neo").await;
+    let (_, neo) = register(&app, "Neo").await;
     let neo_token = str_at(&neo, &["tokens", "access_token"]).to_string();
 
     // Wait briefly for any background register ensure on admin, or provision admin explicitly.

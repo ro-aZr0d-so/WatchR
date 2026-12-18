@@ -20,20 +20,6 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `XXXX-XXXX-XXXX-XXXX` (80 bits).
-pub fn invite_code() -> Result<String, getrandom::Error> {
-    let bytes = random_bytes::<16>()?;
-    let chars: Vec<char> = bytes
-        .iter()
-        .map(|b| CODE_ALPHABET[usize::from(b & 31)] as char)
-        .collect();
-    Ok(chars
-        .chunks(4)
-        .map(|c| c.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join("-"))
-}
-
 /// Six-character watch party code (30 bits).
 pub fn room_code() -> Result<String, getrandom::Error> {
     Ok(random_bytes::<6>()?
@@ -68,14 +54,10 @@ mod tests {
 
     #[test]
     fn codes_have_the_expected_shape() {
-        let code = invite_code().unwrap();
-        assert_eq!(code.len(), 19);
-        assert!(
-            code.split('-')
-                .all(|part| part.len() == 4 && part.bytes().all(|b| CODE_ALPHABET.contains(&b)))
-        );
-        assert_ne!(code, invite_code().unwrap());
-        assert_eq!(room_code().unwrap().len(), 6);
+        let code = room_code().unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)));
+        assert_ne!(code, room_code().unwrap());
         let code = friend_code().unwrap();
         assert!(code.starts_with("WR-") && code.len() == 8);
         assert_eq!(normalize_friend_code(" 4k9p2 "), "WR-4k9p2");

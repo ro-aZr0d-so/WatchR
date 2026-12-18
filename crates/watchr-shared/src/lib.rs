@@ -64,7 +64,6 @@ pub struct UserProfile {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RegisterRequest {
-    pub invite_code: String,
     pub username: String,
     pub password: String,
 }
@@ -111,13 +110,6 @@ pub struct PatchMeRequest {
     pub avatar_color: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CreateInviteRequest {
-    pub role: Option<Role>,
-    pub expires_in_hours: Option<u32>,
-}
-
 /// The user's own AIOStreams configuration (`POST /api/me/aiostreams`).
 /// `uuid` + `password` sign in on `configure_url` to add a debrid service.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -154,16 +146,6 @@ pub struct SharedAddons {
 pub struct ClientRelease {
     pub sha256: String,
     pub size: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Invite {
-    pub code: String,
-    pub role: Role,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub used_at: Option<i64>,
-    pub used_by: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

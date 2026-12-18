@@ -590,11 +590,9 @@ pub fn server_to_ui(
         url: session.url.as_str().into(),
         username: session.username.as_str().into(),
         password: SharedString::default(),
-        invite_code: SharedString::default(),
         friend_code: session.friend_code.as_str().into(),
         last_sync: last_sync.into(),
         status_message: status_message.into(),
-        created_invite: SharedString::default(),
         is_admin: session.is_connected() && session.is_admin(),
         can_manage_addons: session.can_manage_addons(),
         initial: session
