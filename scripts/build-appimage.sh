@@ -22,7 +22,7 @@ APPIMAGETOOL_VERSION="1.9.1"
 RUNTIME_VERSION="20251108"
 if [[ "$ARCH" == "x86_64" ]]; then
   APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-  RUNTIME_SHA256="2fca8b443c92510f1483a883a883f60061ad09b46b978b2631c807cd873a47ec260d"
+  RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
   APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
   RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64"
 else
