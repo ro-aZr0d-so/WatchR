@@ -13,7 +13,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 
 class PlayerActivity : AppCompatActivity() {
@@ -64,7 +68,23 @@ class PlayerActivity : AppCompatActivity() {
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "WatchR"
         val startMs = intent.getLongExtra(EXTRA_START_MS, 0L).coerceAtLeast(0L)
 
-        val exo = ExoPlayer.Builder(this).build().also { p ->
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(120_000, 300_000, 2_500, 5_000)
+            .setBackBuffer(60_000, true)
+            .setTargetBufferBytes(256 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(30_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+
+        val exo = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build().also { p ->
             val mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(url))
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())

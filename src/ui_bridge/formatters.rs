@@ -426,6 +426,7 @@ pub fn playback_state_to_ui(
         time_label: format_duration(state.time_pos).into(),
         duration_label: format_duration(state.duration).into(),
         progress_ratio: ratio,
+        buffered_ratio: compute_buffered_ratio(state.buffered_time, state.duration),
         paused: state.paused,
         buffering: state.buffering,
         cache_percent: state.cache_percent.unwrap_or(0) as i32,
@@ -629,6 +630,14 @@ pub fn string_model(items: &[String]) -> slint::ModelRc<slint::SharedString> {
     )))
 }
 
+fn compute_buffered_ratio(buffered_time: f64, duration: f64) -> f32 {
+    if duration > 0.0 && duration.is_finite() && buffered_time.is_finite() {
+        (buffered_time / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,5 +679,15 @@ mod tests {
         assert_eq!(format_duration(0.0), "00:00");
         assert_eq!(format_duration(125.9), "02:05");
         assert_eq!(format_duration(3661.0), "01:01:01");
+    }
+
+    #[test]
+    fn compute_buffered_ratio_clamps_and_guards_invalid_values() {
+        assert_eq!(compute_buffered_ratio(300.0, 600.0), 0.5);
+        assert_eq!(compute_buffered_ratio(900.0, 600.0), 1.0);
+        assert_eq!(compute_buffered_ratio(-10.0, 600.0), 0.0);
+        assert_eq!(compute_buffered_ratio(120.0, 0.0), 0.0);
+        assert_eq!(compute_buffered_ratio(f64::NAN, 600.0), 0.0);
+        assert_eq!(compute_buffered_ratio(120.0, f64::INFINITY), 0.0);
     }
 }

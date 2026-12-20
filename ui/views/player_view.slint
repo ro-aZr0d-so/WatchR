@@ -889,6 +889,15 @@ export component PlayerView inherits Rectangle {
                         background: #ffffff38;
                         animate height { duration: 100ms; }
                     }
+                    if root.state.buffered-ratio > 0.0: Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width * Math.clamp(root.state.buffered-ratio, 0.0, 1.0);
+                        height: parent.bar-h;
+                        border-radius: self.height / 2;
+                        background: #ffffff5c;
+                        animate height { duration: 100ms; }
+                    }
                     for chapter-ratio in root.state.chapter-ratios: Rectangle {
                         x: parent.width * chapter-ratio - 1px;
                         y: (parent.height - self.height) / 2;

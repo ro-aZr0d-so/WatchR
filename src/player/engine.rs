@@ -141,14 +141,17 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_option_string(raw, "input-default-bindings", "no");
         let _ = lib.set_option_string(raw, "input-vo-keyboard", "no");
         let _ = lib.set_option_string(raw, "cache", "yes");
-        let _ = lib.set_option_string(raw, "demuxer-max-bytes", "256M");
-        let _ = lib.set_option_string(raw, "demuxer-max-back-bytes", "64M");
-        let _ = lib.set_option_string(raw, "demuxer-readahead-secs", "30");
-        let _ = lib.set_option_string(raw, "network-timeout", "30");
+        let _ = lib.set_option_string(raw, "demuxer-max-bytes", "1024M");
+        let _ = lib.set_option_string(raw, "demuxer-max-back-bytes", "128M");
+        let _ = lib.set_option_string(raw, "demuxer-readahead-secs", "600");
+        let _ = lib.set_option_string(raw, "cache-pause", "yes");
+        let _ = lib.set_option_string(raw, "cache-pause-initial", "no");
+        let _ = lib.set_option_string(raw, "cache-pause-wait", "3");
+        let _ = lib.set_option_string(raw, "network-timeout", "60");
         let _ = lib.set_option_string(
             raw,
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
+            "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=15,reconnect_on_network_error=1,reconnect_on_http_error=429,500,502,503,504",
         );
         let _ = lib.set_option_string(raw, "user-agent", BROWSER_USER_AGENT);
         let _ = lib.set_option_string(raw, "audio-channels", "auto-safe");
@@ -179,6 +182,7 @@ impl EmbeddedMpvPlayer {
         lib.observe_property(raw, 15, "sub-delay", MPV_FORMAT_DOUBLE);
         lib.observe_property(raw, 16, "sub-scale", MPV_FORMAT_DOUBLE);
         lib.observe_property(raw, 17, "chapter-list/count", MPV_FORMAT_INT64);
+        lib.observe_property(raw, 18, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
 
         *h_guard = Some(HandlePtr(raw));
         drop(h_guard);
@@ -579,6 +583,28 @@ impl EmbeddedMpvPlayer {
                                         s.cache_percent = pct;
                                     }
                                     should_emit = true;
+                                }
+                                "demuxer-cache-time" => {
+                                    let next = if prop.format == MPV_FORMAT_DOUBLE
+                                        && !prop.data.is_null()
+                                    {
+                                        let val = unsafe { *(prop.data as *const f64) };
+                                        if val.is_finite() && val >= 0.0 {
+                                            val
+                                        } else {
+                                            0.0
+                                        }
+                                    } else {
+                                        0.0
+                                    };
+                                    if let Ok(mut s) = player.state.lock() {
+                                        if (next - s.buffered_time).abs() >= 1.0
+                                            || (next == 0.0 && s.buffered_time != 0.0)
+                                        {
+                                            s.buffered_time = next;
+                                            should_emit = true;
+                                        }
+                                    }
                                 }
                                 "core-idle"
                                     if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
@@ -1087,6 +1113,7 @@ impl EmbeddedMpvPlayer {
             s.time_pos = 0.0;
             s.duration = 0.0;
             s.cache_percent = None;
+            s.buffered_time = 0.0;
             s.error = None;
             s.audio_tracks.clear();
             s.subtitle_tracks.clear();
