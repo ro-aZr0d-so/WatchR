@@ -158,12 +158,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android NDK & SDK components
         run: |
-          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "sdkmanager introuvable sous $SDK_ROOT" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -212,7 +218,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [linux-x86_64, windows-x86_64, macos-arm64, android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.linux-x86_64.result == 'success' && needs.windows-x86_64.result == 'success' && needs.macos-arm64.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -235,9 +241,11 @@ jobs:
 
             Cette release démarre directement en **mode local** : aucun compte ni serveur tiers requis. Toutes tes données (bibliothèque, progression, réglages) restent uniquement sur ton appareil.
 
+            > **Avertissement** : WatchR est un lecteur multimédia qui n'héberge ni ne fournit aucun contenu. Chaque utilisateur est seul responsable des addons et services qu'il configure.
+
             ### Configurer et installer un addon AIOStreams
-            1. Ouvre une instance AIOStreams dans ton navigateur (ex. l'instance communautaire `https://aiostreams.elfhosted.com/stremio/configure` ou ta propre instance).
-            2. Choisis tes sources/addons (ex. Torrentio, MediaFusion, Comet…), renseigne éventuellement ta propre clé de débrideur (TorBox, Real-Debrid, AllDebrid…) ou reste en mode P2P, puis règle tes préférences de langue (`FR`, `MULTI`, `VOSTFR`) et de qualité (`4K`, `1080p`).
+            1. Ouvre une instance **AIOStreams** dans ton navigateur (ta propre instance ou une instance compatible).
+            2. Configure tes addons compatibles Stremio, ajoute éventuellement ta propre clé de service tiers, puis règle tes préférences de langue (`FR`, `MULTI`, `VOSTFR`) et de qualité (`4K`, `1080p`).
             3. Clique sur **Sauvegarder / Générer** et copie l'URL du `manifest.json` (ou le lien `stremio://…`).
             4. Dans WatchR → onglet **Addons**, colle cette URL et clique sur **Installer**. WatchR masque automatiquement les clés privées à l'écran et garde la configuration uniquement en local (base SQLite protégée `0600` sous Linux/macOS).
 
