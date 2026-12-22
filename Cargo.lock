@@ -6624,7 +6624,7 @@ dependencies = [
 
 [[package]]
 name = "watchr-rust"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6656,7 +6656,7 @@ dependencies = [
 
 [[package]]
 name = "watchr-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "axum",
@@ -6682,7 +6682,7 @@ dependencies = [
 
 [[package]]
 name = "watchr-shared"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",

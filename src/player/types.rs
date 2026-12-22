@@ -29,6 +29,42 @@ pub fn is_subtitles_disabled(slang: Option<&str>) -> bool {
     )
 }
 
+pub fn next_aspect_mode(current: &str) -> (&'static str, &'static str, &'static str) {
+    match current {
+        "auto" => ("16:9", "16:9", "0"),
+        "16:9" => ("21:9", "-1", "1.0"),
+        "21:9" => ("4:3", "4:3", "0"),
+        _ => ("auto", "-1", "0"),
+    }
+}
+
+pub fn resolve_chapter_seek_target(
+    chapters: &[MpvChapter],
+    time_pos: f64,
+    delta: i32,
+) -> Option<f64> {
+    if chapters.is_empty() || delta == 0 {
+        return None;
+    }
+    let current_idx = chapters.iter().rposition(|c| c.time <= time_pos + 0.25);
+    if delta > 0 {
+        let next_idx = match current_idx {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        chapters.get(next_idx).map(|c| c.time.max(0.0))
+    } else {
+        let idx = current_idx?;
+        if time_pos - chapters[idx].time > 3.0 {
+            Some(chapters[idx].time.max(0.0))
+        } else if idx > 0 {
+            Some(chapters[idx - 1].time.max(0.0))
+        } else {
+            Some(0.0)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvBinaryInfo {

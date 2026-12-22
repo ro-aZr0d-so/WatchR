@@ -1456,6 +1456,27 @@ impl crate::player::VideoBackend for EmbeddedMpvPlayer {
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
         EmbeddedMpvPlayer::set_sub_scale(self, scale)
     }
+    fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_audio_delay(self, delay_secs)
+    }
+    fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
+        EmbeddedMpvPlayer::set_sub_pos(self, pos)
+    }
+    fn cycle_aspect_ratio(&self) -> (String, MpvActionResult) {
+        EmbeddedMpvPlayer::cycle_aspect_ratio(self)
+    }
+    fn toggle_night_audio(&self) -> (bool, MpvActionResult) {
+        EmbeddedMpvPlayer::toggle_night_audio(self)
+    }
+    fn take_screenshot(&self) -> Result<String, String> {
+        EmbeddedMpvPlayer::take_screenshot(self)
+    }
+    fn seek_chapter(&self, delta: i32) -> (Option<f64>, MpvActionResult) {
+        EmbeddedMpvPlayer::seek_chapter(self, delta)
+    }
+    fn merge_fallback_intro_chapter(&self, start_sec: f64, end_sec: f64) {
+        EmbeddedMpvPlayer::merge_fallback_intro_chapter(self, start_sec, end_sec);
+    }
     fn add_external_subtitle(&self, path: &str) -> MpvActionResult {
         EmbeddedMpvPlayer::add_external_subtitle(self, path)
     }
@@ -1505,38 +1526,6 @@ fn format_subtitle_label(lang: Option<&str>, title: Option<&str>) -> String {
         (_, Some(t)) => t.to_string(),
         (Some(l), _) => l.to_uppercase(),
         _ => "Externe".to_string(),
-    }
-}
-
-fn next_aspect_mode(current: &str) -> (&'static str, &'static str, &'static str) {
-    match current {
-        "auto" => ("16:9", "16:9", "0"),
-        "16:9" => ("21:9", "-1", "1.0"),
-        "21:9" => ("4:3", "4:3", "0"),
-        _ => ("auto", "-1", "0"),
-    }
-}
-
-fn resolve_chapter_seek_target(chapters: &[MpvChapter], time_pos: f64, delta: i32) -> Option<f64> {
-    if chapters.is_empty() || delta == 0 {
-        return None;
-    }
-    let current_idx = chapters.iter().rposition(|c| c.time <= time_pos + 0.25);
-    if delta > 0 {
-        let next_idx = match current_idx {
-            Some(i) => i + 1,
-            None => 0,
-        };
-        chapters.get(next_idx).map(|c| c.time.max(0.0))
-    } else {
-        let idx = current_idx?;
-        if time_pos - chapters[idx].time > 3.0 {
-            Some(chapters[idx].time.max(0.0))
-        } else if idx > 0 {
-            Some(chapters[idx - 1].time.max(0.0))
-        } else {
-            Some(0.0)
-        }
     }
 }
 

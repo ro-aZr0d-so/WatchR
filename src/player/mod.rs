@@ -8,7 +8,7 @@ pub mod gl_renderer;
 #[cfg(not(target_os = "android"))]
 pub mod libmpv_ffi;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub mod android_media;
 #[cfg(target_os = "android")]
 pub mod engine {
@@ -41,6 +41,13 @@ pub trait VideoBackend: Send + Sync {
     fn set_speed(&self, speed: f64) -> MpvActionResult;
     fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult;
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult;
+    fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult;
+    fn set_sub_pos(&self, pos: i64) -> MpvActionResult;
+    fn cycle_aspect_ratio(&self) -> (String, MpvActionResult);
+    fn toggle_night_audio(&self) -> (bool, MpvActionResult);
+    fn take_screenshot(&self) -> Result<String, String>;
+    fn seek_chapter(&self, delta: i32) -> (Option<f64>, MpvActionResult);
+    fn merge_fallback_intro_chapter(&self, start_sec: f64, end_sec: f64);
     fn add_external_subtitle(&self, path: &str) -> MpvActionResult;
     fn stop(&self) -> MpvActionResult;
     fn shutdown(&self);

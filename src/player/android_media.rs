@@ -1,6 +1,6 @@
 use crate::player::types::{
-    clamp_sub_scale, MpvActionResult, MpvBinaryInfo, MpvOpenRequest, MpvPlaybackState, PlayerEvent,
-    PlayerEventCallback, RedrawCallback,
+    clamp_sub_scale, next_aspect_mode, resolve_chapter_seek_target, MpvActionResult, MpvBinaryInfo,
+    MpvChapter, MpvOpenRequest, MpvPlaybackState, PlayerEvent, PlayerEventCallback, RedrawCallback,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -500,6 +500,132 @@ impl AndroidMediaBackend {
         }
     }
 
+    pub fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult {
+        let clamped = if delay_secs.is_finite() {
+            delay_secs.clamp(-10.0, 10.0)
+        } else {
+            0.0
+        };
+        if let Ok(mut s) = self.state.lock() {
+            s.audio_delay = (clamped * 100.0).round() / 100.0;
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
+        let clamped = pos.clamp(50, 100);
+        if let Ok(mut s) = self.state.lock() {
+            s.sub_pos = clamped;
+        }
+        self.emit_state();
+        MpvActionResult {
+            ok: true,
+            error: None,
+            install_hint: None,
+            state: None,
+        }
+    }
+
+    pub fn cycle_aspect_ratio(&self) -> (String, MpvActionResult) {
+        let current = self.get_state().aspect_mode;
+        let (next, _, _) = next_aspect_mode(&current);
+        if let Ok(mut s) = self.state.lock() {
+            s.aspect_mode = next.to_string();
+        }
+        self.emit_state();
+        (
+            next.to_string(),
+            MpvActionResult {
+                ok: true,
+                error: None,
+                install_hint: None,
+                state: None,
+            },
+        )
+    }
+
+    pub fn toggle_night_audio(&self) -> (bool, MpvActionResult) {
+        let next = if let Ok(mut s) = self.state.lock() {
+            s.night_audio = !s.night_audio;
+            s.night_audio
+        } else {
+            false
+        };
+        self.emit_state();
+        (
+            next,
+            MpvActionResult {
+                ok: true,
+                error: None,
+                install_hint: None,
+                state: None,
+            },
+        )
+    }
+
+    pub fn take_screenshot(&self) -> Result<String, String> {
+        Err("Capture d'écran non disponible sur Android.".into())
+    }
+
+    pub fn seek_chapter(&self, delta: i32) -> (Option<f64>, MpvActionResult) {
+        let state = self.get_state();
+        let Some(target) = resolve_chapter_seek_target(&state.chapters, state.time_pos, delta)
+        else {
+            return (
+                None,
+                MpvActionResult {
+                    ok: false,
+                    error: Some("Aucun chapitre cible.".into()),
+                    install_hint: None,
+                    state: None,
+                },
+            );
+        };
+        let res = self.seek(target, "absolute");
+        (res.ok.then_some(target), res)
+    }
+
+    pub fn merge_fallback_intro_chapter(&self, start_sec: f64, end_sec: f64) {
+        if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec <= start_sec
+        {
+            return;
+        }
+        let changed = if let Ok(mut s) = self.state.lock() {
+            let has_intro = s.chapters.iter().any(|c| {
+                let t = c.title.to_ascii_lowercase();
+                t.contains("intro")
+                    || t.contains("opening")
+                    || t.contains("recap")
+                    || t.contains("récap")
+            });
+            if has_intro {
+                false
+            } else {
+                s.chapters.push(MpvChapter {
+                    time: start_sec,
+                    title: "Intro".into(),
+                });
+                s.chapters.push(MpvChapter {
+                    time: end_sec,
+                    title: "Episode".into(),
+                });
+                s.chapters.sort_by(|a, b| a.time.total_cmp(&b.time));
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.emit_state();
+        }
+    }
+
     pub fn add_external_subtitle(&self, _path: &str) -> MpvActionResult {
         MpvActionResult {
             ok: false,
@@ -517,6 +643,11 @@ impl AndroidMediaBackend {
             s.buffering = false;
             s.time_pos = 0.0;
             s.buffered_time = 0.0;
+            s.dropped_frames = 0;
+            s.video_bitrate_kbps = None;
+            s.aspect_mode = "auto".into();
+            s.night_audio = false;
+            s.chapters.clear();
         }
         self.emit_closed();
         MpvActionResult {
@@ -581,6 +712,27 @@ impl crate::player::VideoBackend for AndroidMediaBackend {
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
         AndroidMediaBackend::set_sub_scale(self, scale)
     }
+    fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult {
+        AndroidMediaBackend::set_audio_delay(self, delay_secs)
+    }
+    fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
+        AndroidMediaBackend::set_sub_pos(self, pos)
+    }
+    fn cycle_aspect_ratio(&self) -> (String, MpvActionResult) {
+        AndroidMediaBackend::cycle_aspect_ratio(self)
+    }
+    fn toggle_night_audio(&self) -> (bool, MpvActionResult) {
+        AndroidMediaBackend::toggle_night_audio(self)
+    }
+    fn take_screenshot(&self) -> Result<String, String> {
+        AndroidMediaBackend::take_screenshot(self)
+    }
+    fn seek_chapter(&self, delta: i32) -> (Option<f64>, MpvActionResult) {
+        AndroidMediaBackend::seek_chapter(self, delta)
+    }
+    fn merge_fallback_intro_chapter(&self, start_sec: f64, end_sec: f64) {
+        AndroidMediaBackend::merge_fallback_intro_chapter(self, start_sec, end_sec);
+    }
     fn add_external_subtitle(&self, path: &str) -> MpvActionResult {
         AndroidMediaBackend::add_external_subtitle(self, path)
     }
@@ -589,5 +741,97 @@ impl crate::player::VideoBackend for AndroidMediaBackend {
     }
     fn shutdown(&self) {
         AndroidMediaBackend::shutdown(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::VideoBackend;
+
+    fn assert_video_backend<T: VideoBackend>(_backend: &T) {}
+
+    #[test]
+    fn android_backend_implements_video_backend_and_audio_sub_controls() {
+        let backend = AndroidMediaBackend::new();
+        assert_video_backend(backend.as_ref());
+
+        assert!(backend.set_audio_delay(12.345).ok);
+        assert_eq!(backend.get_state().audio_delay, 10.0);
+        assert!(backend.set_audio_delay(-1.236).ok);
+        assert_eq!(backend.get_state().audio_delay, -1.24);
+        assert!(backend.set_audio_delay(f64::NAN).ok);
+        assert_eq!(backend.get_state().audio_delay, 0.0);
+
+        assert!(backend.set_sub_pos(120).ok);
+        assert_eq!(backend.get_state().sub_pos, 100);
+        assert!(backend.set_sub_pos(20).ok);
+        assert_eq!(backend.get_state().sub_pos, 50);
+        assert!(backend.set_sub_pos(82).ok);
+        assert_eq!(backend.get_state().sub_pos, 82);
+
+        let (m1, r1) = backend.cycle_aspect_ratio();
+        assert!(r1.ok);
+        assert_eq!(m1, "16:9");
+        let (m2, _) = backend.cycle_aspect_ratio();
+        assert_eq!(m2, "21:9");
+        let (m3, _) = backend.cycle_aspect_ratio();
+        assert_eq!(m3, "4:3");
+        let (m4, _) = backend.cycle_aspect_ratio();
+        assert_eq!(m4, "auto");
+
+        let (n1, nr1) = backend.toggle_night_audio();
+        assert!(nr1.ok && n1);
+        assert!(backend.get_state().night_audio);
+        let (n2, nr2) = backend.toggle_night_audio();
+        assert!(nr2.ok && !n2);
+        assert!(!backend.get_state().night_audio);
+
+        assert!(backend.take_screenshot().is_err());
+    }
+
+    #[test]
+    fn android_backend_handles_fallback_intro_and_chapter_seek() {
+        let backend = AndroidMediaBackend::new();
+
+        // Invalid ranges are ignored.
+        backend.merge_fallback_intro_chapter(-1.0, 30.0);
+        backend.merge_fallback_intro_chapter(40.0, 40.0);
+        backend.merge_fallback_intro_chapter(f64::NAN, 30.0);
+        assert!(backend.get_state().chapters.is_empty());
+
+        // Seeking without chapters fails cleanly.
+        let (target, res) = backend.seek_chapter(1);
+        assert!(target.is_none());
+        assert!(!res.ok);
+
+        backend.merge_fallback_intro_chapter(10.0, 95.0);
+        assert_eq!(backend.get_state().chapters.len(), 2);
+        // Existing intro prevents duplicate insertion.
+        backend.merge_fallback_intro_chapter(20.0, 120.0);
+        assert_eq!(backend.get_state().chapters.len(), 2);
+
+        let (target, res) = backend.seek_chapter(1);
+        assert!(res.ok);
+        assert_eq!(target, Some(10.0));
+        assert_eq!(backend.get_state().time_pos, 10.0);
+
+        let (target, res) = backend.seek_chapter(1);
+        assert!(res.ok);
+        assert_eq!(target, Some(95.0));
+        assert_eq!(backend.get_state().time_pos, 95.0);
+
+        let (target, res) = backend.seek_chapter(-1);
+        assert!(res.ok);
+        assert_eq!(target, Some(10.0));
+
+        // Stop resets chapters, aspect ratio and night audio.
+        let _ = backend.cycle_aspect_ratio();
+        let _ = backend.toggle_night_audio();
+        assert!(backend.stop().ok);
+        let st = backend.get_state();
+        assert!(st.chapters.is_empty());
+        assert_eq!(st.aspect_mode, "auto");
+        assert!(!st.night_audio);
     }
 }
