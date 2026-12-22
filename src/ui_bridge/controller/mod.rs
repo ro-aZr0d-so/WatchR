@@ -394,6 +394,8 @@ impl AppController {
         controller.start_server_sync_loop();
         if controller.server_session().is_connected() {
             controller.on_server_connected();
+        } else {
+            controller.check_for_update();
         }
         controller.load_discover();
         let _ = slint::invoke_from_event_loop({
