@@ -1,6 +1,6 @@
 [package]
 name = "watchr-shared"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "DTOs and protocol types shared by the WatchR client and watchr-server"
 publish = false
