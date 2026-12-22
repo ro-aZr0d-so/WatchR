@@ -1,6 +1,12 @@
-# WatchR
+<p align="center">
+  <img src="assets/icon.png" alt="Logo WatchR" width="128" />
+</p>
 
-Lecteur multimédia **100 % Rust natif** (zéro WebView, zéro React, zéro Node.js) basé sur **Slint** et **libmpv** (desktop) / **Android Media3 ExoPlayer** (mobile & TV).
+<h1 align="center">WatchR</h1>
+
+<p align="center">
+  Lecteur multimédia <strong>100 % Rust natif</strong> (zéro WebView, zéro React, zéro Node.js) basé sur <strong>Slint</strong> et <strong>libmpv</strong> (desktop) / <strong>Android Media3 ExoPlayer</strong> (mobile &amp; TV).
+</p>
 
 WatchR fonctionne en **mode 100 % local** : aucun compte ni serveur tiers requis. Toutes tes données (bibliothèque, progression, réglages et addons) restent uniquement sur ton appareil (base SQLite locale protégée `0600` sous Linux/macOS).
 
@@ -8,7 +14,9 @@ WatchR fonctionne en **mode 100 % local** : aucun compte ni serveur tiers requis
 
 ## Points forts
 
-- **Lecture fluide hors ligne partielle / mobilité** : préchargement généreux (jusqu'à 10 min / 1 Go sur desktop `libmpv`, 2–5 min sur Android ExoPlayer), barre de tampon visuelle et reconnexion automatique en sortie de zone blanche.
+- **Lecture fluide & mobilité** : profils de préchargement configurables (jusqu'à 10 min / 1 Go sur desktop `libmpv`, 2–5 min sur Android ExoPlayer), barre de tampon visuelle et reconnexion automatique en sortie de zone blanche.
+- **Téléchargement hors ligne** : enregistre des films et épisodes localement pour les lire sans connexion.
+- **Watch Party P2P sans serveur** : regarde un titre synchronisé avec tes amis via un simple code `WRP2P-…` (réseau local ou Tailscale).
 - **Multiplateforme** : Linux (`x86_64` AppImage portable Debian 12 / `aarch64`), Windows (`x86_64`), macOS (`arm64`), Android & Android TV (mode 10-foot / télécommande & Steam Deck).
 - **Confidentialité** : aucune télémétrie, clés privées des URLs d'addons automatiquement masquées à l'écran, aucune donnée envoyée à un serveur tiers.
 
@@ -28,17 +36,87 @@ Télécharge la dernière version depuis **[GitHub Releases](https://github.com/
   ```
 - **Android / Android TV (`arm64-v8a`)** : installe `watchr-android-aarch64.apk` (autorise l'installation depuis ton navigateur ou gestionnaire de fichiers).
 
+> WatchR vérifie automatiquement les nouvelles versions publiées sur GitHub Releases et propose la mise à jour intégrée.
+
 ### Vérifier l'intégrité des téléchargements
 
 Chaque release inclut un fichier `SHA256SUMS.txt` (et des fichiers `.sha256` / `.sig` Ed25519 si la signature est activée) permettant de vérifier les binaires avant lancement.
 
-## Configurer et installer un addon AIOStreams
+## Guide d'utilisation
+
+### 1. Premier lancement & Addons (AIOStreams / Stremio)
 
 1. Ouvre une instance **AIOStreams** dans ton navigateur (ta propre instance ou une instance compatible accessible publiquement).
-2. Configure tes addons compatibles Stremio, ajoute éventuellement ta propre clé de service tiers (si tu en utilises un), puis règle tes préférences de langue (`FR`, `MULTI`, `VOSTFR`) et de qualité (`4K`, `1080p`).
+2. Configure tes addons compatibles Stremio, ajoute éventuellement ta propre clé de service tiers, puis règle tes préférences de langue (`FR`, `MULTI`, `VOSTFR`) et de qualité (`4K`, `1080p`).
 3. Clique sur **Sauvegarder / Générer** et copie l'URL du `manifest.json` (ou le lien `stremio://…`).
-4. Dans WatchR → onglet **Addons**, colle cette URL et clique sur **Installer**.
-   - WatchR masque automatiquement les clés privées à l'écran et stocke la configuration uniquement en local sur ton appareil.
+4. Colle cette URL dans la carte d'onboarding sur l'**Accueil** ou dans l'onglet **Addons**, puis clique sur **Installer**.
+   - WatchR masque automatiquement les clés privées à l'écran et stocke la configuration uniquement en local.
+
+Depuis **Addons → Officiels & Communauté**, tu peux aussi installer en un clic **Cinemeta**, **OpenSubtitles v3** et **WatchHub**. Dans **Addons → Installés**, utilise `↑` / `↓` pour réordonner la priorité des sources, l'interrupteur pour activer/désactiver un addon ou l'icône de rafraîchissement pour recharger son manifeste.
+
+### 2. Navigation & Bibliothèque
+
+- **Accueil** : carrousel *Spotlight* (désactivable dans *Paramètres → Interface*), *Continuer la lecture* et rails de catalogues.
+- **Découvrir** : exploration des catalogues par type et filtres.
+- **Bibliothèque** : retrouve *Continuer la lecture*, tes *Favoris*, ton *Historique* (avec statistiques de visionnage) et tes **listes personnalisées** (crée une liste depuis la Bibliothèque, puis ajoute ou retire des titres depuis leur fiche détail).
+- **Calendrier** : prochaines sorties des séries suivies.
+
+### 3. Lecture vidéo, sous-titres & préchargement
+
+- **Sources & pistes** : change de source, de piste audio ou de sous-titres sans quitter la lecture. Le bouton **mpv** ouvre le flux dans `mpv` externe.
+- **Sous-titres** : ajuste langue, taille (`50 %` à `250 %`), couleur, position verticale (`80 %` à `100 %`) dans *Paramètres → Lecteur*, règle le décalage en direct (`Z` / `X`) ou charge un fichier local (`.srt`, `.ass`, `.vtt`).
+- **Profils de préchargement** (*Paramètres → Lecteur*) :
+  - **Éco** : 256 Mo / 3 min
+  - **Normal** : 512 Mo / 6 min
+  - **Voyage** : 1 Go / 10 min (idéal train/avion, reconnexion automatique)
+- **Confort** : passage d'intro ou de récap (`I`, via IntroDB) et enchaînement automatique vers l'épisode suivant (`N`).
+
+### 4. Téléchargement hors ligne
+
+- Depuis la fiche d'un film ou d'un épisode, clique sur **`⬇`** à droite d'une source pour la télécharger localement.
+- Une fois terminé, le bandeau *Disponible hors-ligne sur cet appareil* propose **Lire** (sans connexion Internet) ou **Suppr.**.
+
+### 5. Watch Party (regarder à plusieurs)
+
+- **Mode P2P sans serveur** (réseau local ou Tailscale) :
+  1. L'hôte lance un titre, ouvre le panneau **Watch Party** dans le lecteur, clique sur **Créer séance P2P**, puis sur **Copier** pour partager le code `WRP2P-…`.
+  2. Les invités collent ce code dans **Amis & Watch Party → Rejoindre**.
+  3. Lecture, pause et avance restent synchronisées, avec chat, réactions rapides et option *Tout le monde contrôle la lecture*.
+- **Serveur WatchR (optionnel)** : permet d'ajouter des amis, voir leur présence, synchroniser plusieurs appareils et recevoir des recommandations.
+
+### 6. Raccourcis clavier
+
+#### Lecteur
+
+| Touche | Action |
+|---|---|
+| `Espace` | Lecture / pause |
+| `←` / `→` | Reculer / avancer de 10 s |
+| `↑` / `↓` | Volume +5 % / −5 % |
+| `M` | Couper / rétablir le son |
+| `F` / `F11` / Double-clic | Plein écran |
+| `A` | Changer de piste audio |
+| `S` | Changer de sous-titres |
+| `Z` / `X` | Décalage sous-titres (−0,1 s / +0,1 s) |
+| `N` | Épisode suivant |
+| `I` | Passer l'intro ou le récap |
+| `Échap` | Fermer le panneau ou quitter le lecteur |
+
+#### Application
+
+| Touche | Action |
+|---|---|
+| `Ctrl +` / `Ctrl −` / `Ctrl 0` | Zoom de l'interface (75 % à 200 %) |
+| `Ctrl + B` | Réduire / ouvrir le menu latéral |
+| `F11` | Plein écran |
+| `Échap` | Quitter une fiche détail |
+
+### 7. Sauvegarde, intégrations & mode TV / Steam Deck
+
+- **Sauvegarde JSON** (*Paramètres → Lecture et application*) : exporte ou importe tes addons, ta bibliothèque, ta progression et tes réglages.
+- **Trakt** (*Paramètres → Trakt*) : connecte ton compte via *Client ID* et *Client Secret* pour le scrobbling.
+- **Bureau** (*Paramètres → Lecture et application*) : notifications système, statut **Discord** (*Rich Presence*), décodage matériel (`Auto`, `VA-API`, désactivé) et tone-mapping HDR.
+- **Steam Deck / Mode TV** : activé automatiquement dans Steam Gaming Mode (`STEAM_GAMEPADUI=1`), ou manuellement avec `WATCHR_TV_MODE=1 watchr-rust`.
 
 ---
 
