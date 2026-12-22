@@ -7,6 +7,8 @@
   let sharedAddons = [];
   let ws = null;
   let partyRoom = null;
+  let activeStreamUrl = null;
+  let resumeAfterOffline = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -207,6 +209,8 @@
     const video = $("hls-player");
     video.hidden = true;
     video.pause();
+    activeStreamUrl = null;
+    resumeAfterOffline = null;
 
     const videoId = media.season && media.episode ? `${media.id}:${media.season}:${media.episode}` : media.id;
     const streams = [];
@@ -260,6 +264,8 @@
       window.location.href = `outplayer://${url}`;
     } else {
       const video = $("hls-player");
+      activeStreamUrl = url;
+      resumeAfterOffline = null;
       video.src = url;
       video.hidden = false;
       video.play().catch(() => {});
@@ -380,6 +386,30 @@
       ws.send(JSON.stringify({ type: "room:chat", data: { text } }));
       $("party-chat-input").value = "";
     }
+  });
+
+  const hlsVideo = $("hls-player");
+  function rememberOfflinePosition() {
+    if (!hlsVideo.hidden && activeStreamUrl && hlsVideo.currentTime > 0) {
+      resumeAfterOffline = hlsVideo.currentTime;
+    }
+  }
+  hlsVideo.addEventListener("error", rememberOfflinePosition);
+  hlsVideo.addEventListener("stalled", rememberOfflinePosition);
+  window.addEventListener("online", () => {
+    if (hlsVideo.hidden || !activeStreamUrl || resumeAfterOffline === null) return;
+    const targetTime = resumeAfterOffline;
+    resumeAfterOffline = null;
+    const onReady = () => {
+      hlsVideo.removeEventListener("loadedmetadata", onReady);
+      if (Number.isFinite(targetTime) && targetTime > 0) {
+        try { hlsVideo.currentTime = targetTime; } catch {}
+      }
+      hlsVideo.play().catch(() => {});
+    };
+    hlsVideo.addEventListener("loadedmetadata", onReady);
+    hlsVideo.src = activeStreamUrl;
+    hlsVideo.load();
   });
 
   if ("serviceWorker" in navigator) {

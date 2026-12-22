@@ -1,5 +1,8 @@
 package fr.watchr.app
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +15,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -31,6 +35,7 @@ class PlayerActivity : AppCompatActivity() {
     private external fun nativeOnPlayerState(
         positionSecs: Double,
         durationSecs: Double,
+        bufferedSecs: Double,
         paused: Boolean,
         buffering: Boolean
     )
@@ -39,6 +44,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
+    private var reconnectPositionMs: Long? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -92,10 +99,21 @@ class PlayerActivity : AppCompatActivity() {
             p.setMediaItem(mediaItem, startMs)
             p.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) {
+                        reconnectPositionMs = null
+                    }
                     pushNativeState()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        reconnectPositionMs = null
+                    }
+                    pushNativeState()
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    reconnectPositionMs = p.currentPosition.coerceAtLeast(0L)
                     pushNativeState()
                 }
             })
@@ -104,7 +122,30 @@ class PlayerActivity : AppCompatActivity() {
         }
         player = exo
         playerView.player = exo
+        registerNetworkRecovery()
         mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+    }
+
+    private fun registerNetworkRecovery() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    val resumePos = reconnectPositionMs ?: return@post
+                    val exo = player ?: return@post
+                    reconnectPositionMs = null
+                    exo.seekTo(resumePos)
+                    exo.prepare()
+                    exo.playWhenReady = true
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+        }
     }
 
     private fun pushNativeState() {
@@ -112,10 +153,11 @@ class PlayerActivity : AppCompatActivity() {
         val posSecs = exo.currentPosition.coerceAtLeast(0L) / 1000.0
         val durMs = exo.duration
         val durSecs = if (durMs > 0L) durMs / 1000.0 else 0.0
+        val bufferedSecs = exo.bufferedPosition.coerceAtLeast(0L) / 1000.0
         val buffering = exo.playbackState == Player.STATE_BUFFERING
         val paused = !exo.playWhenReady
         try {
-            nativeOnPlayerState(posSecs, durSecs, paused, buffering)
+            nativeOnPlayerState(posSecs, durSecs, bufferedSecs, paused, buffering)
         } catch (_: UnsatisfiedLinkError) {
         }
     }
@@ -147,6 +189,14 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(pollRunnable)
+        networkCallback?.let { cb ->
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            try {
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: IllegalArgumentException) {
+            }
+            networkCallback = null
+        }
         playerView.player = null
         player?.release()
         player = null

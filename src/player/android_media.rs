@@ -81,6 +81,7 @@ pub extern "system" fn Java_fr_watchr_app_PlayerActivity_nativeOnPlayerState(
     _class: jni::objects::JClass<'_>,
     position_secs: f64,
     duration_secs: f64,
+    buffered_secs: f64,
     paused: jni::sys::jboolean,
     buffering: jni::sys::jboolean,
 ) {
@@ -92,7 +93,13 @@ pub extern "system" fn Java_fr_watchr_app_PlayerActivity_nativeOnPlayerState(
         .ok()
         .and_then(|g| g.as_ref().and_then(Weak::upgrade));
     if let Some(b) = backend {
-        b.update_from_native_player(position_secs, duration_secs, paused != 0, buffering != 0);
+        b.update_from_native_player(
+            position_secs,
+            duration_secs,
+            buffered_secs,
+            paused != 0,
+            buffering != 0,
+        );
     }
 }
 
@@ -164,13 +171,27 @@ impl AndroidMediaBackend {
         &self,
         position_secs: f64,
         duration_secs: f64,
+        buffered_secs: f64,
         paused: bool,
         buffering: bool,
     ) {
         if let Ok(mut s) = self.state.lock() {
             s.video_ready = true;
-            s.time_pos = position_secs.max(0.0);
-            s.duration = duration_secs.max(0.0);
+            s.time_pos = if position_secs.is_finite() {
+                position_secs.max(0.0)
+            } else {
+                0.0
+            };
+            s.duration = if duration_secs.is_finite() {
+                duration_secs.max(0.0)
+            } else {
+                0.0
+            };
+            s.buffered_time = if buffered_secs.is_finite() {
+                buffered_secs.max(0.0)
+            } else {
+                0.0
+            };
             s.paused = paused;
             s.buffering = buffering;
             s.status = if buffering {
@@ -216,6 +237,7 @@ impl AndroidMediaBackend {
         if let Ok(mut s) = self.state.lock() {
             s.title = req.title.clone();
             s.time_pos = req.start_time.unwrap_or(0.0).max(0.0);
+            s.buffered_time = 0.0;
             s.paused = false;
             s.buffering = true;
             s.video_ready = true;
@@ -403,6 +425,7 @@ impl AndroidMediaBackend {
             s.video_ready = false;
             s.buffering = false;
             s.time_pos = 0.0;
+            s.buffered_time = 0.0;
         }
         self.emit_closed();
         MpvActionResult {
