@@ -233,7 +233,13 @@ jobs:
           body: |
             ## WatchR — Édition autonome (100 % locale, sans serveur)
 
-            Cette release démarre directement en **mode local** : aucun compte ni serveur tiers requis. Chaque utilisateur ajoute ses propres addons Stremio et garde toutes ses données (bibliothèque, progression, réglages) uniquement sur son appareil.
+            Cette release démarre directement en **mode local** : aucun compte ni serveur tiers requis. Toutes tes données (bibliothèque, progression, réglages) restent uniquement sur ton appareil.
+
+            ### Configurer et installer un addon AIOStreams
+            1. Ouvre une instance AIOStreams dans ton navigateur (ex. l'instance communautaire `https://aiostreams.elfhosted.com/stremio/configure` ou ta propre instance).
+            2. Choisis tes sources/addons (ex. Torrentio, MediaFusion, Comet…), renseigne éventuellement ta propre clé de débrideur (TorBox, Real-Debrid, AllDebrid…) ou reste en mode P2P, puis règle tes préférences de langue (`FR`, `MULTI`, `VOSTFR`) et de qualité (`4K`, `1080p`).
+            3. Clique sur **Sauvegarder / Générer** et copie l'URL du `manifest.json` (ou le lien `stremio://…`).
+            4. Dans WatchR → onglet **Addons**, colle cette URL et clique sur **Installer**. WatchR masque automatiquement les clés privées à l'écran et garde la configuration uniquement en local (base SQLite protégée `0600` sous Linux/macOS).
 
             ### Installation par plateforme
             - **Linux (`x86_64`)** : télécharge `WatchR-rust-x86_64.AppImage`, puis `chmod +x WatchR-rust-x86_64.AppImage && ./WatchR-rust-x86_64.AppImage`.
