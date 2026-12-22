@@ -812,10 +812,18 @@ impl EmbeddedMpvPlayer {
         let hwdec = req.hwdec.as_deref().unwrap_or("auto-safe");
         let sub_scale = clamp_sub_scale(req.sub_scale.unwrap_or(1.0));
         let sub_scale_str = format!("{sub_scale:.2}");
+        let sub_color = sanitize_sub_color(req.sub_color.as_deref());
+        let sub_pos = req.sub_pos.unwrap_or(95).clamp(80, 100);
+        let sub_pos_str = sub_pos.to_string();
+        let (buf_bytes, buf_secs) = buffer_profile_limits(req.buffer_profile.as_deref());
+        let _ = lib.set_property_string(handle, "demuxer-max-bytes", buf_bytes);
+        let _ = lib.set_property_string(handle, "demuxer-readahead-secs", buf_secs);
         let _ = lib.set_property_string(handle, "alang", alang);
         let _ = lib.set_property_string(handle, "slang", slang);
         let _ = lib.set_property_string(handle, "sid", if subs_disabled { "no" } else { "auto" });
         let _ = lib.set_property_string(handle, "sub-scale", &sub_scale_str);
+        let _ = lib.set_property_string(handle, "sub-color", sub_color);
+        let _ = lib.set_property_string(handle, "sub-pos", &sub_pos_str);
         let _ = lib.set_property_string(handle, "hwdec", hwdec);
         let _ = lib.set_property_string(
             handle,
@@ -1098,6 +1106,62 @@ impl EmbeddedMpvPlayer {
         res
     }
 
+    pub fn add_external_subtitle(&self, raw_path: &str) -> MpvActionResult {
+        let path = match validate_local_subtitle_path(raw_path) {
+            Ok(p) => p,
+            Err(err) => {
+                return MpvActionResult {
+                    ok: false,
+                    error: Some(err),
+                    install_hint: None,
+                    state: None,
+                };
+            }
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let res = self.with_handle(|lib, h| lib.command(h, &["sub-add", &path_str, "select"]));
+        if res.ok {
+            self.emit_state_now();
+        }
+        res
+    }
+
+    /// Injects a fallback IntroDB intro segment only when the stream has no intro/recap chapter yet.
+    pub fn merge_fallback_intro_chapter(&self, start_sec: f64, end_sec: f64) {
+        if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec <= start_sec
+        {
+            return;
+        }
+        let changed = if let Ok(mut s) = self.state.lock() {
+            let has_intro = s.chapters.iter().any(|c| {
+                let t = c.title.to_ascii_lowercase();
+                t.contains("intro")
+                    || t.contains("opening")
+                    || t.contains("recap")
+                    || t.contains("récap")
+            });
+            if has_intro {
+                false
+            } else {
+                s.chapters.push(MpvChapter {
+                    time: start_sec,
+                    title: "Intro".into(),
+                });
+                s.chapters.push(MpvChapter {
+                    time: end_sec,
+                    title: "Episode".into(),
+                });
+                s.chapters.sort_by(|a, b| a.time.total_cmp(&b.time));
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.emit_state_now();
+        }
+    }
+
     pub fn stop(&self) -> MpvActionResult {
         self.playback_generation.fetch_add(1, Ordering::AcqRel);
         self.active_playback.store(false, Ordering::Release);
@@ -1230,6 +1294,9 @@ impl crate::player::VideoBackend for EmbeddedMpvPlayer {
     }
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
         EmbeddedMpvPlayer::set_sub_scale(self, scale)
+    }
+    fn add_external_subtitle(&self, path: &str) -> MpvActionResult {
+        EmbeddedMpvPlayer::add_external_subtitle(self, path)
     }
     fn stop(&self) -> MpvActionResult {
         EmbeddedMpvPlayer::stop(self)
@@ -1528,9 +1595,68 @@ fn spawn_external_player(url: &str, req: &MpvOpenRequest, api_base: &str) -> Mpv
     }
 }
 
+fn buffer_profile_limits(profile: Option<&str>) -> (&'static str, &'static str) {
+    match profile
+        .unwrap_or("travel")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "eco" => ("256M", "180"),
+        "normal" => ("512M", "360"),
+        _ => ("1024M", "600"),
+    }
+}
+
+fn sanitize_sub_color(raw: Option<&str>) -> &str {
+    let candidate = raw.unwrap_or("#FFFFFF").trim();
+    if candidate.len() == 7
+        && candidate.starts_with('#')
+        && candidate.as_bytes()[1..]
+            .iter()
+            .all(|b| b.is_ascii_hexdigit())
+    {
+        candidate
+    } else {
+        "#FFFFFF"
+    }
+}
+
+fn validate_local_subtitle_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return Err("Chemin de sous-titres vide.".into());
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err("Fichier de sous-titres introuvable.".into());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub") {
+        return Err("Format non supporté (.srt, .ass, .ssa, .vtt, .sub).".into());
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_profile_and_subtitle_color_helpers() {
+        assert_eq!(buffer_profile_limits(Some("eco")), ("256M", "180"));
+        assert_eq!(buffer_profile_limits(Some("normal")), ("512M", "360"));
+        assert_eq!(buffer_profile_limits(Some("travel")), ("1024M", "600"));
+        assert_eq!(buffer_profile_limits(None), ("1024M", "600"));
+
+        assert_eq!(sanitize_sub_color(Some("#FFEE00")), "#FFEE00");
+        assert_eq!(sanitize_sub_color(Some("red")), "#FFFFFF");
+        assert_eq!(sanitize_sub_color(None), "#FFFFFF");
+    }
 
     #[test]
     fn clamp_sub_scale_handles_bounds_and_non_finite() {

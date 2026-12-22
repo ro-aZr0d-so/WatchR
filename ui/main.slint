@@ -213,6 +213,7 @@ export component MainWindow inherits Window {
     in-out property <bool> has-cinemeta: true;
     in-out property <bool> has-opensubtitles: false;
     in-out property <bool> has-watchhub: false;
+    in-out property <bool> has-stream-addon: true;
     in-out property <bool> addon-installing: false;
     callback filter-addons();
     in-out property <SettingsData> settings;
@@ -314,6 +315,7 @@ export component MainWindow inherits Window {
     callback player-toggle-fullscreen();
     callback player-next-episode();
     callback player-open-external();
+    callback player-load-local-subtitle(string);
     callback player-switch-stream(int);
     callback player-adjust(string, float);
     callback player-cursor-visible(bool);
@@ -504,6 +506,8 @@ export component MainWindow inherits Window {
                             rails: root.discover-rails;
                             loading: root.discover-loading;
                             error-message: root.discover-error;
+                            has-stream-addon: root.has-stream-addon;
+                            install-addon(u) => { root.install-addon(u); }
                             open-detail(m) => { root.open-detail(m); }
                             quick-play(m) => { root.quick-play(m); }
                             resume-play(m) => { root.resume-play(m); }
@@ -806,6 +810,7 @@ export component MainWindow inherits Window {
             toggle-fullscreen => { root.player-toggle-fullscreen(); }
             play-next-episode => { root.player-next-episode(); }
             open-external-mpv => { root.player-open-external(); }
+            load-local-subtitle(p) => { root.player-load-local-subtitle(p); }
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
             cursor-visible(v) => { root.player-cursor-visible(v); }

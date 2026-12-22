@@ -362,6 +362,73 @@ component SettingsContentPane inherits Flickable {
                     }
                 }
             }
+            SettingRow {
+                label: "Couleur des sous-titres";
+                hint: "Appliquée à l'ouverture d'un flux";
+                PillSelect {
+                    width: 160px;
+                    options: ["Blanc", "Jaune", "Cyan", "Vert"];
+                    current: root.settings.subtitle-color == "#FFE066" ? 1
+                        : (root.settings.subtitle-color == "#7DD3FC" ? 2
+                        : (root.settings.subtitle-color == "#86EFAC" ? 3 : 0));
+                    changed(i) => {
+                        root.settings.subtitle-color = i == 1 ? "#FFE066"
+                            : (i == 2 ? "#7DD3FC"
+                            : (i == 3 ? "#86EFAC" : "#FFFFFF"));
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
+                label: "Position verticale";
+                hint: "80 % (haut) à 100 % (bas de l'écran)";
+                HorizontalLayout {
+                    y: (parent.height - self.height) / 2;
+                    spacing: 8px;
+                    WatchrButton {
+                        label: "↑";
+                        min-width: 38px;
+                        disabled: root.settings.subtitle-pos <= 80;
+                        clicked => {
+                            root.settings.subtitle-pos = Math.max(80, root.settings.subtitle-pos - 2);
+                            root.save-settings(root.settings);
+                        }
+                    }
+                    Text {
+                        min-width: 52px;
+                        text: root.settings.subtitle-pos + " %";
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    WatchrButton {
+                        label: "↓";
+                        min-width: 38px;
+                        disabled: root.settings.subtitle-pos >= 100;
+                        clicked => {
+                            root.settings.subtitle-pos = Math.min(100, root.settings.subtitle-pos + 2);
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                label: "Profil de préchargement";
+                hint: "Éco (256 Mo / 3 min) · Normal (512 Mo / 6 min) · Voyage (1 Go / 10 min)";
+                PillSelect {
+                    width: 160px;
+                    options: ["Éco", "Normal", "Voyage"];
+                    current: root.settings.buffer-profile == "eco" ? 0
+                        : (root.settings.buffer-profile == "normal" ? 1 : 2);
+                    changed(i) => {
+                        root.settings.buffer-profile = i == 0 ? "eco"
+                            : (i == 1 ? "normal" : "travel");
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
         }
 
         if root.section == "device": VerticalLayout {

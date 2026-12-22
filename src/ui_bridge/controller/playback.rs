@@ -153,6 +153,9 @@ impl AppController {
                         alang: Some(alang.clone()),
                         slang: Some(slang.clone()),
                         sub_scale: Some(sub_scale),
+                        sub_color: Some(settings.subtitle_color.clone()),
+                        sub_pos: Some(settings.subtitle_pos),
+                        buffer_profile: Some(settings.buffer_profile.clone()),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
                     };
@@ -194,6 +197,9 @@ impl AppController {
                         alang: Some(alang.clone()),
                         slang: Some(slang.clone()),
                         sub_scale: Some(sub_scale),
+                        sub_color: Some(settings.subtitle_color.clone()),
+                        sub_pos: Some(settings.subtitle_pos),
+                        buffer_profile: Some(settings.buffer_profile.clone()),
                         hwdec: Some(settings.hardware_decoding.clone()),
                         tone_mapping: Some(settings.hdr_tone_mapping),
                     };
@@ -403,7 +409,14 @@ impl AppController {
                         }
                     });
 
+                    let intro_meta =
+                        if let (Some(season), Some(episode)) = (session.season, session.episode) {
+                            Some((session.media_id.clone(), season, episode))
+                        } else {
+                            None
+                        };
                     let player = Arc::clone(&ctrl.player);
+                    let player_intro = Arc::clone(&ctrl.player);
                     let c = Arc::clone(&ctrl);
                     let _ = ctrl
                         .rt
@@ -426,6 +439,21 @@ impl AppController {
                             }
                         })
                         .await;
+                    if let Some((imdb_id, season, episode)) = intro_meta {
+                        let c_intro = Arc::clone(&ctrl);
+                        ctrl.rt.spawn(async move {
+                            if let Some((start, end)) =
+                                crate::core::skip_segments::fetch_intro_segment(
+                                    &imdb_id, season, episode,
+                                )
+                                .await
+                            {
+                                if c_intro.stream_open_gen.load(Ordering::Acquire) == open_gen {
+                                    player_intro.merge_fallback_intro_chapter(start, end);
+                                }
+                            }
+                        });
+                    }
                 }
             }
         });

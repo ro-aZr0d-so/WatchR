@@ -40,6 +40,7 @@ pub trait VideoBackend: Send + Sync {
     fn set_speed(&self, speed: f64) -> MpvActionResult;
     fn set_sub_delay(&self, delay_secs: f64) -> MpvActionResult;
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult;
+    fn add_external_subtitle(&self, path: &str) -> MpvActionResult;
     fn stop(&self) -> MpvActionResult;
     fn shutdown(&self);
 }

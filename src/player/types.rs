@@ -81,6 +81,9 @@ pub struct MpvOpenRequest {
     pub alang: Option<String>,
     pub slang: Option<String>,
     pub sub_scale: Option<f64>,
+    pub sub_color: Option<String>,
+    pub sub_pos: Option<i64>,
+    pub buffer_profile: Option<String>,
     pub hwdec: Option<String>,
     pub tone_mapping: Option<bool>,
 }

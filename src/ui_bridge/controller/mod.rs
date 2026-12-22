@@ -913,9 +913,23 @@ impl AppController {
             let has_cinemeta = addons.iter().any(|a| a.id == "com.linvo.cinemeta");
             let has_opensubtitles = addons.iter().any(|a| a.id == "org.stremio.opensubtitlesv3");
             let has_watchhub = addons.iter().any(|a| a.id == "com.stremio.watchhub");
+            let has_stream_addon = addons.iter().any(|a| {
+                a.enabled
+                    && a.manifest
+                        .get("resources")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter().any(|r| {
+                                r.as_str() == Some("stream")
+                                    || r.get("name").and_then(serde_json::Value::as_str)
+                                        == Some("stream")
+                            })
+                        })
+            });
             ui.set_has_cinemeta(has_cinemeta);
             ui.set_has_opensubtitles(has_opensubtitles);
             ui.set_has_watchhub(has_watchhub);
+            ui.set_has_stream_addon(has_stream_addon);
             ui.set_addons(ModelRc::from(Rc::new(VecModel::from(addon_items))));
             ui.set_addons_unpublished(addons_unpublished);
             apply_addons_view(&ui);

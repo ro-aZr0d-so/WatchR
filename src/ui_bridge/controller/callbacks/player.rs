@@ -258,5 +258,21 @@ impl AppController {
                 }
             });
         }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_player_load_local_subtitle(move |path| {
+                let path_str = path.to_string();
+                let player = Arc::clone(&ctrl.player);
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let res = player.add_external_subtitle(&path_str);
+                    if res.ok {
+                        c.show_toast("Sous-titres locaux chargés.");
+                    } else if let Some(err) = res.error {
+                        c.show_toast(err);
+                    }
+                });
+            });
+        }
     }
 }

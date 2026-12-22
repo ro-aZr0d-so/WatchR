@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { HeroExtraData, CatalogRailData, MediaCardData } from "../types.slint";
 import { HeroBanner } from "../components/hero_banner.slint";
 import { MediaCard } from "../components/media_card.slint";
-import { WatchrButton } from "../components/watchr_input.slint";
+import { WatchrButton, WatchrInput } from "../components/watchr_input.slint";
 import { Skeleton } from "../components/kit.slint";
 
 export component DiscoverView inherits Rectangle {
@@ -23,6 +23,8 @@ export component DiscoverView inherits Rectangle {
     in property <[CatalogRailData]> rails;
     in property <bool> loading: false;
     in property <string> error-message: "";
+    in property <bool> has-stream-addon: true;
+    callback install-addon(string);
 
     callback open-detail(MediaCardData);
     callback quick-play(MediaCardData);
@@ -65,6 +67,57 @@ export component DiscoverView inherits Rectangle {
                 trailer => { root.hero-trailer(root.hero-index); }
                 open-detail(m) => { root.open-detail(m); }
                 quick-play(m) => { root.quick-play(m); }
+            }
+
+            if !root.has-stream-addon: Rectangle {
+                x: root.pad;
+                width: parent.width - 2 * root.pad;
+                height: aio-box.preferred-height;
+                border-radius: Theme.radius-lg;
+                background: #151d2ee8;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                aio-box := VerticalLayout {
+                    padding: root.phone ? 14px : 20px;
+                    spacing: 10px;
+                    Text {
+                        text: "Configurer un addon AIOStreams pour lire tes médias";
+                        color: Theme.text-primary;
+                        font-size: root.phone ? 15px : 17px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "1. Ouvre une instance AIOStreams dans ton navigateur et configure tes addons.\n2. Clique sur Sauvegarder / Générer puis copie l'URL manifest.json.\n3. Colle-la ci-dessous : tout reste stocké uniquement en local.";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        aio-input := WatchrInput {
+                            horizontal-stretch: 1;
+                            placeholder: "Colle l'URL manifest.json AIOStreams…";
+                            accepted(u) => {
+                                if u != "" {
+                                    root.install-addon(u);
+                                    self.text = "";
+                                }
+                            }
+                        }
+                        WatchrButton {
+                            label: "Installer";
+                            primary: true;
+                            clicked => {
+                                if aio-input.text != "" {
+                                    root.install-addon(aio-input.text);
+                                    aio-input.text = "";
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if root.loading && root.rails.length == 0: VerticalLayout {

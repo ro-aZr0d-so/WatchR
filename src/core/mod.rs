@@ -2,6 +2,7 @@ pub mod cloud_sync;
 pub mod image_cache;
 pub mod models;
 pub mod p2p_party;
+pub mod skip_segments;
 pub mod store;
 pub mod stream_intel;
 pub mod stream_parser;

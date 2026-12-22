@@ -418,6 +418,15 @@ impl AndroidMediaBackend {
         }
     }
 
+    pub fn add_external_subtitle(&self, _path: &str) -> MpvActionResult {
+        MpvActionResult {
+            ok: false,
+            error: Some("Sous-titres locaux non disponibles sur ce lecteur.".into()),
+            install_hint: None,
+            state: None,
+        }
+    }
+
     pub fn stop(&self) -> MpvActionResult {
         self.active_playback.store(false, Ordering::Release);
         if let Ok(mut s) = self.state.lock() {
@@ -489,6 +498,9 @@ impl crate::player::VideoBackend for AndroidMediaBackend {
     }
     fn set_sub_scale(&self, scale: f64) -> MpvActionResult {
         AndroidMediaBackend::set_sub_scale(self, scale)
+    }
+    fn add_external_subtitle(&self, path: &str) -> MpvActionResult {
+        AndroidMediaBackend::add_external_subtitle(self, path)
     }
     fn stop(&self) -> MpvActionResult {
         AndroidMediaBackend::stop(self)
