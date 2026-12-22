@@ -1,3 +1,8 @@
+use crate::player::helpers::{
+    buffer_profile_limits, sanitize_http_header, sanitize_sub_color, spawn_external_player,
+    validate_local_subtitle_path, validate_remote_http_url, validate_stream_url,
+    validated_offline_subtitle_paths,
+};
 use crate::player::libmpv_ffi::{
     libmpv_install_hint, LibMpv, MpvEventEndFile, MpvEventProperty, MpvHandle, MpvRenderContext,
     MpvRenderUpdateFn, MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR,
@@ -8,7 +13,6 @@ use crate::player::libmpv_ffi::{
 };
 pub use crate::player::types::*;
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -846,18 +850,10 @@ impl EmbeddedMpvPlayer {
 
         if let Some(headers) = &req.headers {
             for (k, v) in headers {
-                let key = k.trim();
-                let val = v.replace(['\r', '\n'], " ").trim().to_string();
-                if key.is_empty() || val.is_empty() {
+                let Some((key, val)) = sanitize_http_header(k, v) else {
                     continue;
-                }
+                };
                 let lower = key.to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "host" | "content-length" | "transfer-encoding" | "connection"
-                ) {
-                    continue;
-                }
                 if lower == "user-agent" {
                     let _ = lib.set_property_string(handle, "user-agent", &val);
                 } else if lower == "referer" || lower == "referrer" {
@@ -879,7 +875,7 @@ impl EmbeddedMpvPlayer {
             pending.clear();
             if let Some(subs) = req.subtitles {
                 for sub in subs {
-                    if let Ok(valid_sub) = validate_stream_url(&sub.url, api_base) {
+                    if let Ok(valid_sub) = validate_remote_http_url(&sub.url, api_base) {
                         pending.push(MpvExternalSubtitle {
                             url: valid_sub,
                             title: sub.title,
@@ -887,6 +883,16 @@ impl EmbeddedMpvPlayer {
                         });
                     }
                 }
+            }
+            for local_sub in validated_offline_subtitle_paths(
+                &crate::core::offline::default_offline_data_dir(),
+                &req.local_subtitles,
+            ) {
+                pending.push(MpvExternalSubtitle {
+                    url: local_sub.to_string_lossy().into_owned(),
+                    title: Some("Hors-ligne".into()),
+                    lang: None,
+                });
             }
             subtitle_count = pending.len();
         }
@@ -1495,174 +1501,9 @@ fn read_track_list(
     )
 }
 
-fn validate_stream_url(raw: &str, api_base: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("URL de flux vidéo vide.".into());
-    }
-    if let Some(local) = crate::core::offline::is_allowed_offline_path(
-        &crate::core::offline::default_offline_data_dir(),
-        trimmed,
-    ) {
-        return Ok(local.to_string_lossy().into_owned());
-    }
-    let resolved = if trimmed.starts_with('/') && !api_base.is_empty() {
-        format!("{}{}", api_base.trim_end_matches('/'), trimmed)
-    } else {
-        trimmed.to_string()
-    };
-    let parsed = Url::parse(&resolved).map_err(|_| "URL de flux vidéo invalide.".to_string())?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(format!("Protocole refusé : {}", parsed.scheme()));
-    }
-    Ok(parsed.to_string())
-}
-
-fn spawn_external_player(url: &str, req: &MpvOpenRequest, api_base: &str) -> MpvActionResult {
-    let clean_title = req.title.replace(['\r', '\n'], " ");
-    let mut cmd = Command::new(if cfg!(target_os = "windows") {
-        "mpv.exe"
-    } else {
-        "mpv"
-    });
-    cmd.arg("--force-window=immediate")
-        .arg(format!("--force-media-title={clean_title}"))
-        .arg(format!("--title=WatchR — {clean_title}"));
-
-    if let Some(secs) = req.start_time {
-        if secs.is_finite() && secs > 2.0 {
-            cmd.arg(format!("--start={}", secs.floor() as i64));
-        }
-    }
-
-    if let Some(headers) = &req.headers {
-        for (k, v) in headers {
-            let key = k.trim();
-            let val = v.replace(['\r', '\n'], " ").trim().to_string();
-            if key.is_empty() || val.is_empty() {
-                continue;
-            }
-            let lower = key.to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "host" | "content-length" | "transfer-encoding" | "connection"
-            ) {
-                continue;
-            }
-            if lower == "user-agent" {
-                cmd.arg(format!("--user-agent={val}"));
-            } else if lower == "referer" || lower == "referrer" {
-                cmd.arg(format!("--referrer={val}"));
-            } else {
-                cmd.arg(format!("--http-header-fields-add={key}: {val}"));
-            }
-        }
-    }
-
-    if let Some(subs) = &req.subtitles {
-        for sub in subs.iter().take(4) {
-            if let Ok(valid_sub) = validate_stream_url(&sub.url, api_base) {
-                cmd.arg(format!("--sub-file={valid_sub}"));
-            }
-        }
-    }
-
-    if is_subtitles_disabled(req.slang.as_deref()) {
-        cmd.arg("--sid=no");
-    }
-    if let Some(scale) = req.sub_scale {
-        cmd.arg(format!("--sub-scale={:.2}", clamp_sub_scale(scale)));
-    }
-
-    cmd.arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    match cmd.spawn() {
-        Ok(mut child) => {
-            // Reap the external process in a detached thread to avoid zombie (<defunct>) processes on Linux
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            MpvActionResult {
-                ok: true,
-                error: None,
-                install_hint: None,
-                state: None,
-            }
-        }
-        Err(err) => MpvActionResult {
-            ok: false,
-            error: Some(format!("Impossible de lancer mpv externe : {err}")),
-            install_hint: Some(libmpv_install_hint()),
-            state: None,
-        },
-    }
-}
-
-fn buffer_profile_limits(profile: Option<&str>) -> (&'static str, &'static str) {
-    match profile
-        .unwrap_or("travel")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "eco" => ("256M", "180"),
-        "normal" => ("512M", "360"),
-        _ => ("1024M", "600"),
-    }
-}
-
-fn sanitize_sub_color(raw: Option<&str>) -> &str {
-    let candidate = raw.unwrap_or("#FFFFFF").trim();
-    if candidate.len() == 7
-        && candidate.starts_with('#')
-        && candidate.as_bytes()[1..]
-            .iter()
-            .all(|b| b.is_ascii_hexdigit())
-    {
-        candidate
-    } else {
-        "#FFFFFF"
-    }
-}
-
-fn validate_local_subtitle_path(raw: &str) -> Result<std::path::PathBuf, String> {
-    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
-    if trimmed.is_empty() {
-        return Err("Chemin de sous-titres vide.".into());
-    }
-    let path = std::path::PathBuf::from(trimmed);
-    if !path.is_file() {
-        return Err("Fichier de sous-titres introuvable.".into());
-    }
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub") {
-        return Err("Format non supporté (.srt, .ass, .ssa, .vtt, .sub).".into());
-    }
-    Ok(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn buffer_profile_and_subtitle_color_helpers() {
-        assert_eq!(buffer_profile_limits(Some("eco")), ("256M", "180"));
-        assert_eq!(buffer_profile_limits(Some("normal")), ("512M", "360"));
-        assert_eq!(buffer_profile_limits(Some("travel")), ("1024M", "600"));
-        assert_eq!(buffer_profile_limits(None), ("1024M", "600"));
-
-        assert_eq!(sanitize_sub_color(Some("#FFEE00")), "#FFEE00");
-        assert_eq!(sanitize_sub_color(Some("red")), "#FFFFFF");
-        assert_eq!(sanitize_sub_color(None), "#FFFFFF");
-    }
 
     #[test]
     fn clamp_sub_scale_handles_bounds_and_non_finite() {

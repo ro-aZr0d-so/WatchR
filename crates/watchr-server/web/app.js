@@ -107,6 +107,19 @@
     renderGrid("watchlist-list", watchlist.filter((w) => !w.deleted));
   }
 
+  function safeHttpUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.href;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   function renderGrid(containerId, items) {
     const el = $(containerId);
     el.innerHTML = "";
@@ -121,9 +134,10 @@
       const card = document.createElement("button");
       card.type = "button";
       card.className = "media-card";
-      if (item.poster) {
+      const safePoster = safeHttpUrl(item.poster);
+      if (safePoster) {
         const img = document.createElement("img");
-        img.src = item.poster;
+        img.src = safePoster;
         img.alt = item.name || item.title || "";
         img.loading = "lazy";
         card.appendChild(img);
@@ -255,18 +269,23 @@
   }
 
   function launchStream(url) {
+    const safeUrl = safeHttpUrl(url);
+    if (!safeUrl) {
+      $("detail-sub").textContent = "URL de flux refusée (seuls http/https sont autorisés).";
+      return;
+    }
     const mode = localStorage.getItem(PLAYER_KEY) || "infuse";
     if (mode === "infuse") {
-      window.location.href = `infuse://x-callback-url/play?url=${encodeURIComponent(url)}`;
+      window.location.href = `infuse://x-callback-url/play?url=${encodeURIComponent(safeUrl)}`;
     } else if (mode === "vlc") {
-      window.location.href = `vlc://${url}`;
+      window.location.href = `vlc://${safeUrl}`;
     } else if (mode === "outplayer") {
-      window.location.href = `outplayer://${url}`;
+      window.location.href = `outplayer://${safeUrl}`;
     } else {
       const video = $("hls-player");
-      activeStreamUrl = url;
+      activeStreamUrl = safeUrl;
       resumeAfterOffline = null;
-      video.src = url;
+      video.src = safeUrl;
       video.hidden = false;
       video.play().catch(() => {});
     }

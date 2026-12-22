@@ -1,3 +1,4 @@
+pub mod helpers;
 pub mod types;
 
 #[cfg(not(target_os = "android"))]

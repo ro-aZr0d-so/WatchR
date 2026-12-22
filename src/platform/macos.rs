@@ -61,6 +61,11 @@ pub fn pick_save_path(default_file: &Path) -> DialogPick {
     run_osascript_dialog(&script)
 }
 
+pub fn pick_subtitle_path() -> DialogPick {
+    let script = "POSIX path of (choose file with prompt \"Choisir un sous-titre local\" of type {\"srt\", \"ass\", \"ssa\", \"vtt\", \"sub\"})";
+    run_osascript_dialog(script)
+}
+
 pub fn pick_open_path(default_dir: &Path) -> DialogPick {
     let dir = escape_applescript_string(&default_dir.to_string_lossy());
     let script = format!(

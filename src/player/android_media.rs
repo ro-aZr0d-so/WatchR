@@ -43,7 +43,14 @@ pub fn init_jni(vm_ptr: *mut std::ffi::c_void, activity_ptr: *mut std::ffi::c_vo
 }
 
 #[cfg(target_os = "android")]
-fn launch_android_player(url: &str, title: &str, start_ms: i64) {
+fn launch_android_player(
+    url: &str,
+    title: &str,
+    start_ms: i64,
+    buffer_profile: &str,
+    headers_json: &str,
+    subtitles_json: &str,
+) {
     let Some(jni_state) = ANDROID_JNI.get() else {
         tracing::warn!(target: "watchr::android", "Pont JNI non initialisé, lancement PlayerActivity ignoré");
         return;
@@ -60,14 +67,26 @@ fn launch_android_player(url: &str, title: &str, start_ms: i64) {
         tracing::error!(target: "watchr::android", "Échec allocation JString title");
         return;
     };
+    let Ok(j_profile) = env.new_string(buffer_profile) else {
+        return;
+    };
+    let Ok(j_headers) = env.new_string(headers_json) else {
+        return;
+    };
+    let Ok(j_subs) = env.new_string(subtitles_json) else {
+        return;
+    };
     if let Err(err) = env.call_method(
         jni_state.activity.as_obj(),
         "launchPlayer",
-        "(Ljava/lang/String;Ljava/lang/String;J)V",
+        "(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
         &[
             jni::objects::JValue::Object(&j_url),
             jni::objects::JValue::Object(&j_title),
             jni::objects::JValue::Long(start_ms),
+            jni::objects::JValue::Object(&j_profile),
+            jni::objects::JValue::Object(&j_headers),
+            jni::objects::JValue::Object(&j_subs),
         ],
     ) {
         tracing::error!(target: "watchr::android", error = %err, "Échec appel JNI MainActivity.launchPlayer");
@@ -232,7 +251,47 @@ impl AndroidMediaBackend {
 
     pub fn set_redraw_callback(&self, _cb: RedrawCallback) {}
 
-    pub fn open(self: &Arc<Self>, req: MpvOpenRequest, _api_base: &str) -> MpvActionResult {
+    pub fn open(self: &Arc<Self>, req: MpvOpenRequest, api_base: &str) -> MpvActionResult {
+        let safe_url = match crate::player::helpers::validate_stream_url(&req.url, api_base) {
+            Ok(u) => u,
+            Err(err) => {
+                return MpvActionResult {
+                    ok: false,
+                    error: Some(err),
+                    install_hint: None,
+                    state: None,
+                };
+            }
+        };
+        let host_label = url::Url::parse(&safe_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "offline".into());
+        let mut clean_headers = std::collections::HashMap::new();
+        if let Some(headers) = &req.headers {
+            for (k, v) in headers {
+                if let Some((ck, cv)) = crate::player::helpers::sanitize_http_header(k, v) {
+                    clean_headers.insert(ck, cv);
+                }
+            }
+        }
+        let mut clean_subs = Vec::new();
+        if let Some(subs) = &req.subtitles {
+            for sub in subs.iter().take(6) {
+                if let Ok(u) = crate::player::helpers::validate_remote_http_url(&sub.url, api_base)
+                {
+                    clean_subs.push(serde_json::json!({
+                        "url": u,
+                        "lang": sub.lang,
+                        "title": sub.title,
+                    }));
+                }
+            }
+        }
+        let _headers_json = serde_json::to_string(&clean_headers).unwrap_or_else(|_| "{}".into());
+        let _subs_json = serde_json::to_string(&clean_subs).unwrap_or_else(|_| "[]".into());
+        let _buffer_profile = req.buffer_profile.as_deref().unwrap_or("travel");
+
         self.active_playback.store(true, Ordering::Release);
         if let Ok(mut s) = self.state.lock() {
             s.title = req.title.clone();
@@ -246,14 +305,23 @@ impl AndroidMediaBackend {
         }
         tracing::info!(
             target: "watchr::android",
-            url = %req.url,
+            host = %host_label,
             title = %req.title,
+            headers = clean_headers.len(),
+            subtitles = clean_subs.len(),
             "Ouverture flux sur Android Media3"
         );
         #[cfg(target_os = "android")]
         {
             let start_ms = (req.start_time.unwrap_or(0.0).max(0.0) * 1000.0).round() as i64;
-            launch_android_player(&req.url, &req.title, start_ms);
+            launch_android_player(
+                &safe_url,
+                &req.title,
+                start_ms,
+                _buffer_profile,
+                &_headers_json,
+                &_subs_json,
+            );
         }
         self.emit_state();
         MpvActionResult {

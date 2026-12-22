@@ -17,11 +17,21 @@ class MainActivity : NativeActivity() {
         }
     }
 
-    fun launchPlayer(url: String, title: String, startPositionMs: Long) {
+    fun launchPlayer(
+        url: String,
+        title: String,
+        startPositionMs: Long,
+        bufferProfile: String = "travel",
+        headersJson: String = "{}",
+        subtitlesJson: String = "[]"
+    ) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_URL, url)
             putExtra(PlayerActivity.EXTRA_TITLE, title)
             putExtra(PlayerActivity.EXTRA_START_MS, startPositionMs)
+            putExtra(PlayerActivity.EXTRA_BUFFER_PROFILE, bufferProfile)
+            putExtra(PlayerActivity.EXTRA_HEADERS_JSON, headersJson)
+            putExtra(PlayerActivity.EXTRA_SUBTITLES_JSON, subtitlesJson)
         }
         startActivity(intent)
     }

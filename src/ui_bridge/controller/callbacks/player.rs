@@ -274,5 +274,30 @@ impl AppController {
                 });
             });
         }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_player_browse_local_subtitle(move || {
+                let player = Arc::clone(&ctrl.player);
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    match crate::platform::desktop::pick_subtitle_open_path() {
+                        crate::platform::desktop::DialogPick::Selected(path) => {
+                            let res = player.add_external_subtitle(&path.to_string_lossy());
+                            if res.ok {
+                                c.show_toast("Sous-titres locaux chargés.");
+                            } else if let Some(err) = res.error {
+                                c.show_toast(err);
+                            }
+                        }
+                        crate::platform::desktop::DialogPick::Cancelled => {}
+                        crate::platform::desktop::DialogPick::Unavailable => {
+                            c.show_toast(
+                                "Sélecteur indisponible : collez le chemin du fichier sous-titre.",
+                            );
+                        }
+                    }
+                });
+            });
+        }
     }
 }

@@ -3,6 +3,7 @@ mod manifest;
 mod sqlite;
 mod sync;
 
+pub use backup::{decrypt_backup_payload, encrypt_backup_payload, is_encrypted_backup};
 pub use manifest::{
     analyze_addon_mask, build_stremio_resource_url, default_cinemeta_manifest, default_settings,
     normalize_and_validate_manifest, normalize_stremio_manifest_url, scrub_secrets_from_text,

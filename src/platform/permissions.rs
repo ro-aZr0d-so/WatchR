@@ -39,6 +39,29 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+pub fn restrict_private_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            tracing::warn!(
+                target: "watchr::store",
+                path = %path.display(),
+                error = %err,
+                "Impossible de restreindre les permissions à 0600"
+            );
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        super::windows::restrict_file_acl(path);
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = path;
+    }
+}
+
 pub fn restrict_db_permissions(db_path: &Path) {
     #[cfg(unix)]
     {

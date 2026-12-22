@@ -499,6 +499,7 @@ component DetailStreamsPane inherits Rectangle {
     callback download-stream(int);
     callback play-offline();
     callback delete-offline();
+    callback cancel-offline();
     callback dismiss-stream-error();
 
     // No backdrop-filter blur in Slint/FemtoVG: dark translucency + hairline border instead.
@@ -625,6 +626,11 @@ component DetailStreamsPane inherits Rectangle {
                     label: "Suppr.";
                     danger: true;
                     clicked => { root.delete-offline(); }
+                }
+                if !root.has-offline && root.offline-status != "": WatchrButton {
+                    label: "Annuler";
+                    danger: true;
+                    clicked => { root.cancel-offline(); }
                 }
             }
         }
@@ -793,6 +799,7 @@ export component DetailView inherits Rectangle {
     callback download-stream(int);
     callback play-offline();
     callback delete-offline();
+    callback cancel-offline();
     callback refresh-streams();
     callback dismiss-stream-error();
     callback filter-streams(string, string, string);
@@ -883,6 +890,7 @@ export component DetailView inherits Rectangle {
             download-stream(idx) => { root.download-stream(idx); }
             play-offline => { root.play-offline(); }
             delete-offline => { root.delete-offline(); }
+            cancel-offline => { root.cancel-offline(); }
             dismiss-stream-error => { root.dismiss-stream-error(); }
         }
     }
@@ -954,6 +962,7 @@ export component DetailView inherits Rectangle {
             download-stream(idx) => { root.download-stream(idx); }
             play-offline => { root.play-offline(); }
             delete-offline => { root.delete-offline(); }
+            cancel-offline => { root.cancel-offline(); }
             dismiss-stream-error => { root.dismiss-stream-error(); }
         }
     }

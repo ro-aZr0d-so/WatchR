@@ -55,24 +55,25 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Download libmpv-2.dll (mpv-winbuild-cmake)
+      - name: Download libmpv-2.dll (pinned mpv-winbuild-cmake + SHA-256)
         shell: pwsh
+        env:
+          MPV_WINBUILD_TAG: "20261210"
+          MPV_WINBUILD_ASSET: "mpv-dev-x86_64-20261210-git-afd386480c.7z"
+          MPV_WINBUILD_SHA256: "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5"
         run: |
-          $headers = @{ "User-Agent" = "WatchR-Release-CI" }
-          if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
-          $asset = $release.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-\d+.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
-          if (-not $asset) {
-            $asset = $release.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" } | Select-Object -First 1
-          }
-          if (-not $asset) { throw "Aucun asset mpv-dev-x86_64-*.7z trouvé dans shinchiro/mpv-winbuild-cmake." }
-          $archive = Join-Path $env:RUNNER_TEMP $asset.name
+          $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$env:MPV_WINBUILD_TAG/$env:MPV_WINBUILD_ASSET"
+          $archive = Join-Path $env:RUNNER_TEMP $env:MPV_WINBUILD_ASSET
           $extract = Join-Path $env:RUNNER_TEMP "mpv-dev"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:MPV_WINBUILD_SHA256) {
+            throw "SHA-256 mismatch for $($env:MPV_WINBUILD_ASSET): expected $($env:MPV_WINBUILD_SHA256), got $actual"
+          }
           if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
           7z x $archive "-o$extract" -y | Out-Null
           $dll = Get-ChildItem -Path $extract -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
-          if (-not $dll) { throw "libmpv-2.dll introuvable dans l'archive $($asset.name)." }
+          if (-not $dll) { throw "libmpv-2.dll introuvable dans l'archive $($env:MPV_WINBUILD_ASSET)." }
           New-Item -ItemType Directory -Path "vendor\windows" -Force | Out-Null
           Copy-Item -LiteralPath $dll.FullName -Destination "vendor\windows\libmpv-2.dll" -Force
           "WATCHR_LIBMPV_DLL=$((Resolve-Path 'vendor\windows\libmpv-2.dll').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

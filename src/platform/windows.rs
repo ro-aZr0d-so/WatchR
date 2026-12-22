@@ -78,6 +78,14 @@ pub fn pick_save_path(default_file: &Path) -> DialogPick {
     run_powershell_dialog(&ps)
 }
 
+pub fn pick_subtitle_path() -> DialogPick {
+    let ps = "Add-Type -AssemblyName System.Windows.Forms; \
+              $d = New-Object System.Windows.Forms.OpenFileDialog; \
+              $d.Filter = 'Sous-titres (*.srt;*.ass;*.ssa;*.vtt;*.sub)|*.srt;*.ass;*.ssa;*.vtt;*.sub'; \
+              if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName } else { exit 1 }";
+    run_powershell_dialog(ps)
+}
+
 pub fn pick_open_path(default_dir: &Path) -> DialogPick {
     let dir = default_dir.to_string_lossy().replace('\'', "''");
     let ps = format!(
@@ -123,6 +131,12 @@ pub fn cleanup_old_binary() {
         if old.exists() {
             let _ = std::fs::remove_file(&old);
         }
+        if let Some(dir) = exe.parent() {
+            let old_dll = dir.join("libmpv-2.dll.old");
+            if old_dll.exists() {
+                let _ = std::fs::remove_file(&old_dll);
+            }
+        }
     }
 }
 
@@ -138,10 +152,25 @@ pub fn apply_portable_update(
         if stage.exists() {
             let _ = std::fs::remove_dir_all(&stage);
         }
+        let zip_esc = part.to_string_lossy().replace('\'', "''");
+        let stage_esc = stage.to_string_lossy().replace('\'', "''");
         let expand_ps = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            part.to_string_lossy().replace('\'', "''"),
-            stage.to_string_lossy().replace('\'', "''")
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+             $dest = [System.IO.Path]::GetFullPath('{stage_esc}') + [System.IO.Path]::DirectorySeparatorChar; \
+             [System.IO.Directory]::CreateDirectory($dest) | Out-Null; \
+             $zip = [System.IO.Compression.ZipFile]::OpenRead('{zip_esc}'); \
+             try {{ \
+               foreach ($entry in $zip.Entries) {{ \
+                 $target = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($dest, $entry.FullName)); \
+                 if (-not $target.StartsWith($dest, [System.StringComparison]::OrdinalIgnoreCase)) {{ throw 'Zip Slip detected' }} \
+                 if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\\')) {{ \
+                   [System.IO.Directory]::CreateDirectory($target) | Out-Null; \
+                 }} else {{ \
+                   [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($target)) | Out-Null; \
+                   [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true); \
+                 }} \
+               }} \
+             }} finally {{ $zip.Dispose() }}"
         );
         let status = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &expand_ps])
@@ -170,7 +199,17 @@ pub fn apply_portable_update(
         let new_dll = stage.join("libmpv-2.dll");
         if new_dll.is_file() {
             if let Some(dir) = exe_path.parent() {
-                let _ = std::fs::copy(&new_dll, dir.join("libmpv-2.dll"));
+                let dst_dll = dir.join("libmpv-2.dll");
+                let old_dll = dir.join("libmpv-2.dll.old");
+                if old_dll.exists() {
+                    let _ = std::fs::remove_file(&old_dll);
+                }
+                if dst_dll.exists() {
+                    let _ = std::fs::rename(&dst_dll, &old_dll);
+                }
+                if std::fs::rename(&new_dll, &dst_dll).is_err() {
+                    let _ = std::fs::copy(&new_dll, &dst_dll);
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&stage);

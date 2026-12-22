@@ -306,14 +306,28 @@ impl AppController {
                 else {
                     return;
                 };
-                let (media_type, stream_opt) = {
+                let (media_type, stream_opt, subtitles) = {
                     let Ok(g) = ctrl.detail.lock() else {
                         return;
                     };
                     let Some(ctx) = g.as_ref() else {
                         return;
                     };
-                    (ctx.media_type.clone(), ctx.all_streams.get(idx).cloned())
+                    let subs: Vec<crate::player::types::MpvExternalSubtitle> = ctx
+                        .subtitles
+                        .iter()
+                        .take(3)
+                        .map(|s| crate::player::types::MpvExternalSubtitle {
+                            url: s.url.clone(),
+                            title: s.title.clone(),
+                            lang: s.lang.clone(),
+                        })
+                        .collect();
+                    (
+                        ctx.media_type.clone(),
+                        ctx.all_streams.get(idx).cloned(),
+                        subs,
+                    )
                 };
                 let Some(stream) = stream_opt else {
                     return;
@@ -377,6 +391,7 @@ impl AppController {
                         meta,
                         &resolved.url,
                         (!resolved.headers.is_empty()).then_some(&resolved.headers),
+                        &subtitles,
                         move |pct| {
                             let w = w_prog.clone();
                             let _ = slint::invoke_from_event_loop(move || {
@@ -398,9 +413,15 @@ impl AppController {
                     match res {
                         Ok(_) => {
                             c.refresh_detail_offline();
+                            c.refresh_local_views();
                             c.show_toast(format!("{title} enregistré hors-ligne."));
                         }
-                        Err(err) => c.show_toast(err),
+                        Err(err) => {
+                            c.show_toast(crate::core::store::scrub_secrets_from_text(
+                                &err,
+                                &resolved.url,
+                            ));
+                        }
                     }
                 });
             });
@@ -434,6 +455,7 @@ impl AppController {
                     url: entry.file_path,
                     title: format!("{title} (Hors-ligne)"),
                     start_time: resume_secs,
+                    local_subtitles: entry.subtitle_paths,
                     sub_scale: Some(crate::player::engine::clamp_sub_scale(
                         settings.subtitle_scale as f64 / 100.0,
                     )),
@@ -500,10 +522,22 @@ impl AppController {
                 match crate::core::offline::OfflineStore::open(&data_dir).remove(&key) {
                     Ok(true) => {
                         ctrl.refresh_detail_offline();
+                        ctrl.refresh_local_views();
                         ctrl.show_toast("Fichier hors-ligne supprimé.");
                     }
                     Ok(false) => ctrl.refresh_detail_offline(),
                     Err(err) => ctrl.show_toast(err),
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_cancel_offline(move || {
+                let Some((key, ..)) = ctrl.current_detail_offline_key() else {
+                    return;
+                };
+                if crate::core::offline::cancel_download(&key) {
+                    ctrl.show_toast("Annulation du téléchargement…");
                 }
             });
         }

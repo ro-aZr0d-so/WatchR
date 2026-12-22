@@ -1,5 +1,8 @@
 use super::AppController;
-use crate::core::store::{scrub_secrets_from_text, write_private_file};
+use crate::core::store::{
+    decrypt_backup_payload, encrypt_backup_payload, is_encrypted_backup, scrub_secrets_from_text,
+    write_private_file,
+};
 use crate::platform::desktop::{pick_backup_open_path, pick_backup_save_path, DialogPick};
 use chrono::Utc;
 use std::path::PathBuf;
@@ -31,6 +34,8 @@ impl AppController {
         if ui.get_backup_busy() {
             return;
         }
+        let password = ui.get_backup_password().to_string();
+        let include_secrets = ui.get_backup_include_secrets();
         ui.set_backup_busy(true);
         ui.set_backup_status("Export en cours...".into());
 
@@ -90,12 +95,17 @@ impl AppController {
 
             let payload = {
                 let guard = c.store.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.export_backup()
+                guard.export_backup_with_options(include_secrets)
             };
             let target_write = target.clone();
             let write_res =
                 c.rt.spawn_blocking(move || {
-                    let bytes = serde_json::to_vec_pretty(&payload)
+                    let final_payload = if password.trim().is_empty() {
+                        payload
+                    } else {
+                        encrypt_backup_payload(&payload, &password)?
+                    };
+                    let bytes = serde_json::to_vec_pretty(&final_payload)
                         .map_err(|e| format!("Sérialisation JSON impossible : {e}"))?;
                     write_private_file(&target_write, &bytes)
                 })
@@ -137,6 +147,7 @@ impl AppController {
         if ui.get_backup_busy() {
             return;
         }
+        let password = ui.get_backup_password().to_string();
         ui.set_backup_busy(true);
         ui.set_backup_status("Import en cours...".into());
 
@@ -200,8 +211,13 @@ impl AppController {
                     }
                     let raw_bytes = std::fs::read(&read_path)
                         .map_err(|e| format!("Lecture impossible : {e}"))?;
-                    let val: serde_json::Value = serde_json::from_slice(&raw_bytes)
+                    let raw_val: serde_json::Value = serde_json::from_slice(&raw_bytes)
                         .map_err(|e| format!("JSON invalide : {e}"))?;
+                    let val = if is_encrypted_backup(&raw_val) {
+                        decrypt_backup_payload(&raw_val, &password)?
+                    } else {
+                        raw_val
+                    };
                     let obj = val.as_object().ok_or_else(|| {
                         "Format de sauvegarde invalide (objet JSON attendu).".to_string()
                     })?;

@@ -60,6 +60,7 @@ struct Session {
     conn: ConnId,
     user_id: i64,
     username: String,
+    token_exp: u64,
 }
 
 async fn session(mut socket: WebSocket, state: AppState) {
@@ -92,6 +93,7 @@ async fn session(mut socket: WebSocket, state: AppState) {
         conn,
         user_id: user.id,
         username,
+        token_exp: user.exp,
     };
     if send(&mut socket, &ServerEvent::AuthOk { user_id: user.id })
         .await
@@ -164,6 +166,10 @@ async fn run(socket: &mut WebSocket, rx: &mut crate::hub::EventRx, state: &AppSt
                 {
                     return;
                 }
+                if (now_ms() / 1000) as u64 >= me.token_exp && !has_active_session(&state.db, me.user_id).await {
+                    let _ = send(socket, &error("unauthorized", "session expired")).await;
+                    return;
+                }
             },
         }
     }
@@ -201,7 +207,7 @@ impl FixedThrottle {
 }
 
 /// The first message must be `auth` with a valid access token.
-/// shortcut: the session outlives the access token's expiry; re-check on a timer if sessions must end at logout.
+/// Once `token_exp` passes, the ping loop verifies an active session still exists in DB.
 async fn authenticate(socket: &mut WebSocket, state: &AppState) -> Option<AuthUser> {
     let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv())
         .await
@@ -214,6 +220,18 @@ async fn authenticate(socket: &mut WebSocket, state: &AppState) -> Option<AuthUs
         ClientEvent::Auth { access_token } => state.jwt.verify_access(access_token.trim()),
         _ => None,
     }
+}
+
+async fn has_active_session(pool: &sqlx::SqlitePool, user_id: i64) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM refresh_tokens
+         WHERE user_id = ?1 AND revoked_at IS NULL AND expires_at > ?2)",
+    )
+    .bind(user_id)
+    .bind(now_ms())
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
 }
 
 async fn send(socket: &mut WebSocket, event: &ServerEvent) -> Result<(), axum::Error> {
@@ -453,6 +471,45 @@ mod tests {
         assert!(
             !hub.is_online(1),
             "the server must drop a silent connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_token_without_active_session_is_dropped_on_tick() {
+        let pool = crate::db::connect_in_memory().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, friend_code, password_hash, role, created_at)
+             VALUES (1, 'trinity', 'WR-BBBBB', 'x', 'user', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let secret = "s".repeat(32);
+        let cfg =
+            crate::Config::from_lookup(|k| (k == "WATCHR_JWT_SECRET").then(|| secret.clone()))
+                .unwrap();
+        let state = AppState::new(pool, cfg).unwrap();
+        let token = state
+            .jwt
+            .issue_access(1, watchr_shared::Role::User, 0)
+            .unwrap();
+        let hub = state.hub.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, crate::app(state)).await.unwrap() });
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let auth = serde_json::json!({"type": "auth", "data": {"access_token": token}});
+        ws.send(Msg::Text(auth.to_string().into())).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Msg::Text(_)))));
+        assert!(hub.is_online(1));
+
+        tokio::time::sleep(PING_EVERY * 2).await;
+        assert!(
+            !hub.is_online(1),
+            "an expired token without an active refresh session must be disconnected"
         );
     }
 }

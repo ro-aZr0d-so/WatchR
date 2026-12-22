@@ -8,8 +8,10 @@ mod sync;
 mod web;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderValue, Method, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -65,11 +67,33 @@ pub fn router(state: AppState) -> Router {
             get(client::download_beta_artifact),
         )
         .nest("/api", api)
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http());
     if let Some(cors) = cors_layer(&state.cfg.cors_origins) {
         app = app.layer(cors);
     }
     app.with_state(state)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("DENY"));
+    if is_api {
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
+    res
 }
 
 fn cors_layer(origins: &[String]) -> Option<CorsLayer> {

@@ -518,6 +518,7 @@ impl AppController {
                         CardTarget::Continue => Some(ui.get_continue_items()),
                         CardTarget::Watchlist => Some(ui.get_watchlist_items()),
                         CardTarget::History => Some(ui.get_history_items()),
+                        CardTarget::Offline => Some(ui.get_offline_items()),
                         CardTarget::CustomList(index) => {
                             ui.get_custom_lists().row_data(index).map(|list| list.items)
                         }

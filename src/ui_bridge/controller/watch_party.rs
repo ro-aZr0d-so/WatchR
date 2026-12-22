@@ -8,12 +8,13 @@ use slint::{ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use watchr_shared::ws::{
     ClientEvent, ControlMode, ParticipantStatus, RoomMedia, RoomState, ServerEvent,
 };
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(2);
+const PING_EVERY: Duration = Duration::from_secs(10);
 /// Beyond this a guest seeks; below, it speeds up or slows down slightly to catch up.
 const DRIFT_TOLERANCE_SECS: f64 = 1.5;
 const CATCH_UP_START_SECS: f64 = 0.15;
@@ -22,12 +23,21 @@ const CATCH_UP_RATE: f64 = 0.05;
 const CHAT_HISTORY: usize = 50;
 const FLASH_FOR: Duration = Duration::from_secs(4);
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub(in crate::ui_bridge) struct PartyState {
     room: RoomState,
     me: i64,
     /// When `room.position_secs` was last anchored, to extrapolate it.
-    /// shortcut: ignores network latency and server clock skew (≈ tens of ms), fine within the drift tolerance.
     anchored_at: Instant,
+    /// Smoothed round-trip time (ms) measured via `Ping`/`Pong` for guest latency compensation.
+    rtt_ms: f64,
+    last_ping_sent: Option<Instant>,
     last_heartbeat: Option<Instant>,
     last_buffering: bool,
     /// A guest syncs once their player is ready.
@@ -41,11 +51,27 @@ pub(in crate::ui_bridge) struct PartyState {
 impl PartyState {
     fn position_now(&self) -> f64 {
         let elapsed = if self.room.playing {
-            self.anchored_at.elapsed().as_secs_f64()
+            let latency = if self.is_host() {
+                0.0
+            } else {
+                (self.rtt_ms / 2000.0).clamp(0.0, 2.5)
+            };
+            self.anchored_at.elapsed().as_secs_f64() + latency
         } else {
             0.0
         };
         self.room.position_secs + elapsed
+    }
+
+    fn record_rtt_sample(&mut self, sample_ms: f64) {
+        if !sample_ms.is_finite() || !(0.0..=10_000.0).contains(&sample_ms) {
+            return;
+        }
+        self.rtt_ms = if self.rtt_ms == 0.0 {
+            sample_ms
+        } else {
+            0.3 * sample_ms + 0.7 * self.rtt_ms
+        };
     }
 
     fn anchor(&mut self, playing: bool, position_secs: f64) {
@@ -220,6 +246,10 @@ impl AppController {
                     .unwrap_or_default();
                 self.flash_party(format!("{name} {emoji}"));
             }
+            ServerEvent::Pong { client_ts_ms, .. } => {
+                let sample = (now_ms() - client_ts_ms) as f64;
+                self.with_party(|p| p.record_rtt_sample(sample));
+            }
             _ => {}
         }
     }
@@ -238,6 +268,8 @@ impl AppController {
             let t = plan_room_transition(prev_media, prev_sync, &room, me);
             let next = PartyState {
                 anchored_at: Instant::now(),
+                rtt_ms: party.as_ref().map_or(0.0, |p| p.rtt_ms),
+                last_ping_sent: party.as_ref().and_then(|p| p.last_ping_sent),
                 last_heartbeat: party.as_ref().and_then(|p| p.last_heartbeat),
                 last_buffering: party.as_ref().is_some_and(|p| p.last_buffering),
                 needs_initial_sync: t.needs_initial_sync,
@@ -396,6 +428,12 @@ impl AppController {
                 out.push(ClientEvent::Heartbeat {
                     position_secs: state.time_pos.max(0.0),
                     playing: !state.paused,
+                });
+            }
+            if !p.is_host() && p.last_ping_sent.is_none_or(|at| at.elapsed() >= PING_EVERY) {
+                p.last_ping_sent = Some(Instant::now());
+                out.push(ClientEvent::Ping {
+                    client_ts_ms: now_ms(),
                 });
             }
             if p.last_buffering != state.buffering {
@@ -892,6 +930,8 @@ mod tests {
             },
             me,
             anchored_at: Instant::now(),
+            rtt_ms: 0.0,
+            last_ping_sent: None,
             last_heartbeat: None,
             last_buffering: false,
             needs_initial_sync: false,
@@ -930,6 +970,16 @@ mod tests {
         p.anchor(true, 100.0);
         p.anchored_at -= Duration::from_secs(10);
         assert!((p.position_now() - 110.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn rtt_compensation_adjusts_guest_position_only_while_playing() {
+        let mut p = party(1, 2, ControlMode::HostOnly);
+        p.record_rtt_sample(400.0);
+        p.anchor(false, 100.0);
+        assert_eq!(p.position_now(), 100.0);
+        p.anchor(true, 100.0);
+        assert!((p.position_now() - 100.2).abs() < 0.05);
     }
 
     #[test]

@@ -14,6 +14,7 @@ export component LibraryView inherits Rectangle {
     in-out property <string> query;
     in property <[MediaCardData]> watchlist-items;
     in property <[MediaCardData]> history-items;
+    in property <[MediaCardData]> offline-items;
     in property <[MediaCardData]> items;
     // In-progress titles matching the type and title filters.
     in property <[MediaCardData]> continue-items;
@@ -24,6 +25,7 @@ export component LibraryView inherits Rectangle {
     in property <[int]> counts: [0, 0, 0];
     // Watch-time summary shown under the History title.
     in property <string> history-stats;
+    in property <string> offline-stats;
     property <[string]> sort-keys: ["recent", "title", "rating"];
 
     callback filter-changed();
@@ -38,11 +40,12 @@ export component LibraryView inherits Rectangle {
     property <bool> phone: root.width < 580px;
     property <length> pad: root.phone ? 12px : (root.width < 760px ? 16px : (root.width < 1100px ? 24px : (root.width >= 1800px ? 60px : 44px)));
     property <bool> history: root.active-tab == "history";
+    property <bool> offline: root.active-tab == "offline";
     property <bool> custom-list: root.active-tab == "custom";
     property <string> new-list-name: "";
     property <length> card-w: root.phone ? 150px : (root.compact ? 176px : 212px);
     // Leaves the grid at least ~one row when the window is short.
-    property <bool> show-continue: !root.history && !root.custom-list && root.continue-items.length > 0 && root.height >= 620px;
+    property <bool> show-continue: !root.history && !root.offline && !root.custom-list && root.continue-items.length > 0 && root.height >= 620px;
 
     background: transparent;
     init => { root.filter-changed(); }
@@ -60,15 +63,17 @@ export component LibraryView inherits Rectangle {
                 spacing: 4px;
                 PageTitle {
                     title: root.history ? "Historique"
+                        : (root.offline ? "Hors-ligne"
                         : (root.custom-list && root.selected-list-index >= 0 && root.selected-list-index < root.custom-list-names.length
-                            ? root.custom-list-names[root.selected-list-index] : "Bibliothèque");
+                            ? root.custom-list-names[root.selected-list-index] : "Bibliothèque"));
                     compact: root.phone;
                     icon: @image-url("../../assets/icons/bookmark.svg");
                 }
                 if !root.phone: Text {
                     text: root.history
                         ? (root.history-stats != "" ? root.history-stats : "Tout ce que tu as regardé.")
-                        : (root.custom-list ? "Ta sélection personnalisée." : "Tes titres en cours et tes favoris.");
+                        : (root.offline ? (root.offline-stats != "" ? root.offline-stats : "Tes fichiers téléchargés sur cet appareil.")
+                        : (root.custom-list ? "Ta sélection personnalisée." : "Tes titres en cours et tes favoris."));
                     color: Theme.text-secondary;
                     font-size: 14px;
                     overflow: elide;
@@ -82,10 +87,19 @@ export component LibraryView inherits Rectangle {
             }
             WatchrButton {
                 y: (parent.height - self.height) / 2;
-                label: root.history || root.custom-list ? "Bibliothèque" : "Historique";
+                label: "Hors-ligne";
+                active: root.offline;
+                clicked => {
+                    root.active-tab = root.offline ? "watchlist" : "offline";
+                    root.filter-changed();
+                }
+            }
+            WatchrButton {
+                y: (parent.height - self.height) / 2;
+                label: root.history || root.offline || root.custom-list ? "Bibliothèque" : "Historique";
                 active: root.history;
                 clicked => {
-                    root.active-tab = root.history || root.custom-list ? "watchlist" : "history";
+                    root.active-tab = root.history || root.offline || root.custom-list ? "watchlist" : "history";
                     root.filter-changed();
                 }
             }
@@ -232,7 +246,7 @@ export component LibraryView inherits Rectangle {
             }
         }
 
-        if !root.history && !root.custom-list: Text {
+        if !root.history && !root.offline && !root.custom-list: Text {
             text: "FAVORIS";
             color: Theme.text-muted;
             font-size: 12px;
@@ -251,8 +265,9 @@ export component LibraryView inherits Rectangle {
                     text: root.query != "" || root.media-type != "all"
                         ? "Aucun titre ne correspond à ces filtres."
                         : (root.history ? "Tu n'as encore rien regardé."
+                        : (root.offline ? "Aucun téléchargement hors-ligne. Clique sur ⬇ à droite d'une source pour l'enregistrer."
                         : (root.custom-list ? "Cette liste est vide. Ouvre la fiche d'un titre et ajoute-le à cette liste."
-                        : "Aucun favori pour l'instant. Ajoute des titres avec le bouton +."));
+                        : "Aucun favori pour l'instant. Ajoute des titres avec le bouton +.")));
                     color: Theme.text-muted;
                     font-size: 15px;
                     wrap: word-wrap;

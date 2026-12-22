@@ -123,6 +123,7 @@ export component PlayerView inherits Rectangle {
     callback play-next-episode();
     callback open-external-mpv();
     callback load-local-subtitle(string);
+    callback browse-local-subtitle();
     callback switch-stream(int);
     // action: "audio-cycle" | "sub-cycle" | "sub-delay" | "sub-scale"; value = step
     callback adjust(string, float);
@@ -719,6 +720,11 @@ export component PlayerView inherits Rectangle {
                                 self.text = "";
                             }
                         }
+                    }
+                    WatchrButton {
+                        label: "…";
+                        min-width: 36px;
+                        clicked => { root.browse-local-subtitle(); }
                     }
                     WatchrButton {
                         label: "Charger";

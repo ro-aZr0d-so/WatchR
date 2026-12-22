@@ -77,6 +77,8 @@ pub struct MpvOpenRequest {
     pub start_time: Option<f64>,
     pub headers: Option<HashMap<String, String>>,
     pub subtitles: Option<Vec<MpvExternalSubtitle>>,
+    #[serde(default)]
+    pub local_subtitles: Vec<String>,
     pub external_window: Option<bool>,
     pub alang: Option<String>,
     pub slang: Option<String>,

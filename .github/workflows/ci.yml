@@ -62,3 +62,12 @@ jobs:
       # libmpv is loaded at runtime (libloading): no DLL needed to compile and test.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  security-audit:
+    name: Security Audit (cargo-audit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

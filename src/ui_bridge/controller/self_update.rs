@@ -5,8 +5,9 @@ use super::AppController;
 use crate::core::store::scrub_secrets_from_text;
 use crate::core::watchr_server::normalize_base_url;
 use crate::platform::updater::{
-    current_artifact_sha256, current_update_target, restart_target, validate_release_size,
-    verify_configured_signature, write_and_verify_part, UpdateTarget,
+    current_artifact_sha256, current_update_target, has_embedded_update_pubkey,
+    is_version_downgrade, restart_target, validate_release_size, verify_configured_signature,
+    write_and_verify_part, UpdateTarget,
 };
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,6 +65,14 @@ fn github_asset_candidates(target: &UpdateTarget) -> &'static [&'static str] {
 
 fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn reject_downgrade(release: &ClientRelease) -> bool {
+    let current = env!("CARGO_PKG_VERSION");
+    release
+        .version
+        .as_deref()
+        .is_some_and(|cand| is_version_downgrade(current, cand))
 }
 
 /// Parses either a single-asset `<file>.sha256` or a multi-line `SHA256SUMS.txt`.
@@ -197,6 +206,14 @@ impl AppController {
             .await
             .ok()?;
         let release: ClientRelease = res.error_for_status().ok()?.json().await.ok()?;
+        if reject_downgrade(&release) {
+            tracing::warn!(
+                target: "watchr::update",
+                version = ?release.version,
+                "Mise à jour serveur refusée (downgrade)"
+            );
+            return None;
+        }
         if let Err(err) = verify_configured_signature(&release) {
             tracing::warn!(target: "watchr::update", error = %err, "Signature de mise à jour refusée");
             return None;
@@ -265,6 +282,20 @@ impl AppController {
             download_url: Some(binary.browser_download_url.clone()),
             signature,
         };
+        if reject_downgrade(&release) {
+            tracing::warn!(
+                target: "watchr::update",
+                version = ?release.version,
+                "Mise à jour GitHub Release refusée (downgrade)"
+            );
+            return None;
+        }
+        if !has_embedded_update_pubkey() {
+            tracing::warn!(
+                target: "watchr::update",
+                "Clé publique WATCHR_UPDATE_PUBKEY absente : vérification par HTTPS/SHA-256 uniquement"
+            );
+        }
         if let Err(err) = verify_configured_signature(&release) {
             tracing::warn!(target: "watchr::update", error = %err, "Signature GitHub Release refusée");
             return None;

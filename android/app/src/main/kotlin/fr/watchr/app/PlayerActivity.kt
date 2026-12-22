@@ -15,6 +15,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -23,13 +24,20 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_URL = "watchr.url"
         const val EXTRA_TITLE = "watchr.title"
         const val EXTRA_START_MS = "watchr.start_ms"
+        const val EXTRA_BUFFER_PROFILE = "watchr.buffer_profile"
+        const val EXTRA_HEADERS_JSON = "watchr.headers_json"
+        const val EXTRA_SUBTITLES_JSON = "watchr.subtitles_json"
         private const val POLL_INTERVAL_MS = 500L
+        private val BLOCKED_HEADERS = setOf("host", "content-length", "transfer-encoding", "connection")
     }
 
     private external fun nativeOnPlayerState(
@@ -71,20 +79,35 @@ class PlayerActivity : AppCompatActivity() {
         }
         setContentView(playerView)
 
-        val url = intent.getStringExtra(EXTRA_URL) ?: return finish()
+        val rawUrl = intent.getStringExtra(EXTRA_URL)?.trim() ?: return finish()
+        val mediaUri = validateMediaUri(rawUrl) ?: return finish()
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "WatchR"
         val startMs = intent.getLongExtra(EXTRA_START_MS, 0L).coerceAtLeast(0L)
+        val bufferProfile = intent.getStringExtra(EXTRA_BUFFER_PROFILE) ?: "travel"
+        val headersMap = parseHeaders(intent.getStringExtra(EXTRA_HEADERS_JSON))
+        val subtitleConfigs = parseSubtitles(intent.getStringExtra(EXTRA_SUBTITLES_JSON))
+
+        val (minBufMs, maxBufMs, targetBytes) = when (bufferProfile.lowercase()) {
+            "eco" -> Triple(60_000, 180_000, 128 * 1024 * 1024)
+            "normal" -> Triple(90_000, 240_000, 192 * 1024 * 1024)
+            else -> Triple(120_000, 300_000, 256 * 1024 * 1024)
+        }
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(120_000, 300_000, 2_500, 5_000)
+            .setBufferDurationsMs(minBufMs, maxBufMs, 2_500, 5_000)
             .setBackBuffer(60_000, true)
-            .setTargetBufferBytes(256 * 1024 * 1024)
+            .setTargetBufferBytes(targetBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(30_000)
             .setReadTimeoutMs(30_000)
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
+            .apply {
+                if (headersMap.isNotEmpty()) {
+                    setDefaultRequestProperties(headersMap)
+                }
+            }
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
@@ -92,10 +115,13 @@ class PlayerActivity : AppCompatActivity() {
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
             .build().also { p ->
-            val mediaItem = MediaItem.Builder()
-                .setUri(Uri.parse(url))
+            val mediaItemBuilder = MediaItem.Builder()
+                .setUri(mediaUri)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-                .build()
+            if (subtitleConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
+            }
+            val mediaItem = mediaItemBuilder.build()
             p.setMediaItem(mediaItem, startMs)
             p.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -124,6 +150,75 @@ class PlayerActivity : AppCompatActivity() {
         playerView.player = exo
         registerNetworkRecovery()
         mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+    }
+
+    private fun validateMediaUri(raw: String): Uri? {
+        if (raw.isEmpty()) return null
+        val parsed = Uri.parse(raw)
+        val scheme = parsed.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            return if (!parsed.host.isNullOrBlank()) parsed else null
+        }
+        return try {
+            val root = filesDir.canonicalFile
+            val target = File(raw).canonicalFile
+            if (target.isFile && target.path.startsWith(root.path + File.separator)) {
+                Uri.fromFile(target)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseHeaders(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next().trim()
+                val value = obj.optString(key).replace("\r", " ").replace("\n", " ").trim()
+                if (key.isNotEmpty() && value.isNotEmpty() && key.lowercase() !in BLOCKED_HEADERS) {
+                    result[key] = value
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    private fun parseSubtitles(raw: String?): List<MediaItem.SubtitleConfiguration> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val configs = mutableListOf<MediaItem.SubtitleConfiguration>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length().coerceAtMost(6)) {
+                val item = arr.optJSONObject(i) ?: continue
+                val subUrl = item.optString("url").trim()
+                val uri = Uri.parse(subUrl)
+                val scheme = uri.scheme?.lowercase()
+                if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) {
+                    continue
+                }
+                val lowerPath = subUrl.substringBefore('?').substringBefore('#').lowercase()
+                val mime = when {
+                    lowerPath.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+                    lowerPath.endsWith(".ass") || lowerPath.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+                    else -> MimeTypes.APPLICATION_SUBRIP
+                }
+                val builder = MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mime)
+                val lang = item.optString("lang").trim()
+                if (lang.isNotEmpty()) builder.setLanguage(lang)
+                val label = item.optString("title").trim()
+                if (label.isNotEmpty()) builder.setLabel(label)
+                configs.add(builder.build())
+            }
+        } catch (_: Exception) {
+        }
+        return configs
     }
 
     private fun registerNetworkRecovery() {

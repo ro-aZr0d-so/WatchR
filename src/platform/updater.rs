@@ -10,6 +10,37 @@ pub const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Optional compile-time Ed25519 public key (base64, 32 raw bytes) for offline release signing.
 const EMBEDDED_UPDATE_PUBKEY_B64: Option<&str> = option_env!("WATCHR_UPDATE_PUBKEY");
+/// When set to `"1"` at compile time, unsigned releases are refused even if no pubkey was embedded.
+const REQUIRE_SIGNED_UPDATES: bool = match option_env!("WATCHR_REQUIRE_SIGNED_UPDATES") {
+    Some(val) => matches!(val.as_bytes(), b"1"),
+    None => false,
+};
+
+/// Parses a `vX.Y.Z` / `X.Y.Z` version (ignoring pre-release/build suffixes).
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| raw.trim().strip_prefix('V'))
+        .unwrap_or_else(|| raw.trim());
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// True when both versions parse as semver and `candidate < current`.
+pub fn is_version_downgrade(current: &str, candidate: &str) -> bool {
+    match (parse_semver(current), parse_semver(candidate)) {
+        (Some(cur), Some(cand)) => cand < cur,
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum UpdateTarget {
@@ -128,11 +159,25 @@ pub fn verify_release_signature(
 }
 
 pub fn verify_configured_signature(release: &ClientRelease) -> Result<(), String> {
+    if REQUIRE_SIGNED_UPDATES
+        && EMBEDDED_UPDATE_PUBKEY_B64
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return Err("clé publique de mise à jour requise mais absente".into());
+    }
     verify_release_signature(
         EMBEDDED_UPDATE_PUBKEY_B64,
         &release.sha256,
         release.signature.as_deref(),
     )
+}
+
+pub fn has_embedded_update_pubkey() -> bool {
+    EMBEDDED_UPDATE_PUBKEY_B64
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
 }
 
 pub fn write_and_verify_part(
@@ -238,6 +283,18 @@ mod tests {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn semver_parsing_and_downgrade_detection() {
+        assert_eq!(parse_semver("v0.1.3"), Some((0, 1, 3)));
+        assert_eq!(parse_semver("1.2.4-rc.1+build"), Some((1, 2, 4)));
+        assert_eq!(parse_semver("invalid"), None);
+        assert_eq!(parse_semver("1.2.3.4"), None);
+        assert!(is_version_downgrade("0.2.0", "v0.1.9"));
+        assert!(!is_version_downgrade("0.2.0", "0.2.0"));
+        assert!(!is_version_downgrade("0.2.0", "0.2.1"));
+        assert!(!is_version_downgrade("0.2.0", "nightly"));
+    }
 
     #[test]
     fn ed25519_signature_verification_checks_valid_and_invalid_sigs() {

@@ -59,6 +59,7 @@ impl JwtKeys {
         Some(AuthUser {
             id: data.claims.sub.parse().ok()?,
             role: data.claims.role,
+            exp: data.claims.exp,
         })
     }
 }
@@ -69,6 +70,7 @@ impl JwtKeys {
 pub struct AuthUser {
     pub id: i64,
     pub role: Role,
+    pub exp: u64,
 }
 
 impl FromRequestParts<AppState> for AuthUser {

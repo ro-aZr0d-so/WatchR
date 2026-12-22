@@ -151,11 +151,13 @@ export component MainWindow inherits Window {
     // Library
     in-out property <[MediaCardData]> watchlist-items;
     in-out property <[MediaCardData]> history-items;
+    in-out property <[MediaCardData]> offline-items;
     in-out property <[MediaCardData]> library-view-items;
     in-out property <string> library-tab: "watchlist";
     in-out property <[MediaCardData]> library-continue-items;
     in-out property <[int]> library-counts: [0, 0, 0];
     in property <string> history-stats;
+    in property <string> offline-stats;
     in-out property <string> library-type: "all";
     in-out property <string> library-sort: "recent";
     in-out property <string> library-query;
@@ -234,6 +236,8 @@ export component MainWindow inherits Window {
     in-out property <bool> server-invisible;
     in-out property <bool> party-can-invite;
     in-out property <string> backup-path: "";
+    in-out property <string> backup-password: "";
+    in-out property <bool> backup-include-secrets: false;
     in-out property <string> backup-status: "";
     in-out property <bool> backup-busy: false;
 
@@ -284,6 +288,7 @@ export component MainWindow inherits Window {
     callback detail-download-stream(int);
     callback detail-play-offline();
     callback detail-delete-offline();
+    callback detail-cancel-offline();
     callback detail-refresh-streams();
     callback detail-dismiss-stream-error();
     callback detail-filter-streams(string, string, string);
@@ -321,6 +326,7 @@ export component MainWindow inherits Window {
     callback player-next-episode();
     callback player-open-external();
     callback player-load-local-subtitle(string);
+    callback player-browse-local-subtitle();
     callback player-switch-stream(int);
     callback player-adjust(string, float);
     callback player-cursor-visible(bool);
@@ -571,10 +577,12 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             watchlist-items: root.watchlist-items;
                             history-items: root.history-items;
+                            offline-items: root.offline-items;
                             items: root.library-view-items;
                             continue-items: root.library-continue-items;
                             counts: root.library-counts;
                             history-stats: root.history-stats;
+                            offline-stats: root.offline-stats;
                             active-tab <=> root.library-tab;
                             media-type <=> root.library-type;
                             sort-mode <=> root.library-sort;
@@ -685,6 +693,7 @@ export component MainWindow inherits Window {
                             download-stream(idx) => { root.detail-download-stream(idx); }
                             play-offline => { root.detail-play-offline(); }
                             delete-offline => { root.detail-delete-offline(); }
+                            cancel-offline => { root.detail-cancel-offline(); }
                             refresh-streams => { root.detail-refresh-streams(); }
                             dismiss-stream-error => { root.detail-dismiss-stream-error(); }
                             filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
@@ -722,6 +731,8 @@ export component MainWindow inherits Window {
                             server-invisible: root.server-invisible;
                             party-can-invite: root.party-can-invite;
                             backup-path <=> root.backup-path;
+                            backup-password <=> root.backup-password;
+                            backup-include-secrets <=> root.backup-include-secrets;
                             backup-status: root.backup-status;
                             backup-busy: root.backup-busy;
                             save-settings(s) => { root.save-settings(s); }
@@ -821,6 +832,7 @@ export component MainWindow inherits Window {
             play-next-episode => { root.player-next-episode(); }
             open-external-mpv => { root.player-open-external(); }
             load-local-subtitle(p) => { root.player-load-local-subtitle(p); }
+            browse-local-subtitle => { root.player-browse-local-subtitle(); }
             switch-stream(idx) => { root.player-switch-stream(idx); }
             adjust(action, value) => { root.player-adjust(action, value); }
             cursor-visible(v) => { root.player-cursor-visible(v); }

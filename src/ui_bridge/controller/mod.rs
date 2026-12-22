@@ -253,6 +253,7 @@ pub(super) enum CardTarget {
     Continue,
     Watchlist,
     History,
+    Offline,
     CustomList(usize),
     Explore(u64),
 }
@@ -889,6 +890,39 @@ impl AppController {
 
         let up_next = continue_watching::up_next_candidates(&progress);
         let history_stats = continue_watching::watch_stats_label(&progress, chrono::Utc::now());
+        let offline_entries = crate::core::offline::OfflineStore::open(
+            &crate::core::offline::default_offline_data_dir(),
+        )
+        .list();
+        let offline_total_bytes: u64 = offline_entries
+            .iter()
+            .map(|e| e.size_bytes)
+            .fold(0u64, u64::saturating_add);
+        let offline_stats = if offline_entries.is_empty() {
+            String::new()
+        } else {
+            let count = offline_entries.len();
+            let mb = offline_total_bytes as f64 / (1024.0 * 1024.0);
+            let size_label = if mb >= 1024.0 {
+                format!("{:.1} Go", mb / 1024.0)
+            } else {
+                format!("{:.0} Mo", mb.max(1.0))
+            };
+            format!(
+                "{count} titre{} · {size_label} sur cet appareil",
+                if count > 1 { "s" } else { "" }
+            )
+        };
+        let offline_urls: Vec<(usize, String)> = offline_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                e.poster
+                    .as_deref()
+                    .filter(|u| !u.is_empty())
+                    .map(|u| (idx, u.to_string()))
+            })
+            .collect();
 
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -904,6 +938,36 @@ impl AppController {
                 .map(progress_entry_to_card)
                 .collect();
             let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
+            let offline_cards: Vec<MediaCardData> = offline_entries
+                .iter()
+                .map(|e| {
+                    let mb = e.size_bytes as f64 / (1024.0 * 1024.0);
+                    let size_lbl = if mb >= 1024.0 {
+                        format!("{:.1} Go", mb / 1024.0)
+                    } else {
+                        format!("{:.0} Mo", mb.max(1.0))
+                    };
+                    let ep_lbl = match (e.season, e.episode) {
+                        (Some(s), Some(ep)) => format!("S{s}E{ep} · {size_lbl}"),
+                        _ => size_lbl,
+                    };
+                    MediaCardData {
+                        id: e.media_id.clone().into(),
+                        media_type: e.media_type.clone().into(),
+                        title: e.title.clone().into(),
+                        progress_label: ep_lbl.into(),
+                        poster_url: e.poster.clone().unwrap_or_default().into(),
+                        badge: "Hors-ligne".into(),
+                        season: e.season.and_then(|s| i32::try_from(s).ok()).unwrap_or(0),
+                        episode: e.episode.and_then(|ep| i32::try_from(ep).ok()).unwrap_or(0),
+                        episode_id: match (e.season, e.episode) {
+                            (Some(s), Some(ep)) => format!("{}:{s}:{ep}", e.media_id).into(),
+                            _ => "".into(),
+                        },
+                        ..MediaCardData::default()
+                    }
+                })
+                .collect();
             let custom_list_cards = custom_lists_to_ui(&custom_lists);
             let custom_list_names: Vec<_> = custom_list_cards
                 .iter()
@@ -936,6 +1000,8 @@ impl AppController {
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            ui.set_offline_items(ModelRc::from(Rc::new(VecModel::from(offline_cards))));
+            ui.set_offline_stats(offline_stats.into());
             ui.set_custom_list_names(ModelRc::from(Rc::new(VecModel::from(custom_list_names))));
             ui.set_custom_lists(ModelRc::from(Rc::new(VecModel::from(custom_list_cards))));
             ui.set_history_stats(history_stats.into());
@@ -952,6 +1018,7 @@ impl AppController {
         self.hydrate_list_urls(continue_urls, CardTarget::Continue);
         self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
         self.hydrate_list_urls(history_urls, CardTarget::History);
+        self.hydrate_list_urls(offline_urls, CardTarget::Offline);
         for (list_index, urls) in custom_list_urls {
             self.hydrate_list_urls(urls, CardTarget::CustomList(list_index));
         }
@@ -1098,6 +1165,7 @@ fn library_counts(items: impl Iterator<Item = MediaCardData>) -> [i32; 3] {
 pub(super) fn apply_library_view(ui: &MainWindow) {
     let source = match ui.get_library_tab().as_str() {
         "history" => ui.get_history_items(),
+        "offline" => ui.get_offline_items(),
         "custom" => ui
             .get_custom_lists()
             .row_data(usize::try_from(ui.get_library_list_index()).unwrap_or(usize::MAX))

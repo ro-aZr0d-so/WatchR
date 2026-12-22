@@ -105,6 +105,8 @@ component SettingsContentPane inherits Flickable {
     in property <string> section: "interface";
     in property <bool> compact: false;
     in-out property <string> backup-path: "";
+    in-out property <string> backup-password: "";
+    in-out property <bool> backup-include-secrets: false;
     in property <string> backup-status: "";
     in property <bool> backup-busy: false;
     private property <bool> aio-pw-visible: false;
@@ -557,6 +559,19 @@ component SettingsContentPane inherits Flickable {
                     text <=> root.backup-path;
                     placeholder: "Chemin du fichier JSON (vide = sélecteur ou dossier config)";
                 }
+                WatchrInput {
+                    text <=> root.backup-password;
+                    password: true;
+                    placeholder: "Mot de passe de chiffrement (optionnel, recommandé)";
+                }
+                SettingRow {
+                    label: "Inclure les clés privées";
+                    hint: "Addons avec clé débrideur et identifiants Trakt (désactivé par défaut)";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked <=> root.backup-include-secrets;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
@@ -823,6 +838,8 @@ export component SettingsView inherits Rectangle {
     in property <bool> party-can-invite;
     in-out property <string> section: "interface";
     in-out property <string> backup-path: "";
+    in-out property <string> backup-password: "";
+    in-out property <bool> backup-include-secrets: false;
     in property <string> backup-status: "";
     in property <bool> backup-busy: false;
     private property <bool> aio-pw-visible: false;
@@ -932,6 +949,8 @@ export component SettingsView inherits Rectangle {
             section: root.section;
             compact: false;
             backup-path <=> root.backup-path;
+            backup-password <=> root.backup-password;
+            backup-include-secrets <=> root.backup-include-secrets;
             backup-status: root.backup-status;
             backup-busy: root.backup-busy;
             save-settings(s) => { root.save-settings(s); }
@@ -995,6 +1014,8 @@ export component SettingsView inherits Rectangle {
             section: root.section;
             compact: true;
             backup-path <=> root.backup-path;
+            backup-password <=> root.backup-password;
+            backup-include-secrets <=> root.backup-include-secrets;
             backup-status: root.backup-status;
             backup-busy: root.backup-busy;
             save-settings(s) => { root.save-settings(s); }

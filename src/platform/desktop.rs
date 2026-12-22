@@ -74,6 +74,25 @@ pub fn pick_backup_save_path(default_file: &Path) -> DialogPick {
     }
 }
 
+pub fn pick_subtitle_open_path() -> DialogPick {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    {
+        super::linux::run_subtitle_dialog()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        super::macos::pick_subtitle_path()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        super::windows::pick_subtitle_path()
+    }
+    #[cfg(target_os = "android")]
+    {
+        DialogPick::Unavailable
+    }
+}
+
 pub fn pick_backup_open_path(default_dir: &Path) -> DialogPick {
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
