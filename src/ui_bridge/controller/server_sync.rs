@@ -358,8 +358,12 @@ impl AppController {
     }
 
     /// Hooks for the realtime layer (friends, presence, watch party).
-    /// Shows the login screen at startup unless signed in or dismissed before.
+    /// Shows the login screen at startup unless signed in, dismissed before,
+    /// or compiled as a standalone build (`WATCHR_STANDALONE=1`).
     pub(super) fn show_login_if_needed(self: &Arc<Self>) {
+        if parse_standalone_flag(option_env!("WATCHR_STANDALONE")) {
+            return;
+        }
         let session = self.server_session();
         if session.is_connected() || session.login_dismissed {
             return;
@@ -387,5 +391,25 @@ impl AppController {
 
     pub(super) fn on_server_disconnected(self: &Arc<Self>) {
         self.stop_realtime();
+    }
+}
+
+fn parse_standalone_flag(val: Option<&str>) -> bool {
+    matches!(val.map(str::trim), Some("1" | "true" | "TRUE"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_standalone_flag;
+
+    #[test]
+    fn standalone_flag_parses_truthy_values() {
+        assert!(parse_standalone_flag(Some("1")));
+        assert!(parse_standalone_flag(Some("true")));
+        assert!(parse_standalone_flag(Some(" TRUE ")));
+        assert!(!parse_standalone_flag(Some("0")));
+        assert!(!parse_standalone_flag(Some("false")));
+        assert!(!parse_standalone_flag(Some("")));
+        assert!(!parse_standalone_flag(None));
     }
 }

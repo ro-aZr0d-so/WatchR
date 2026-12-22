@@ -102,6 +102,8 @@ if [[ "$PORTABLE" == "1" ]]; then
     -v "$ROOT_DIR:/work" -w /work \
     -v "$TOOLS_DIR/cargo:/cargo" -e CARGO_HOME=/cargo \
     -e OUT_DIR=/work/build/portable -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -e WATCHR_STANDALONE="${WATCHR_STANDALONE:-}" \
+    -e WATCHR_UPDATE_PUBKEY="${WATCHR_UPDATE_PUBKEY:-}" \
     rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc bash /work/scripts/appimage-container-build.sh
   BIN="$PORTABLE_OUT/watchr-rust"
 else
@@ -140,6 +142,7 @@ rm -f "$OUT"
 # --appimage-extract-and-run avoids needing FUSE (CI containers, fresh installs).
 ARCH="$ARCH" "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
 chmod +x "$OUT"
+(cd "$DIST_DIR" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
 ls -lh "$OUT"
 
 # Optional: publish to a watchr-server (WATCHR_CLIENT_APPIMAGE) so clients update themselves.

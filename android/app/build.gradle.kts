@@ -19,9 +19,25 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("WATCHR_KEYSTORE_PATH")
+        val ksPass = System.getenv("WATCHR_KEYSTORE_PASS")
+        val keyAlias = System.getenv("WATCHR_KEY_ALIAS")
+        val keyPass = System.getenv("WATCHR_KEY_PASS")
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAlias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                this.keyAlias = keyAlias
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
