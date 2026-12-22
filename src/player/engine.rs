@@ -1500,6 +1500,12 @@ fn validate_stream_url(raw: &str, api_base: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("URL de flux vidéo vide.".into());
     }
+    if let Some(local) = crate::core::offline::is_allowed_offline_path(
+        &crate::core::offline::default_offline_data_dir(),
+        trimmed,
+    ) {
+        return Ok(local.to_string_lossy().into_owned());
+    }
     let resolved = if trimmed.starts_with('/') && !api_base.is_empty() {
         format!("{}{}", api_base.trim_end_matches('/'), trimmed)
     } else {

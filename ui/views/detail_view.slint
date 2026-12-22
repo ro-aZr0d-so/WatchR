@@ -486,6 +486,8 @@ component DetailStreamsPane inherits Rectangle {
     in property <bool> loading-streams: false;
     in property <bool> resolving-stream: false;
     in property <string> stream-error: "";
+    in property <bool> has-offline: false;
+    in property <string> offline-status: "";
     in-out property <string> quality-filter: "all";
     in-out property <string> lang-filter: "all";
     in-out property <string> sort-mode: "default";
@@ -494,6 +496,9 @@ component DetailStreamsPane inherits Rectangle {
     callback refresh-streams();
     callback filter-streams(string, string, string);
     callback play-stream(int);
+    callback download-stream(int);
+    callback play-offline();
+    callback delete-offline();
     callback dismiss-stream-error();
 
     // No backdrop-filter blur in Slint/FemtoVG: dark translucency + hairline border instead.
@@ -586,6 +591,40 @@ component DetailStreamsPane inherits Rectangle {
                 clicked => {
                     root.lang-filter = root.lang-filter == "vostfr" ? "all" : "vostfr";
                     root.filter-streams(root.quality-filter, root.lang-filter, root.sort-mode);
+                }
+            }
+        }
+
+        if root.has-offline || root.offline-status != "": Rectangle {
+            height: off-row.preferred-height + 14px;
+            border-radius: 10px;
+            background: #10b9811f;
+            border-width: 1px;
+            border-color: #10b98166;
+            off-row := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.offline-status != "" ? root.offline-status : "Disponible hors-ligne sur cet appareil.";
+                    color: #a7f3d0;
+                    font-size: 12px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if root.has-offline: WatchrButton {
+                    label: "Lire";
+                    primary: true;
+                    clicked => { root.play-offline(); }
+                }
+                if root.has-offline: WatchrButton {
+                    label: "Suppr.";
+                    danger: true;
+                    clicked => { root.delete-offline(); }
                 }
             }
         }
@@ -687,9 +726,19 @@ component DetailStreamsPane inherits Rectangle {
                 width: parent.width;
                 spacing: 8px;
                 alignment: start;
-                for st in root.streams: StreamRow {
-                    stream: st;
-                    clicked(idx) => { root.play-stream(idx); }
+                for st in root.streams: HorizontalLayout {
+                    spacing: 6px;
+                    StreamRow {
+                        horizontal-stretch: 1;
+                        stream: st;
+                        clicked(idx) => { root.play-stream(idx); }
+                    }
+                    WatchrButton {
+                        y: (parent.height - self.height) / 2;
+                        min-width: 38px;
+                        label: "⬇";
+                        clicked => { root.download-stream(st.index); }
+                    }
                 }
             }
         }
@@ -714,6 +763,8 @@ export component DetailView inherits Rectangle {
     in property <bool> loading-streams: false;
     in property <bool> resolving-stream: false;
     in property <string> stream-error: "";
+    in property <bool> has-offline: false;
+    in property <string> offline-status: "";
     in property <[int]> seasons;
     in-out property <int> selected-season: 1;
     in property <[EpisodeItemData]> episodes;
@@ -739,6 +790,9 @@ export component DetailView inherits Rectangle {
     in-out property <int> selected-list-index: 0;
     callback custom-list-toggle(string);
     callback play-stream(int);
+    callback download-stream(int);
+    callback play-offline();
+    callback delete-offline();
     callback refresh-streams();
     callback dismiss-stream-error();
     callback filter-streams(string, string, string);
@@ -818,12 +872,17 @@ export component DetailView inherits Rectangle {
             loading-streams: root.loading-streams;
             resolving-stream: root.resolving-stream;
             stream-error: root.stream-error;
+            has-offline: root.has-offline;
+            offline-status: root.offline-status;
             quality-filter <=> root.quality-filter;
             lang-filter <=> root.lang-filter;
             sort-mode <=> root.sort-mode;
             refresh-streams => { root.refresh-streams(); }
             filter-streams(q, l, s) => { root.filter-streams(q, l, s); }
             play-stream(idx) => { root.play-stream(idx); }
+            download-stream(idx) => { root.download-stream(idx); }
+            play-offline => { root.play-offline(); }
+            delete-offline => { root.delete-offline(); }
             dismiss-stream-error => { root.dismiss-stream-error(); }
         }
     }
@@ -884,12 +943,17 @@ export component DetailView inherits Rectangle {
             loading-streams: root.loading-streams;
             resolving-stream: root.resolving-stream;
             stream-error: root.stream-error;
+            has-offline: root.has-offline;
+            offline-status: root.offline-status;
             quality-filter <=> root.quality-filter;
             lang-filter <=> root.lang-filter;
             sort-mode <=> root.sort-mode;
             refresh-streams => { root.refresh-streams(); }
             filter-streams(q, l, s) => { root.filter-streams(q, l, s); }
             play-stream(idx) => { root.play-stream(idx); }
+            download-stream(idx) => { root.download-stream(idx); }
+            play-offline => { root.play-offline(); }
+            delete-offline => { root.delete-offline(); }
             dismiss-stream-error => { root.dismiss-stream-error(); }
         }
     }

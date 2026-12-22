@@ -185,6 +185,8 @@ export component MainWindow inherits Window {
     in-out property <bool> detail-loading-streams: false;
     in-out property <bool> detail-resolving-stream: false;
     in-out property <string> detail-stream-error: "";
+    in-out property <bool> detail-has-offline: false;
+    in-out property <string> detail-offline-status: "";
     in-out property <[int]> detail-seasons;
     in-out property <int> detail-selected-season: 1;
     in-out property <[EpisodeItemData]> detail-episodes;
@@ -279,6 +281,9 @@ export component MainWindow inherits Window {
     callback detail-toggle-episode-watched(EpisodeItemData);
     callback detail-play-best();
     callback detail-play-stream(int);
+    callback detail-download-stream(int);
+    callback detail-play-offline();
+    callback detail-delete-offline();
     callback detail-refresh-streams();
     callback detail-dismiss-stream-error();
     callback detail-filter-streams(string, string, string);
@@ -651,6 +656,8 @@ export component MainWindow inherits Window {
                             loading-streams: root.detail-loading-streams;
                             resolving-stream: root.detail-resolving-stream;
                             stream-error: root.detail-stream-error;
+                            has-offline: root.detail-has-offline;
+                            offline-status: root.detail-offline-status;
                             seasons: root.detail-seasons;
                             selected-season <=> root.detail-selected-season;
                             episodes: root.detail-episodes;
@@ -675,6 +682,9 @@ export component MainWindow inherits Window {
                                 root.detail-play-best();
                             }
                             play-stream(idx) => { root.detail-play-stream(idx); }
+                            download-stream(idx) => { root.detail-download-stream(idx); }
+                            play-offline => { root.detail-play-offline(); }
+                            delete-offline => { root.detail-delete-offline(); }
                             refresh-streams => { root.detail-refresh-streams(); }
                             dismiss-stream-error => { root.detail-dismiss-stream-error(); }
                             filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }

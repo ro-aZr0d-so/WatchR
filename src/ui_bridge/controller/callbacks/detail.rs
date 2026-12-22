@@ -294,5 +294,218 @@ impl AppController {
                 ctrl.apply_stream_filters(q.as_str(), l.as_str(), s.as_str());
             });
         }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_download_stream(move |idx| {
+                if idx < 0 {
+                    return;
+                }
+                let idx = idx as usize;
+                let Some((key, media_id, title, poster, season, episode)) =
+                    ctrl.current_detail_offline_key()
+                else {
+                    return;
+                };
+                let (media_type, stream_opt) = {
+                    let Ok(g) = ctrl.detail.lock() else {
+                        return;
+                    };
+                    let Some(ctx) = g.as_ref() else {
+                        return;
+                    };
+                    (ctx.media_type.clone(), ctx.all_streams.get(idx).cloned())
+                };
+                let Some(stream) = stream_opt else {
+                    return;
+                };
+                let Some(raw_url) = stream
+                    .stream
+                    .url
+                    .clone()
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty())
+                else {
+                    ctrl.show_toast(
+                        "Téléchargement hors-ligne disponible uniquement pour les sources HTTP directes.",
+                    );
+                    return;
+                };
+                let headers = stream
+                    .stream
+                    .behavior_hints
+                    .as_ref()
+                    .and_then(|h| h.proxy_headers.as_ref())
+                    .map(|p| p.request.clone());
+                let c = Arc::clone(&ctrl);
+                let weak_start = ctrl.ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_start.upgrade() {
+                        ui.set_detail_offline_status("Préparation du téléchargement…".into());
+                    }
+                });
+                let _ = key;
+                ctrl.rt.spawn(async move {
+                    let resolved = match c
+                        .stremio
+                        .resolve_playable_url(&raw_url, headers.as_ref())
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(err) => {
+                            let w = c.ui_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    ui.set_detail_offline_status("".into());
+                                }
+                            });
+                            c.show_toast(format!("Téléchargement impossible : {err}"));
+                            return;
+                        }
+                    };
+                    let data_dir = crate::core::offline::default_offline_data_dir();
+                    let w_prog = c.ui_weak.clone();
+                    let meta = crate::core::offline::OfflineMeta {
+                        media_id,
+                        media_type,
+                        title: title.clone(),
+                        poster,
+                        season,
+                        episode,
+                    };
+                    let res = crate::core::offline::download_to_offline(
+                        &data_dir,
+                        meta,
+                        &resolved.url,
+                        (!resolved.headers.is_empty()).then_some(&resolved.headers),
+                        move |pct| {
+                            let w = w_prog.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    ui.set_detail_offline_status(
+                                        format!("Téléchargement {pct} %…").into(),
+                                    );
+                                }
+                            });
+                        },
+                    )
+                    .await;
+                    let w_done = c.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w_done.upgrade() {
+                            ui.set_detail_offline_status("".into());
+                        }
+                    });
+                    match res {
+                        Ok(_) => {
+                            c.refresh_detail_offline();
+                            c.show_toast(format!("{title} enregistré hors-ligne."));
+                        }
+                        Err(err) => c.show_toast(err),
+                    }
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_play_offline(move || {
+                let Some((key, media_id, title, poster, season, episode)) =
+                    ctrl.current_detail_offline_key()
+                else {
+                    return;
+                };
+                let data_dir = crate::core::offline::default_offline_data_dir();
+                let Some(entry) = crate::core::offline::OfflineStore::open(&data_dir)
+                    .find(&key)
+                    .cloned()
+                else {
+                    ctrl.refresh_detail_offline();
+                    ctrl.show_toast("Fichier hors-ligne introuvable.");
+                    return;
+                };
+                let settings = ctrl.current_settings();
+                let resume_secs = ctrl.current_detail_resume_seconds();
+                let media_type = entry.media_type.clone();
+                let background = ctrl
+                    .detail
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|d| d.meta.as_ref()?.background.clone()));
+                let req = crate::player::types::MpvOpenRequest {
+                    url: entry.file_path,
+                    title: format!("{title} (Hors-ligne)"),
+                    start_time: resume_secs,
+                    sub_scale: Some(crate::player::engine::clamp_sub_scale(
+                        settings.subtitle_scale as f64 / 100.0,
+                    )),
+                    sub_color: Some(settings.subtitle_color),
+                    sub_pos: Some(settings.subtitle_pos),
+                    buffer_profile: Some(settings.buffer_profile),
+                    hwdec: Some(settings.hardware_decoding),
+                    tone_mapping: Some(settings.hdr_tone_mapping),
+                    ..Default::default()
+                };
+                if let Ok(mut guard) = ctrl.active_session.lock() {
+                    *guard = Some(super::super::ActiveMediaSession {
+                        media_type,
+                        media_id,
+                        name: title.clone(),
+                        poster,
+                        background,
+                        season,
+                        episode,
+                        episode_title: None,
+                        stream_name: "Hors-ligne".into(),
+                        next_episode: None,
+                        last_saved_at: std::time::Instant::now(),
+                        last_scrobble_paused: None,
+                    });
+                }
+                let weak = ctrl.ui_weak.clone();
+                let init_title = req.title.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_player_open(true);
+                        let ps = crate::ui_bridge::formatters::playback_state_to_ui(
+                            &crate::player::types::MpvPlaybackState {
+                                status: "starting".into(),
+                                title: init_title,
+                                buffering: true,
+                                ..Default::default()
+                            },
+                            false,
+                            "",
+                        );
+                        ui.set_player_state(ps);
+                    }
+                });
+                let player = Arc::clone(&ctrl.player);
+                let c = Arc::clone(&ctrl);
+                ctrl.rt.spawn_blocking(move || {
+                    let res = player.open(req, "");
+                    if !res.ok {
+                        if let Some(err) = res.error {
+                            c.show_toast(err);
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_detail_delete_offline(move || {
+                let Some((key, ..)) = ctrl.current_detail_offline_key() else {
+                    return;
+                };
+                let data_dir = crate::core::offline::default_offline_data_dir();
+                match crate::core::offline::OfflineStore::open(&data_dir).remove(&key) {
+                    Ok(true) => {
+                        ctrl.refresh_detail_offline();
+                        ctrl.show_toast("Fichier hors-ligne supprimé.");
+                    }
+                    Ok(false) => ctrl.refresh_detail_offline(),
+                    Err(err) => ctrl.show_toast(err),
+                }
+            });
+        }
     }
 }

@@ -10,6 +10,15 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+pub(super) type DetailOfflineTarget = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
 impl AppController {
     pub(super) fn open_detail_page(self: &Arc<Self>, card: CardOpenInput, auto_play_best: bool) {
         let gen = self.detail_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -64,6 +73,8 @@ impl AppController {
             ui.set_detail_loading_streams(true);
             ui.set_detail_resolving_stream(false);
             ui.set_detail_stream_error("".into());
+            ui.set_detail_has_offline(false);
+            ui.set_detail_offline_status("".into());
             ui.set_player_active_stream_index(-1);
             ui.set_detail_seasons(ModelRc::from(Rc::new(VecModel::<i32>::default())));
             ui.set_detail_episodes(ModelRc::from(Rc::new(VecModel::default())));
@@ -72,6 +83,7 @@ impl AppController {
             ui.set_detail_lang_filter("all".into());
             ui.set_detail_sort_mode("default".into());
         });
+        self.refresh_detail_offline();
 
         let addons = self.enabled_addons();
         let settings = self.current_settings();
@@ -167,6 +179,7 @@ impl AppController {
                         ctx.selected_episode_id = selected_ep.clone();
                     }
                 }
+                ctrl.refresh_detail_offline();
 
                 let ep_progress = ctrl.episode_progress(&media_id);
                 let watched = seasons_list.is_empty() && ctrl.is_movie_watched(&media_id);
@@ -370,6 +383,7 @@ impl AppController {
         };
 
         let weak = self.ui_weak.clone();
+        let ctrl_off = Arc::clone(self);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_detail_loading_streams(true);
@@ -380,6 +394,7 @@ impl AppController {
                 ui.set_detail_sort_mode("default".into());
             }
         });
+        ctrl_off.refresh_detail_offline();
 
         let addons = self.enabled_addons();
         let settings = self.current_settings();
@@ -439,6 +454,43 @@ impl AppController {
         if let Ok(mut guard) = self.streams_task.lock() {
             *guard = Some(task_handle);
         }
+    }
+
+    pub(super) fn current_detail_offline_key(&self) -> Option<DetailOfflineTarget> {
+        let guard = self.detail.lock().ok()?;
+        let ctx = guard.as_ref()?;
+        let ep = ctx
+            .all_episodes
+            .iter()
+            .find(|e| e.id == ctx.selected_episode_id);
+        let season = ep.and_then(|e| e.season);
+        let episode = ep.and_then(|e| e.episode);
+        let key = crate::core::offline::offline_key(&ctx.media_id, season, episode);
+        let title = ctx
+            .meta
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| ctx.media_id.clone());
+        let poster = ctx.meta.as_ref().and_then(|m| m.poster.clone());
+        Some((key, ctx.media_id.clone(), title, poster, season, episode))
+    }
+
+    pub(super) fn refresh_detail_offline(&self) {
+        let has_offline = self
+            .current_detail_offline_key()
+            .map(|(key, ..)| {
+                let data_dir = crate::core::offline::default_offline_data_dir();
+                crate::core::offline::OfflineStore::open(&data_dir)
+                    .find(&key)
+                    .is_some()
+            })
+            .unwrap_or(false);
+        let weak = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_detail_has_offline(has_offline);
+            }
+        });
     }
 
     fn apply_partial_streams(

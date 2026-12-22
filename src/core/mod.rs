@@ -1,6 +1,7 @@
 pub mod cloud_sync;
 pub mod image_cache;
 pub mod models;
+pub mod offline;
 pub mod p2p_party;
 pub mod skip_segments;
 pub mod store;
