@@ -29,7 +29,7 @@ done
 
 echo "[WatchR] Compilation Rust Android ($ABIS)..."
 mkdir -p "$JNILIBS"
-cargo ndk "${NDK_ARGS[@]}" -p 26 -o "$JNILIBS" build --release --locked --lib
+cargo ndk "${NDK_ARGS[@]}" --platform 26 -o "$JNILIBS" build --release --locked --lib
 
 echo "[WatchR] Packaging APK Gradle..."
 if [[ -x "$ANDROID_DIR/gradlew" ]]; then
