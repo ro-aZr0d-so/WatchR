@@ -179,6 +179,9 @@ pub(super) struct ActiveMediaSession {
     pub next_episode: Option<EpisodeVideo>,
     pub last_saved_at: Instant,
     pub last_scrobble_paused: Option<bool>,
+    pub auto_skipped_target: Option<i64>,
+    pub next_ep_prefetched: bool,
+    pub active_stream_index: Option<usize>,
 }
 
 pub(super) struct DetailContext {
@@ -419,6 +422,17 @@ impl AppController {
         controller.apply_desktop_settings();
         // Also announces episodes released since the last launch.
         controller.load_calendar();
+        controller.rt.spawn_blocking(|| {
+            let data_dir = crate::core::offline::default_offline_data_dir();
+            let removed = crate::core::offline::OfflineStore::open(&data_dir).prune_orphans(false);
+            if removed > 0 {
+                tracing::info!(
+                    target: "watchr::offline",
+                    removed,
+                    "Fichiers hors-ligne orphelins nettoyés"
+                );
+            }
+        });
 
         controller
     }
@@ -924,12 +938,24 @@ impl AppController {
             })
             .collect();
 
+        let addon_healths: Vec<String> = addons
+            .iter()
+            .map(|a| self.stremio.addon_health_label(&a.id))
+            .collect();
         let weak = self.ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let addon_items: Vec<_> = addons.iter().map(addon_to_item).collect();
+            let addon_items: Vec<_> = addons
+                .iter()
+                .zip(addon_healths.iter())
+                .map(|(a, h)| {
+                    let mut item = addon_to_item(a);
+                    item.health_label = h.as_str().into();
+                    item
+                })
+                .collect();
             let watchlist_cards: Vec<_> = library.iter().map(library_entry_to_card).collect();
             let continue_cards: Vec<_> = progress
                 .iter()
@@ -1006,6 +1032,7 @@ impl AppController {
             ui.set_custom_lists(ModelRc::from(Rc::new(VecModel::from(custom_list_cards))));
             ui.set_history_stats(history_stats.into());
             apply_library_view(&ui);
+            ui.global::<Theme>().set_oled_mode(settings.oled_theme);
             ui.set_settings(settings_to_ui(
                 &settings,
                 &mpv_info,

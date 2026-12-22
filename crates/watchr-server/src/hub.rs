@@ -90,6 +90,20 @@ impl Hub {
             .count()
     }
 
+    pub fn total_connections(&self) -> usize {
+        self.conns
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn room_count(&self) -> usize {
+        self.rooms
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     pub fn send_to_conn(&self, conn: ConnId, event: ServerEvent) {
         let conns = self.conns.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(c) = conns.get(&conn) {

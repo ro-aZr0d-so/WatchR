@@ -67,7 +67,9 @@ pub fn score_stream_recommendation(item: &ResolvedStream, settings: &UserSetting
     // 1. Quality alignment
     let target_res = settings.preferred_quality.as_str();
     match item.parsed.resolution {
-        Some(ResolutionTier::Cam) => score -= 60,
+        Some(ResolutionTier::Cam) => {
+            score -= if settings.exclude_cam { 250 } else { 60 };
+        }
         Some(res) => {
             let label = res.label();
             if target_res.eq_ignore_ascii_case("auto") {
@@ -118,8 +120,16 @@ pub fn score_stream_recommendation(item: &ResolvedStream, settings: &UserSetting
     // 4. Native libmpv handles all containers/codecs effortlessly
     score += 24;
 
-    // 5. Avoid massive >45GB remux unless 4K explicitly chosen
-    if item.parsed.size_bytes > 45 * 1024 * 1024 * 1024 && target_res != "4K" {
+    // 5. Avoid massive >45GB remux unless 4K explicitly chosen, and honor user size/HDR limits.
+    if settings.exclude_hdr && !item.parsed.hdr_formats.is_empty() {
+        score -= 90;
+    }
+    if settings.max_stream_size_gb > 0 {
+        let max_bytes = (settings.max_stream_size_gb as u64).saturating_mul(1024 * 1024 * 1024);
+        if item.parsed.size_bytes > max_bytes {
+            score -= 120;
+        }
+    } else if item.parsed.size_bytes > 45 * 1024 * 1024 * 1024 && target_res != "4K" {
         score -= 12;
     }
 
@@ -199,7 +209,7 @@ pub fn stream_priority_tier(item: &ResolvedStream) -> u8 {
 }
 
 /// Builds a `magnet:?xt=urn:btih:...` URI for raw P2P Stremio streams (`infoHash` + `sources`).
-#[cfg(test)]
+#[allow(dead_code)]
 pub fn build_magnet_uri(stream: &StremioStream, display_name: &str) -> Option<String> {
     let hash = stream
         .info_hash
@@ -447,5 +457,67 @@ mod tests {
         let global = build_and_rank_streams(raw, &global_settings);
         assert_eq!(global[0].addon_id, "addon2");
         assert_eq!(global[1].addon_id, "addon1");
+    }
+
+    #[test]
+    fn scoring_applies_cam_hdr_and_max_size_preferences() {
+        let base_item =
+            |res: Option<ResolutionTier>, hdr: Vec<&str>, size_gb: u64| ResolvedStream {
+                addon_id: "a".into(),
+                addon_name: "A".into(),
+                mirrored_from_addons: Vec::new(),
+                kind: StreamTransportKind::Http,
+                stream: StremioStream::default(),
+                parsed: crate::core::models::ParsedStreamMetadata {
+                    resolution: res,
+                    resolution_score: if res == Some(ResolutionTier::Fhd1080p) {
+                        1080
+                    } else {
+                        0
+                    },
+                    hdr_formats: hdr.into_iter().map(String::from).collect(),
+                    size_bytes: size_gb * 1024 * 1024 * 1024,
+                    ..Default::default()
+                },
+                recommendation_score: 0,
+                is_recommended: false,
+            };
+
+        let cam = base_item(Some(ResolutionTier::Cam), vec![], 1);
+        let s_cam_allowed = UserSettings {
+            exclude_cam: false,
+            ..UserSettings::default()
+        };
+        let s_cam_excluded = UserSettings {
+            exclude_cam: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            score_stream_recommendation(&cam, &s_cam_allowed)
+                - score_stream_recommendation(&cam, &s_cam_excluded),
+            190
+        );
+
+        let hdr = base_item(Some(ResolutionTier::Uhd4k), vec!["HDR10", "DV"], 12);
+        let s_no_hdr = UserSettings {
+            exclude_hdr: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            score_stream_recommendation(&hdr, &UserSettings::default())
+                - score_stream_recommendation(&hdr, &s_no_hdr),
+            90
+        );
+
+        let big = base_item(Some(ResolutionTier::Uhd4k), vec![], 25);
+        let s_max10 = UserSettings {
+            max_stream_size_gb: 10,
+            ..UserSettings::default()
+        };
+        assert_eq!(
+            score_stream_recommendation(&big, &UserSettings::default())
+                - score_stream_recommendation(&big, &s_max10),
+            120
+        );
     }
 }

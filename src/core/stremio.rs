@@ -21,6 +21,16 @@ use url::Url;
 const CATALOG_TTL: Duration = Duration::from_secs(300);
 const STREAM_TTL: Duration = Duration::from_secs(90);
 const MAX_REDIRECT_HOPS: usize = 10;
+const CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
+const CIRCUIT_BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Default)]
+pub struct AddonHealth {
+    pub consecutive_failures: u32,
+    pub tripped_until: Option<Instant>,
+    pub last_latency_ms: Option<u64>,
+    pub last_status: String,
+}
 /// Largest JSON body accepted from an addon (manifest, catalog, meta, streams,
 /// subtitles): a broken or hostile addon cannot fill memory.
 pub(crate) const MAX_ADDON_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -38,6 +48,7 @@ pub struct StremioClient {
     stream_http: reqwest::Client,
     resolve_http: reqwest::Client,
     cache: Mutex<HashMap<String, (Instant, Duration, Value)>>,
+    health: std::sync::Mutex<HashMap<String, AddonHealth>>,
 }
 
 impl StremioClient {
@@ -71,7 +82,59 @@ impl StremioClient {
             stream_http,
             resolve_http,
             cache: Mutex::new(HashMap::new()),
+            health: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn is_addon_tripped(&self, addon_id: &str) -> bool {
+        let now = Instant::now();
+        self.health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(addon_id)
+            .and_then(|h| h.tripped_until)
+            .is_some_and(|until| now < until)
+    }
+
+    pub fn record_addon_success(&self, addon_id: &str, latency_ms: u64, stream_count: usize) {
+        let mut map = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(
+            addon_id.to_string(),
+            AddonHealth {
+                consecutive_failures: 0,
+                tripped_until: None,
+                last_latency_ms: Some(latency_ms),
+                last_status: format!("{stream_count} flux"),
+            },
+        );
+    }
+
+    pub fn record_addon_failure(&self, addon_id: &str, err: &str) {
+        let mut map = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(addon_id.to_string()).or_default();
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        entry.last_status = err.to_string();
+        if entry.consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD {
+            entry.tripped_until = Some(Instant::now() + CIRCUIT_BREAKER_COOLDOWN);
+        }
+    }
+
+    pub fn addon_health_label(&self, addon_id: &str) -> String {
+        let now = Instant::now();
+        let map = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = map.get(addon_id) else {
+            return String::new();
+        };
+        if h.tripped_until.is_some_and(|until| now < until) {
+            return format!("En pause ({} échecs)", h.consecutive_failures);
+        }
+        if h.consecutive_failures > 0 {
+            return format!("Erreur : {}", h.last_status);
+        }
+        if let Some(ms) = h.last_latency_ms {
+            return format!("OK · {ms} ms");
+        }
+        String::new()
     }
 
     pub async fn fetch_manifest(&self, raw_url: &str) -> Result<(String, String, Value), String> {
@@ -410,6 +473,13 @@ impl StremioClient {
                 continue;
             }
 
+            if !bypass_cache && self.is_addon_tripped(&addon_id) {
+                addon_errors.push(format!(
+                    "{addon_name} : en pause temporaire (échecs répétés)"
+                ));
+                continue;
+            }
+
             addons_queried += 1;
             let url =
                 build_stremio_resource_url(&addon.base_url, "stream", media_type, video_id, None);
@@ -442,6 +512,7 @@ impl StremioClient {
             );
 
             join_set.spawn(async move {
+                let started = Instant::now();
                 let res = match client
                     .get(&url)
                     .header("Accept", "application/json")
@@ -458,7 +529,7 @@ impl StremioClient {
                             scrub_secrets_from_text(&e.to_string(), &url)
                         };
                         tracing::warn!(target: "watchr::stremio", addon = %addon_name, error = %msg, "Échec requête /stream");
-                        return (order_idx, addon_id, addon_name, url, Err(msg));
+                        return (order_idx, addon_id, addon_name, url, 0u64, Err(msg));
                     }
                 };
 
@@ -471,7 +542,7 @@ impl StremioClient {
                         _ => format!("HTTP {code}"),
                     };
                     tracing::warn!(target: "watchr::stremio", addon = %addon_name, status = code, "Réponse /stream non 2xx");
-                    return (order_idx, addon_id, addon_name, url, Err(msg));
+                    return (order_idx, addon_id, addon_name, url, 0u64, Err(msg));
                 }
 
                 let val: Value = match json_limited(res).await {
@@ -479,18 +550,20 @@ impl StremioClient {
                     Err(e) => {
                         let msg = format!("JSON invalide ({e})");
                         tracing::warn!(target: "watchr::stremio", addon = %addon_name, error = %msg, "JSON /stream illisible");
-                        return (order_idx, addon_id, addon_name, url, Err(msg));
+                        return (order_idx, addon_id, addon_name, url, 0u64, Err(msg));
                     }
                 };
 
+                let latency_ms = started.elapsed().as_millis() as u64;
                 let streams = parse_stream_array(&val, &addon_name);
                 tracing::info!(
                     target: "watchr::stremio",
                     addon = %addon_name,
                     count = streams.len(),
+                    latency_ms,
                     "Flux reçus depuis l'addon"
                 );
-                (order_idx, addon_id, addon_name, url, Ok((streams, val)))
+                (order_idx, addon_id, addon_name, url, latency_ms, Ok((streams, val)))
             });
         }
 
@@ -532,7 +605,8 @@ impl StremioClient {
                 break;
             };
             match res {
-                Ok((idx, addon_id, addon_name, url, Ok((streams, val)))) => {
+                Ok((idx, addon_id, addon_name, url, latency_ms, Ok((streams, val)))) => {
+                    self.record_addon_success(&addon_id, latency_ms, streams.len());
                     let had_streams = !streams.is_empty();
                     if had_streams {
                         let mut guard = self.cache.lock().await;
@@ -553,7 +627,8 @@ impl StremioClient {
                         });
                     }
                 }
-                Ok((_, _, addon_name, _, Err(err))) => {
+                Ok((_, addon_id, addon_name, _, _, Err(err))) => {
+                    self.record_addon_failure(&addon_id, &err);
                     addon_errors.push(format!("{addon_name} : {err}"));
                 }
                 Err(e) => {
@@ -1561,5 +1636,27 @@ mod tests {
         let ranked = rank_batches(&batches, &settings);
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].addon_name, "Addon A");
+    }
+
+    #[test]
+    fn circuit_breaker_trips_after_three_failures_and_resets_on_success() {
+        let client = StremioClient::new();
+        assert_eq!(client.addon_health_label("com.test"), "");
+        assert!(!client.is_addon_tripped("com.test"));
+
+        client.record_addon_failure("com.test", "timeout");
+        client.record_addon_failure("com.test", "timeout");
+        assert!(!client.is_addon_tripped("com.test"));
+        assert!(client
+            .addon_health_label("com.test")
+            .starts_with("Erreur :"));
+
+        client.record_addon_failure("com.test", "HTTP 502");
+        assert!(client.is_addon_tripped("com.test"));
+        assert_eq!(client.addon_health_label("com.test"), "En pause (3 échecs)");
+
+        client.record_addon_success("com.test", 142, 8);
+        assert!(!client.is_addon_tripped("com.test"));
+        assert_eq!(client.addon_health_label("com.test"), "OK · 142 ms");
     }
 }

@@ -66,6 +66,8 @@ pub struct UserProfile {
 pub struct RegisterRequest {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub invite_code: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

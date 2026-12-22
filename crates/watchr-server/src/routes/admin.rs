@@ -141,3 +141,76 @@ pub async fn shared_addons(
         updated_at,
     })))
 }
+
+#[derive(serde::Serialize)]
+pub struct AdminUserRow {
+    pub id: i64,
+    pub username: String,
+    pub friend_code: String,
+    pub role: String,
+    pub created_at: i64,
+    pub active_sessions: i64,
+}
+
+pub async fn list_users(
+    user: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<AdminUserRow>>> {
+    require_admin(&state.db, user).await?;
+    let now = now_ms();
+    let rows: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.friend_code, u.role, u.created_at,
+                (SELECT COUNT(*) FROM refresh_tokens r
+                 WHERE r.user_id = u.id AND r.revoked_at IS NULL AND r.expires_at > ?1)
+         FROM users u
+         ORDER BY u.id ASC",
+    )
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(
+                |(id, username, friend_code, role, created_at, active_sessions)| AdminUserRow {
+                    id,
+                    username,
+                    friend_code,
+                    role,
+                    created_at,
+                    active_sessions,
+                },
+            )
+            .collect(),
+    ))
+}
+
+#[derive(serde::Serialize)]
+pub struct RevokeSessionsResponse {
+    pub revoked: u64,
+}
+
+pub async fn revoke_user_sessions(
+    user: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(target_id): axum::extract::Path<i64>,
+) -> AppResult<Json<RevokeSessionsResponse>> {
+    require_admin(&state.db, user).await?;
+    let now = now_ms();
+    let res = sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
+    )
+    .bind(now)
+    .bind(target_id)
+    .execute(&state.db)
+    .await?;
+    state.hub.disconnect_user(target_id);
+    tracing::info!(
+        admin_id = user.id,
+        target_id,
+        revoked = res.rows_affected(),
+        "admin revoked user sessions"
+    );
+    Ok(Json(RevokeSessionsResponse {
+        revoked: res.rows_affected(),
+    }))
+}

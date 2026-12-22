@@ -188,6 +188,9 @@ impl EmbeddedMpvPlayer {
         lib.observe_property(raw, 16, "sub-scale", MPV_FORMAT_DOUBLE);
         lib.observe_property(raw, 17, "chapter-list/count", MPV_FORMAT_INT64);
         lib.observe_property(raw, 18, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
+        lib.observe_property(raw, 19, "audio-delay", MPV_FORMAT_DOUBLE);
+        lib.observe_property(raw, 20, "sub-pos", MPV_FORMAT_INT64);
+        lib.observe_property(raw, 21, "frame-drop-count", MPV_FORMAT_INT64);
 
         *h_guard = Some(HandlePtr(raw));
         drop(h_guard);
@@ -356,6 +359,11 @@ impl EmbeddedMpvPlayer {
                             .get_property_string(handle, "container-fps")
                             .and_then(|v| v.parse::<f64>().ok());
                         let hw = lib.get_property_string(handle, "hwdec-current");
+                        let v_bitrate_kbps = lib
+                            .get_property_string(handle, "video-bitrate")
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .map(|v| (v / 1000.0).round() as i64);
                         tracing::info!(
                             target: "watchr::player",
                             codec = ?v_codec,
@@ -379,6 +387,7 @@ impl EmbeddedMpvPlayer {
                             s.video_height = v_h;
                             s.video_fps = v_fps;
                             s.hwdec_current = hw;
+                            s.video_bitrate_kbps = v_bitrate_kbps;
                             s.status = compute_status(&s);
                         }
                         attach_subs = true;
@@ -675,6 +684,37 @@ impl EmbeddedMpvPlayer {
                                         should_emit = true;
                                     }
                                 }
+                                "audio-delay"
+                                    if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const f64) };
+                                    if val.is_finite() {
+                                        if let Ok(mut s) = player.state.lock() {
+                                            s.audio_delay = (val * 100.0).round() / 100.0;
+                                        }
+                                        should_emit = true;
+                                    }
+                                }
+                                "sub-pos"
+                                    if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const i64) }.clamp(50, 100);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        s.sub_pos = val;
+                                    }
+                                    should_emit = true;
+                                }
+                                "frame-drop-count"
+                                    if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() =>
+                                {
+                                    let val = unsafe { *(prop.data as *const i64) }.max(0);
+                                    if let Ok(mut s) = player.state.lock() {
+                                        if s.dropped_frames != val {
+                                            s.dropped_frames = val;
+                                            should_emit = true;
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -841,6 +881,9 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_property_string(handle, "speed", "1.0");
         let _ = lib.set_property_string(handle, "sub-delay", "0");
         let _ = lib.set_property_string(handle, "audio-delay", "0");
+        let _ = lib.set_property_string(handle, "video-aspect-override", "-1");
+        let _ = lib.set_property_string(handle, "panscan", "0");
+        let _ = lib.set_property_string(handle, "af", "");
         if lib
             .command(handle, &["change-list", "http-header-fields", "clr", ""])
             .is_err()
@@ -920,6 +963,7 @@ impl EmbeddedMpvPlayer {
                 volume: s.volume,
                 muted: s.muted,
                 sub_scale,
+                sub_pos,
                 ..Default::default()
             };
         }
@@ -1112,6 +1156,108 @@ impl EmbeddedMpvPlayer {
         res
     }
 
+    pub fn set_audio_delay(&self, delay_secs: f64) -> MpvActionResult {
+        let clamped = if delay_secs.is_finite() {
+            delay_secs.clamp(-10.0, 10.0)
+        } else {
+            0.0
+        };
+        let val = format!("{clamped:.2}");
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "audio-delay", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.audio_delay = (clamped * 100.0).round() / 100.0;
+            }
+            self.emit_state_now();
+        }
+        res
+    }
+
+    pub fn set_sub_pos(&self, pos: i64) -> MpvActionResult {
+        let clamped = pos.clamp(50, 100);
+        let val = clamped.to_string();
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "sub-pos", &val));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.sub_pos = clamped;
+            }
+            self.emit_state_now();
+        }
+        res
+    }
+
+    pub fn cycle_aspect_ratio(&self) -> (String, MpvActionResult) {
+        let current = self.get_state().aspect_mode;
+        let (next, override_val, panscan) = next_aspect_mode(&current);
+        let res = self.with_handle(|lib, h| {
+            lib.set_property_string(h, "video-aspect-override", override_val)?;
+            lib.set_property_string(h, "panscan", panscan)
+        });
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.aspect_mode = next.to_string();
+            }
+            self.emit_state_now();
+        }
+        (next.to_string(), res)
+    }
+
+    pub fn toggle_night_audio(&self) -> (bool, MpvActionResult) {
+        let next = !self.get_state().night_audio;
+        let filter = if next {
+            "lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]"
+        } else {
+            ""
+        };
+        let res = self.with_handle(|lib, h| lib.set_property_string(h, "af", filter));
+        if res.ok {
+            if let Ok(mut s) = self.state.lock() {
+                s.night_audio = next;
+            }
+            self.emit_state_now();
+        }
+        (next, res)
+    }
+
+    pub fn take_screenshot(&self) -> Result<String, String> {
+        let dir = crate::core::offline::default_offline_data_dir().join("screenshots");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Création dossier captures impossible : {e}"))?;
+        let filename = format!(
+            "watchr-{}.png",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let target = dir.join(filename);
+        let path_str = target.to_string_lossy().into_owned();
+        let res = self
+            .with_handle(|lib, h| lib.command(h, &["screenshot-to-file", &path_str, "subtitles"]));
+        if res.ok {
+            Ok(path_str)
+        } else {
+            Err(res
+                .error
+                .unwrap_or_else(|| "Capture d'écran impossible.".into()))
+        }
+    }
+
+    pub fn seek_chapter(&self, delta: i32) -> (Option<f64>, MpvActionResult) {
+        let state = self.get_state();
+        let Some(target) = resolve_chapter_seek_target(&state.chapters, state.time_pos, delta)
+        else {
+            return (
+                None,
+                MpvActionResult {
+                    ok: false,
+                    error: Some("Aucun chapitre cible.".into()),
+                    install_hint: None,
+                    state: None,
+                },
+            );
+        };
+        let res = self.seek(target, "absolute");
+        (res.ok.then_some(target), res)
+    }
+
     pub fn add_external_subtitle(&self, raw_path: &str) -> MpvActionResult {
         let path = match validate_local_subtitle_path(raw_path) {
             Ok(p) => p,
@@ -1175,7 +1321,12 @@ impl EmbeddedMpvPlayer {
         if let Ok(mut pending) = self.pending_subtitles.lock() {
             pending.clear();
         }
-        let res = self.with_handle(|lib, h| lib.command(h, &["stop"]));
+        let res = self.with_handle(|lib, h| {
+            let _ = lib.set_property_string(h, "video-aspect-override", "-1");
+            let _ = lib.set_property_string(h, "panscan", "0");
+            let _ = lib.set_property_string(h, "af", "");
+            lib.command(h, &["stop"])
+        });
         if let Ok(mut s) = self.state.lock() {
             s.status = "idle".into();
             s.video_ready = false;
@@ -1186,6 +1337,10 @@ impl EmbeddedMpvPlayer {
             s.cache_percent = None;
             s.buffered_time = 0.0;
             s.error = None;
+            s.dropped_frames = 0;
+            s.video_bitrate_kbps = None;
+            s.aspect_mode = "auto".into();
+            s.night_audio = false;
             s.audio_tracks.clear();
             s.subtitle_tracks.clear();
             s.active_audio_id = None;
@@ -1350,6 +1505,38 @@ fn format_subtitle_label(lang: Option<&str>, title: Option<&str>) -> String {
         (_, Some(t)) => t.to_string(),
         (Some(l), _) => l.to_uppercase(),
         _ => "Externe".to_string(),
+    }
+}
+
+fn next_aspect_mode(current: &str) -> (&'static str, &'static str, &'static str) {
+    match current {
+        "auto" => ("16:9", "16:9", "0"),
+        "16:9" => ("21:9", "-1", "1.0"),
+        "21:9" => ("4:3", "4:3", "0"),
+        _ => ("auto", "-1", "0"),
+    }
+}
+
+fn resolve_chapter_seek_target(chapters: &[MpvChapter], time_pos: f64, delta: i32) -> Option<f64> {
+    if chapters.is_empty() || delta == 0 {
+        return None;
+    }
+    let current_idx = chapters.iter().rposition(|c| c.time <= time_pos + 0.25);
+    if delta > 0 {
+        let next_idx = match current_idx {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        chapters.get(next_idx).map(|c| c.time.max(0.0))
+    } else {
+        let idx = current_idx?;
+        if time_pos - chapters[idx].time > 3.0 {
+            Some(chapters[idx].time.max(0.0))
+        } else if idx > 0 {
+            Some(chapters[idx - 1].time.max(0.0))
+        } else {
+            Some(0.0)
+        }
     }
 }
 
@@ -1522,5 +1709,40 @@ mod tests {
         assert!(is_subtitles_disabled(Some("")));
         assert!(!is_subtitles_disabled(Some("fre,fra,fr,eng,en")));
         assert!(!is_subtitles_disabled(None));
+    }
+
+    #[test]
+    fn aspect_ratio_cycles_through_all_modes() {
+        assert_eq!(next_aspect_mode("auto"), ("16:9", "16:9", "0"));
+        assert_eq!(next_aspect_mode("16:9"), ("21:9", "-1", "1.0"));
+        assert_eq!(next_aspect_mode("21:9"), ("4:3", "4:3", "0"));
+        assert_eq!(next_aspect_mode("4:3"), ("auto", "-1", "0"));
+    }
+
+    #[test]
+    fn resolve_chapter_seek_target_moves_forward_and_back() {
+        let chapters = vec![
+            MpvChapter {
+                time: 0.0,
+                title: "Intro".into(),
+            },
+            MpvChapter {
+                time: 90.0,
+                title: "Part 1".into(),
+            },
+            MpvChapter {
+                time: 600.0,
+                title: "Part 2".into(),
+            },
+        ];
+        assert_eq!(resolve_chapter_seek_target(&chapters, 10.0, 1), Some(90.0));
+        assert_eq!(resolve_chapter_seek_target(&chapters, 95.0, 1), Some(600.0));
+        assert_eq!(resolve_chapter_seek_target(&chapters, 610.0, 1), None);
+        assert_eq!(resolve_chapter_seek_target(&chapters, 92.0, -1), Some(0.0));
+        assert_eq!(
+            resolve_chapter_seek_target(&chapters, 100.0, -1),
+            Some(90.0)
+        );
+        assert_eq!(resolve_chapter_seek_target(&[], 10.0, 1), None);
     }
 }

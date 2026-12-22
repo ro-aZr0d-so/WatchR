@@ -153,7 +153,12 @@ impl AppController {
                     "subtitlePos": s.subtitle_pos.clamp(80, 100),
                     "bufferProfile": s.buffer_profile.to_string(),
                     "autoPlayNextEpisode": s.auto_play_next_episode,
+                    "autoSkipIntro": s.auto_skip_intro,
                     "respectAddonOrder": s.respect_addon_order,
+                    "maxStreamSizeGb": s.max_stream_size_gb.clamp(0, 200),
+                    "excludeHdr": s.exclude_hdr,
+                    "excludeCam": s.exclude_cam,
+                    "oledTheme": s.oled_theme,
                     "hardwareDecoding": s.hardware_decoding.to_string(),
                     "hdrToneMapping": s.hdr_tone_mapping,
                     "desktopNotifications": s.desktop_notifications,
@@ -167,6 +172,7 @@ impl AppController {
                     ctrl.current_settings().spotlight_catalog != s.spotlight_catalog.as_str();
                 if let Some(ui) = ctrl.ui_weak.upgrade() {
                     crate::ui_bridge::zoom::apply(&ui, i64::from(s.interface_zoom));
+                    ui.global::<crate::Theme>().set_oled_mode(s.oled_theme);
                 }
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {

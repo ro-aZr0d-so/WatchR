@@ -17,6 +17,10 @@ const SCHEMA_V1: &str = "
         kind TEXT NOT NULL, item_key TEXT NOT NULL, deleted_at INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY (kind, item_key)
     );
+    CREATE INDEX IF NOT EXISTS idx_addons_sort ON addons(sort_order);
+    CREATE INDEX IF NOT EXISTS idx_library_pos ON library(pos);
+    CREATE INDEX IF NOT EXISTS idx_progress_pos ON progress(pos);
+    CREATE INDEX IF NOT EXISTS idx_tombstones_deleted ON sync_tombstones(deleted_at);
 ";
 
 fn has_legacy_v0_addons_table(conn: &Connection) -> rusqlite::Result<bool> {
@@ -61,6 +65,7 @@ pub(super) fn init_and_migrate_db(conn: &Connection) -> rusqlite::Result<()> {
 
     if user_version == SCHEMA_VERSION {
         conn.execute_batch(SCHEMA_V1)?;
+        let _ = conn.execute_batch("PRAGMA optimize;");
         return Ok(());
     }
     if user_version > SCHEMA_VERSION {
@@ -129,6 +134,7 @@ pub(super) fn init_and_migrate_db(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(SCHEMA_V1)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    let _ = conn.execute_batch("PRAGMA optimize;");
 
     Ok(())
 }

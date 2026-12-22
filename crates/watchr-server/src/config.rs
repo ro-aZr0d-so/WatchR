@@ -24,6 +24,10 @@ pub struct Config {
     pub client_releases_dir: Option<PathBuf>,
     /// AIOStreams instance where each account gets its own configuration.
     pub aiostreams_url: Option<String>,
+    /// Optional invite code required to register accounts after the initial admin.
+    pub invite_code: Option<String>,
+    /// Optional bearer token enabling the Prometheus `/metrics` endpoint.
+    pub metrics_token: Option<String>,
 }
 
 pub const MIN_SECRET_LEN: usize = 32;
@@ -78,6 +82,8 @@ impl Config {
             client_releases_dir: var("WATCHR_CLIENT_RELEASES_DIR").map(PathBuf::from),
             aiostreams_url: var("WATCHR_AIOSTREAMS_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),
+            invite_code: var("WATCHR_INVITE_CODE"),
+            metrics_token: var("WATCHR_METRICS_TOKEN"),
         })
     }
 }

@@ -3,32 +3,56 @@
   const PLAYER_KEY = "watchr_pwa_ios_player";
 
   let session = loadSession();
+  let accessToken = null;
   let isRegister = false;
   let sharedAddons = [];
   let ws = null;
   let partyRoom = null;
   let activeStreamUrl = null;
+  let activeMedia = null;
+  let lastProgressPush = 0;
   let resumeAfterOffline = null;
 
   const $ = (id) => document.getElementById(id);
 
   function loadSession() {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      if (!parsed || typeof parsed !== "object") return null;
+      return {
+        refresh_token: parsed.refresh_token || null,
+        username: parsed.username || "",
+        friend_code: parsed.friend_code || "",
+      };
     } catch {
       return null;
     }
   }
 
   function saveSession(next) {
-    session = next;
-    if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    else localStorage.removeItem(STORAGE_KEY);
+    if (next) {
+      if (next.access_token) accessToken = next.access_token;
+      session = {
+        refresh_token: next.refresh_token || session?.refresh_token || null,
+        username: next.username ?? session?.username ?? "",
+        friend_code: next.friend_code ?? session?.friend_code ?? "",
+      };
+      // Keep access_token strictly in memory; persist only refresh_token + display metadata.
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    } else {
+      accessToken = null;
+      session = null;
+      localStorage.removeItem(STORAGE_KEY);
+    }
   }
 
   async function api(path, opts = {}, retry = true) {
+    if (!accessToken && session?.refresh_token && retry && !path.startsWith("/api/auth/")) {
+      const ok = await refreshToken();
+      if (!ok) throw new Error("Session expirée");
+    }
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
-    if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
     const res = await fetch(path, { ...opts, headers });
     if (res.status === 401 && retry && session?.refresh_token) {
       const ok = await refreshToken();
@@ -70,14 +94,14 @@
   }
 
   function renderAuthState() {
-    const authed = Boolean(session?.access_token);
+    const authed = Boolean(accessToken || session?.refresh_token);
     $("nav-tabs").hidden = !authed;
     if (!authed) {
       showView("auth");
       if (ws) { ws.close(); ws = null; }
       return;
     }
-    $("account-info").textContent = `${session.username || ""} · ${session.friend_code || ""}`;
+    $("account-info").textContent = `${session?.username || ""} · ${session?.friend_code || ""}`;
     $("ios-player").value = localStorage.getItem(PLAYER_KEY) || "infuse";
     showView("library");
     loadAll();
@@ -85,6 +109,10 @@
 
   async function loadAll() {
     try {
+      if (!accessToken && session?.refresh_token) {
+        const ok = await refreshToken();
+        if (!ok) return;
+      }
       await Promise.all([loadSync(), loadAddons(), loadFriends()]);
       connectWs();
     } catch (e) {
@@ -187,6 +215,7 @@
 
   async function searchCatalogs(query) {
     $("discover-status").textContent = "Recherche en cours…";
+    const typeFilter = $("search-type")?.value || "all";
     const results = [];
     const seen = new Set();
     for (const addon of sharedAddons) {
@@ -194,6 +223,7 @@
       const base = addon.baseUrl || (addon.manifestUrl || "").replace(/\/manifest\.json$/i, "");
       const catalogs = addon.manifest?.catalogs || [];
       for (const cat of catalogs.slice(0, 3)) {
+        if (typeFilter !== "all" && cat.type !== typeFilter) continue;
         const supportsSearch = (cat.extra || []).some((e) => e.name === "search") || (cat.extraSupported || []).includes("search");
         if (!supportsSearch) continue;
         try {
@@ -224,6 +254,8 @@
     video.hidden = true;
     video.pause();
     activeStreamUrl = null;
+    activeMedia = media;
+    lastProgressPush = 0;
     resumeAfterOffline = null;
 
     const videoId = media.season && media.episode ? `${media.id}:${media.season}:${media.episode}` : media.id;
@@ -309,12 +341,32 @@
     }
   }
 
+  function renderPartyMembers(room) {
+    const box = $("party-members");
+    if (!box) return;
+    box.innerHTML = "";
+    const list = room?.participants || [];
+    box.hidden = !list.length;
+    for (const m of list) {
+      const row = document.createElement("div");
+      row.className = "stream-item";
+      const name = document.createElement("span");
+      name.textContent = m.username + (m.is_host ? " · hôte" : "");
+      const state = document.createElement("span");
+      state.className = "muted";
+      state.textContent = m.status === "buffering" ? "Chargement…" : "Prêt";
+      row.appendChild(name);
+      row.appendChild(state);
+      box.appendChild(row);
+    }
+  }
+
   function connectWs() {
-    if (ws || !session?.access_token) return;
+    if (ws || !accessToken) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws`);
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "auth", data: { access_token: session.access_token } }));
+      ws.send(JSON.stringify({ type: "auth", data: { access_token: accessToken } }));
     };
     ws.onmessage = (ev) => {
       try {
@@ -322,12 +374,14 @@
         if (msg.type === "room:state") {
           partyRoom = msg.data;
           $("party-status").textContent = `Salon ${partyRoom.code} — ${partyRoom.media?.name || ""} (${partyRoom.participants?.length || 0} membre(s))`;
+          renderPartyMembers(partyRoom);
           $("party-controls").hidden = false;
           $("party-chat-log").hidden = false;
           $("party-chat-form").hidden = false;
         } else if (msg.type === "room:left") {
           partyRoom = null;
           $("party-status").textContent = "Non connecté à une séance.";
+          renderPartyMembers(null);
           $("party-controls").hidden = true;
           $("party-chat-log").hidden = true;
           $("party-chat-form").hidden = true;
@@ -344,17 +398,30 @@
   document.querySelectorAll(".tab").forEach((b) => {
     b.addEventListener("click", () => showView(b.dataset.view));
   });
-  $("mode-login").addEventListener("click", () => { isRegister = false; $("auth-submit").textContent = "Se connecter"; });
-  $("mode-register").addEventListener("click", () => { isRegister = true; $("auth-submit").textContent = "Créer mon compte"; });
+  $("mode-login").addEventListener("click", () => {
+    isRegister = false;
+    $("auth-submit").textContent = "Se connecter";
+    $("auth-invite").hidden = true;
+  });
+  $("mode-register").addEventListener("click", () => {
+    isRegister = true;
+    $("auth-submit").textContent = "Créer mon compte";
+    $("auth-invite").hidden = false;
+  });
 
   $("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     $("auth-error").hidden = true;
     try {
       const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
+      const payload = { username: $("auth-user").value, password: $("auth-pass").value };
+      if (isRegister) {
+        const inv = $("auth-invite").value.trim();
+        if (inv) payload.invite_code = inv;
+      }
       const data = await api(endpoint, {
         method: "POST",
-        body: JSON.stringify({ username: $("auth-user").value, password: $("auth-pass").value }),
+        body: JSON.stringify(payload),
       }, false);
       saveSession({
         ...data.tokens,
@@ -415,6 +482,40 @@
   }
   hlsVideo.addEventListener("error", rememberOfflinePosition);
   hlsVideo.addEventListener("stalled", rememberOfflinePosition);
+  async function pushVideoProgress(force = false) {
+    if (!activeMedia || hlsVideo.hidden || !Number.isFinite(hlsVideo.currentTime) || hlsVideo.currentTime <= 2) return;
+    const now = Date.now();
+    if (!force && now - lastProgressPush < 15000) return;
+    lastProgressPush = now;
+    const dur = Number.isFinite(hlsVideo.duration) ? hlsVideo.duration : 0;
+    const key = activeMedia.season && activeMedia.episode
+      ? `${activeMedia.type}:${activeMedia.id}:${activeMedia.season}:${activeMedia.episode}`
+      : `${activeMedia.type}:${activeMedia.id}`;
+    try {
+      await api("/api/sync/push", {
+        method: "POST",
+        body: JSON.stringify({
+          history: [{
+            item_key: key,
+            media_id: activeMedia.id,
+            media_type: activeMedia.type || "movie",
+            season: activeMedia.season ?? null,
+            episode: activeMedia.episode ?? null,
+            name: activeMedia.title || activeMedia.id,
+            position_secs: hlsVideo.currentTime,
+            duration_secs: dur,
+            watched: dur > 30 && hlsVideo.currentTime / dur >= 0.9,
+            dismissed: false,
+            deleted: false,
+            updated_at: now,
+          }],
+        }),
+      });
+    } catch {}
+  }
+  hlsVideo.addEventListener("timeupdate", () => { pushVideoProgress(false); });
+  hlsVideo.addEventListener("pause", () => { pushVideoProgress(true); });
+  hlsVideo.addEventListener("ended", () => { pushVideoProgress(true); });
   window.addEventListener("online", () => {
     if (hlsVideo.hidden || !activeStreamUrl || resumeAfterOffline === null) return;
     const targetTime = resumeAfterOffline;

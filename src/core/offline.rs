@@ -78,6 +78,42 @@ pub struct OfflineDownload {
     pub downloaded_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub percent: u8,
+    pub bytes_per_sec: u64,
+    pub eta_secs: Option<u64>,
+    pub resumed: bool,
+}
+
+pub fn format_download_status(p: &DownloadProgress) -> String {
+    let prefix = if p.resumed {
+        "Reprise…"
+    } else {
+        "Téléchargement"
+    };
+    let mut parts = vec![format!("{prefix} {} %", p.percent)];
+    if p.bytes_per_sec > 0 {
+        let mbps = p.bytes_per_sec as f64 / (1024.0 * 1024.0);
+        if mbps >= 1.0 {
+            parts.push(format!("{mbps:.1} Mo/s"));
+        } else {
+            parts.push(format!(
+                "{:.0} Ko/s",
+                (p.bytes_per_sec as f64 / 1024.0).max(1.0)
+            ));
+        }
+    }
+    if let Some(eta) = p.eta_secs {
+        if eta >= 60 {
+            parts.push(format!("~{} min {:02} s", eta / 60, eta % 60));
+        } else {
+            parts.push(format!("~{eta} s"));
+        }
+    }
+    format!("{}…", parts.join(" · "))
+}
+
 pub struct OfflineMeta {
     pub media_id: String,
     pub media_type: String,
@@ -288,6 +324,90 @@ impl OfflineStore {
         fs::rename(&tmp, index_path(&self.data_dir))
             .map_err(|e| format!("Sauvegarde index hors-ligne : {e}"))
     }
+
+    /// Removes unindexed files and stale `.part` leftovers from `offline/`.
+    /// When `include_recent_parts` is `false`, `.part` files modified within 24 h are kept for Range resume.
+    pub fn prune_orphans(&self, include_recent_parts: bool) -> usize {
+        let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let dir = offline_dir(&self.data_dir);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut keep = std::collections::HashSet::new();
+        keep.insert("index.json".to_string());
+        keep.insert("index.json.tmp".to_string());
+        for entry in &self.entries {
+            if let Some(name) = Path::new(&entry.file_path).file_name() {
+                keep.insert(name.to_string_lossy().into_owned());
+            }
+            for sub in &entry.subtitle_paths {
+                if let Some(name) = Path::new(sub).file_name() {
+                    keep.insert(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let active_stems: Vec<String> = active_downloads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .map(|k| {
+                let s: String = k
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .take(80)
+                    .collect();
+                if s.is_empty() {
+                    "media".to_string()
+                } else {
+                    s
+                }
+            })
+            .collect();
+
+        let now = std::time::SystemTime::now();
+        let max_part_age = Duration::from_secs(24 * 3600);
+        let mut removed = 0usize;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if keep.contains(&name) {
+                continue;
+            }
+            if name.ends_with(".part") {
+                let stem_active = active_stems
+                    .iter()
+                    .any(|stem| name.starts_with(&format!("{stem}.")));
+                if stem_active {
+                    continue;
+                }
+                if !include_recent_parts {
+                    let is_recent = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|mt| now.duration_since(mt).ok())
+                        .is_some_and(|age| age < max_part_age);
+                    if is_recent {
+                        continue;
+                    }
+                }
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
 }
 
 fn is_redirect_status(status: StatusCode) -> bool {
@@ -305,6 +425,7 @@ async fn get_following_safe_redirects(
     client: &reqwest::Client,
     start_url: &str,
     headers: Option<&HashMap<String, String>>,
+    range_from: Option<u64>,
 ) -> Result<(Url, reqwest::Response), String> {
     let mut current = validate_http_url(start_url)?;
     let mut req_headers = HeaderMap::new();
@@ -318,6 +439,11 @@ async fn get_following_safe_redirects(
                     req_headers.insert(name, val);
                 }
             }
+        }
+    }
+    if let Some(offset) = range_from.filter(|&o| o > 0) {
+        if let Ok(val) = HeaderValue::from_str(&format!("bytes={offset}-")) {
+            req_headers.insert(reqwest::header::RANGE, val);
         }
     }
 
@@ -354,6 +480,9 @@ async fn get_following_safe_redirects(
             current = next;
             continue;
         }
+        if status == StatusCode::RANGE_NOT_SATISFIABLE && range_from.is_some() {
+            return Ok((current, res));
+        }
         let res = res.error_for_status().map_err(|e| {
             scrub_secrets_from_text(&format!("Téléchargement impossible : {e}"), start_url)
         })?;
@@ -370,7 +499,8 @@ async fn download_subtitles_best_effort(
 ) -> Vec<String> {
     let mut saved = Vec::new();
     for (idx, sub) in subtitles.iter().take(MAX_OFFLINE_SUBTITLES).enumerate() {
-        let Ok((_, mut res)) = get_following_safe_redirects(client, &sub.url, None).await else {
+        let Ok((_, mut res)) = get_following_safe_redirects(client, &sub.url, None, None).await
+        else {
             continue;
         };
         if res
@@ -400,6 +530,7 @@ async fn download_subtitles_best_effort(
     saved
 }
 
+#[allow(dead_code)]
 pub async fn download_to_offline(
     data_dir: &Path,
     meta: OfflineMeta,
@@ -407,6 +538,20 @@ pub async fn download_to_offline(
     headers: Option<&HashMap<String, String>>,
     subtitles: &[MpvExternalSubtitle],
     on_progress: impl Fn(u8) + Send + 'static,
+) -> Result<OfflineDownload, String> {
+    download_to_offline_detailed(data_dir, meta, resolved_url, headers, subtitles, move |p| {
+        on_progress(p.percent)
+    })
+    .await
+}
+
+pub async fn download_to_offline_detailed(
+    data_dir: &Path,
+    meta: OfflineMeta,
+    resolved_url: &str,
+    headers: Option<&HashMap<String, String>>,
+    subtitles: &[MpvExternalSubtitle],
+    on_progress: impl Fn(DownloadProgress) + Send + 'static,
 ) -> Result<OfflineDownload, String> {
     download_to_offline_with_limit(
         data_dir,
@@ -427,7 +572,7 @@ async fn download_to_offline_with_limit(
     headers: Option<&HashMap<String, String>>,
     subtitles: &[MpvExternalSubtitle],
     max_bytes: u64,
-    on_progress: impl Fn(u8) + Send + 'static,
+    on_progress: impl Fn(DownloadProgress) + Send + 'static,
 ) -> Result<OfflineDownload, String> {
     validate_http_url(resolved_url)?;
     let dir = offline_dir(data_dir);
@@ -460,23 +605,56 @@ async fn download_to_offline_with_limit(
         .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let (_, mut res) = get_following_safe_redirects(&client, resolved_url, headers).await?;
 
-    let total = res.content_length().unwrap_or(0);
+    let existing_bytes = fs::metadata(&part_path)
+        .ok()
+        .map(|m| m.len())
+        .filter(|&len| len > 0 && len < max_bytes);
+
+    let (_, first_res) =
+        get_following_safe_redirects(&client, resolved_url, headers, existing_bytes).await?;
+    let mut res = if first_res.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = fs::remove_file(&part_path);
+        get_following_safe_redirects(&client, resolved_url, headers, None)
+            .await?
+            .1
+    } else {
+        first_res
+    };
+
+    let resumed = existing_bytes.is_some() && res.status() == StatusCode::PARTIAL_CONTENT;
+    let start_offset = if resumed {
+        existing_bytes.unwrap_or(0)
+    } else {
+        0
+    };
+    let total = start_offset.saturating_add(res.content_length().unwrap_or(0));
     if total > max_bytes {
         return Err("Fichier hors-ligne trop volumineux.".into());
     }
-    let mut file = create_private_file(&part_path)?;
-    let mut written = 0u64;
+
+    let mut file = if resumed {
+        let mut opts = OpenOptions::new();
+        opts.write(true).append(true);
+        opts.open(&part_path)
+            .map_err(|e| format!("Reprise du fichier temporaire échouée : {e}"))?
+    } else {
+        create_private_file(&part_path)?
+    };
+    crate::platform::permissions::restrict_private_file(&part_path);
+
+    let mut written = start_offset;
+    let mut session_bytes = 0u64;
+    let started_at = std::time::Instant::now();
     let mut last_pct = 255u8;
 
     while let Some(chunk) = match res.chunk().await {
         Ok(c) => c,
         Err(e) => {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
+            // Keep `.part` on network interruption so the next attempt can resume via HTTP Range.
+            let _ = file.flush();
             return Err(scrub_secrets_from_text(
-                &format!("Erreur réseau pendant le téléchargement : {e}"),
+                &format!("Erreur réseau pendant le téléchargement (reprise possible) : {e}"),
                 resolved_url,
             ));
         }
@@ -486,7 +664,9 @@ async fn download_to_offline_with_limit(
             let _ = fs::remove_file(&part_path);
             return Err("Téléchargement annulé.".into());
         }
-        written = written.saturating_add(chunk.len() as u64);
+        let chunk_len = chunk.len() as u64;
+        written = written.saturating_add(chunk_len);
+        session_bytes = session_bytes.saturating_add(chunk_len);
         if written > max_bytes {
             drop(file);
             let _ = fs::remove_file(&part_path);
@@ -503,7 +683,23 @@ async fn download_to_offline_with_limit(
                 && (pct == 100 || last_pct == 255 || pct.saturating_sub(last_pct) >= 2)
             {
                 last_pct = pct;
-                on_progress(pct);
+                let elapsed = started_at.elapsed().as_secs_f64();
+                let bytes_per_sec = if elapsed > 0.05 {
+                    (session_bytes as f64 / elapsed).round() as u64
+                } else {
+                    0
+                };
+                let eta_secs = if bytes_per_sec > 0 && total > written {
+                    Some((total - written) / bytes_per_sec)
+                } else {
+                    None
+                };
+                on_progress(DownloadProgress {
+                    percent: pct,
+                    bytes_per_sec,
+                    eta_secs,
+                    resumed,
+                });
             }
         }
     }
@@ -652,6 +848,138 @@ mod tests {
         let url = format!("http://{addr}/big.mp4");
         let res = download_to_offline_with_limit(&tmp, meta, &url, None, &[], 512, |_| {}).await;
         assert!(res.is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn download_resumes_with_http_range_206() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-offline-range-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dir = offline_dir(&tmp);
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("tt777.mp4.part");
+        fs::write(&part, b"hello").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert!(req.contains("range: bytes=5-"));
+                let body = b"-world";
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-10/11\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+        let meta = OfflineMeta {
+            media_id: "tt777".into(),
+            media_type: "movie".into(),
+            title: "Range".into(),
+            poster: None,
+            season: None,
+            episode: None,
+        };
+        let url = format!("http://{addr}/video.mp4");
+        let entry = download_to_offline_with_limit(&tmp, meta, &url, None, &[], 1024, |_| {})
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(entry.size_bytes, 11);
+        assert_eq!(fs::read(&entry.file_path).unwrap(), b"hello-world");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn download_restarts_cleanly_when_server_ignores_range() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-offline-200-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dir = offline_dir(&tmp);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tt778.mp4.part"), b"stale").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let body = b"fresh-data";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+        let meta = OfflineMeta {
+            media_id: "tt778".into(),
+            media_type: "movie".into(),
+            title: "Fresh".into(),
+            poster: None,
+            season: None,
+            episode: None,
+        };
+        let url = format!("http://{addr}/video.mp4");
+        let entry = download_to_offline_with_limit(&tmp, meta, &url, None, &[], 1024, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(entry.size_bytes, 10);
+        assert_eq!(fs::read(&entry.file_path).unwrap(), b"fresh-data");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prune_orphans_keeps_indexed_and_recent_parts() {
+        let tmp = std::env::temp_dir().join(format!(
+            "watchr-offline-prune-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dir = offline_dir(&tmp);
+        fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("tt100.mkv");
+        let orphan = dir.join("stray.mkv");
+        let recent_part = dir.join("tt200.mkv.part");
+        fs::write(&kept, b"ok").unwrap();
+        fs::write(&orphan, b"junk").unwrap();
+        fs::write(&recent_part, b"partial").unwrap();
+
+        let mut store = OfflineStore::open(&tmp);
+        store
+            .upsert(OfflineDownload {
+                key: "tt100".into(),
+                media_id: "tt100".into(),
+                media_type: "movie".into(),
+                title: "Keep".into(),
+                poster: None,
+                season: None,
+                episode: None,
+                file_path: kept.to_string_lossy().into_owned(),
+                subtitle_paths: Vec::new(),
+                size_bytes: 2,
+                downloaded_at: Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+
+        assert_eq!(store.prune_orphans(false), 1);
+        assert!(kept.exists());
+        assert!(!orphan.exists());
+        assert!(recent_part.exists());
+
+        assert_eq!(store.prune_orphans(true), 1);
+        assert!(!recent_part.exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

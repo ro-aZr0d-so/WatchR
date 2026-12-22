@@ -91,6 +91,7 @@ export component PlayerView inherits Rectangle {
     in-out property <bool> tracks-panel-open: false;
     in-out property <bool> streams-panel-open: false;
     in-out property <bool> party-panel-open: false;
+    in-out property <bool> stats-overlay-open: false;
     in property <bool> server-connected: false;
     in property <[FriendItemData]> friends;
     callback invite-friend(int);
@@ -216,8 +217,32 @@ export component PlayerView inherits Rectangle {
                 root.adjust("audio-cycle", 0);
                 return accept;
             }
+            if event.modifiers.shift && (event.text == "S" || event.text == "s") {
+                root.adjust("screenshot", 0);
+                return accept;
+            }
             if event.text == "s" || event.text == "S" {
                 root.adjust("sub-cycle", 0);
+                return accept;
+            }
+            if event.text == "c" || event.text == "C" {
+                root.adjust("aspect-cycle", 0);
+                return accept;
+            }
+            if event.text == "v" || event.text == "V" {
+                root.adjust("night-audio", 0);
+                return accept;
+            }
+            if event.text == "d" || event.text == "D" {
+                root.stats-overlay-open = !root.stats-overlay-open;
+                return accept;
+            }
+            if event.text == "[" || event.text == Key.PageUp {
+                root.adjust("chapter-prev", 0);
+                return accept;
+            }
+            if event.text == "]" || event.text == Key.PageDown {
+                root.adjust("chapter-next", 0);
                 return accept;
             }
             if event.text == "z" || event.text == "Z" {
@@ -342,16 +367,24 @@ export component PlayerView inherits Rectangle {
                 padding-top: 6px;
                 alignment: start;
                 WatchrButton { label: "Fermer"; clicked => { root.close-player(); } }
+                if root.state.next-fallback-index >= 0: WatchrButton {
+                    label: "Source suivante";
+                    primary: true;
+                    clicked => {
+                        root.adjust("fallback-stream", root.state.next-fallback-index);
+                        root.wake();
+                    }
+                }
                 if root.streams.length > 0: WatchrButton {
                     label: "Changer de source";
-                    primary: true;
+                    primary: root.state.next-fallback-index < 0;
                     clicked => {
                         root.tracks-panel-open = false;
                         root.streams-panel-open = true;
                         root.wake();
                     }
                 }
-                WatchrButton { label: "mpv externe"; primary: root.streams.length == 0; clicked => { root.open-external-mpv(); } }
+                WatchrButton { label: "mpv externe"; primary: root.streams.length == 0 && root.state.next-fallback-index < 0; clicked => { root.open-external-mpv(); } }
             }
         }
     }
@@ -394,8 +427,10 @@ export component PlayerView inherits Rectangle {
                     font-weight: 700;
                     overflow: elide;
                 }
-                if root.state.tech-summary != "": Text {
-                    text: root.state.tech-summary;
+                if root.state.tech-summary != "" || root.state.current-chapter != "": Text {
+                    text: root.state.current-chapter != ""
+                        ? (root.state.current-chapter + (root.state.tech-summary != "" ? " · " + root.state.tech-summary : ""))
+                        : root.state.tech-summary;
                     color: Theme.text-secondary;
                     font-size: 12px;
                     overflow: elide;
@@ -422,6 +457,18 @@ export component PlayerView inherits Rectangle {
                 }
             }
 
+            if root.state.has-chapters: HudButton {
+                size: root.compact ? 34px : 40px;
+                text: "«";
+                label: "Chapitre précédent";
+                clicked => { root.adjust("chapter-prev", 0); }
+            }
+            if root.state.has-chapters: HudButton {
+                size: root.compact ? 34px : 40px;
+                text: "»";
+                label: "Chapitre suivant";
+                clicked => { root.adjust("chapter-next", 0); }
+            }
             HudButton {
                 size: root.compact ? 38px : 44px;
                 text: "mpv";
@@ -621,6 +668,27 @@ export component PlayerView inherits Rectangle {
         }
     }
 
+    // Stats for Nerds overlay (toggled with D or from the Tracks panel)
+    if root.stats-overlay-open && root.state.stats-detail != "": Rectangle {
+        x: 20px;
+        y: root.hud-visible ? (root.compact ? 96px : 112px) : 20px;
+        width: Math.min(340px, parent.width - 40px);
+        height: stats-txt.preferred-height + 24px;
+        border-radius: Theme.radius-md;
+        background: #0e131dd9;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        stats-txt := Text {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            text: root.state.stats-detail;
+            color: #e2e8f0;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+
     // Reactions and chat lines float over the video, even with the HUD hidden.
     if root.party-flash != "" && !root.party-panel-open: Rectangle {
         x: 24px;
@@ -734,6 +802,63 @@ export component PlayerView inherits Rectangle {
                                 sub-path-input.text = "";
                             }
                         }
+                    }
+                }
+
+                Rectangle { height: 12px; }
+                Text { text: "VIDÉO & AUDIO"; color: Theme.text-muted; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Décalage audio : " + (Math.round(root.state.audio-delay * 10) / 10) + " s";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    HudButton { size: 32px; text: "-0.1"; label: "Avancer l'audio"; clicked => { root.adjust("audio-delay", -0.1); } }
+                    HudButton { size: 32px; text: "+0.1"; label: "Retarder l'audio"; clicked => { root.adjust("audio-delay", 0.1); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Position ST : " + root.state.sub-pos + " %";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    HudButton { size: 32px; text: "↑"; label: "Monter les sous-titres"; clicked => { root.adjust("sub-pos", -2); } }
+                    HudButton { size: 32px; text: "↓"; label: "Descendre les sous-titres"; clicked => { root.adjust("sub-pos", 2); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    WatchrButton {
+                        horizontal-stretch: 1;
+                        label: "Ratio : " + root.state.aspect-mode;
+                        clicked => { root.adjust("aspect-cycle", 0); }
+                    }
+                    WatchrButton {
+                        horizontal-stretch: 1;
+                        primary: root.state.night-audio;
+                        label: root.state.night-audio ? "Nuit : ON" : "Nuit : OFF";
+                        clicked => { root.adjust("night-audio", 0); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    WatchrButton {
+                        horizontal-stretch: 1;
+                        label: "Capture (Shift+S)";
+                        clicked => { root.adjust("screenshot", 0); }
+                    }
+                    WatchrButton {
+                        horizontal-stretch: 1;
+                        primary: root.stats-overlay-open;
+                        label: "Stats (D)";
+                        clicked => { root.stats-overlay-open = !root.stats-overlay-open; }
                     }
                 }
             }

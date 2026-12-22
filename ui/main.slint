@@ -369,6 +369,11 @@ export component MainWindow inherits Window {
                 root.sidebar-expanded = !root.sidebar-expanded;
                 return accept;
             }
+            if !root.player-open && event.modifiers.control && (event.text == "k" || event.text == "K") {
+                root.explore-query = "";
+                root.navigate("explore");
+                return accept;
+            }
             if !root.player-open && event.text == Key.F11 {
                 root.player-toggle-fullscreen();
                 return accept;
@@ -697,6 +702,11 @@ export component MainWindow inherits Window {
                             refresh-streams => { root.detail-refresh-streams(); }
                             dismiss-stream-error => { root.detail-dismiss-stream-error(); }
                             filter-streams(q, l, s) => { root.detail-filter-streams(q, l, s); }
+                            search-person(name) => {
+                                root.explore-query = name;
+                                root.navigate("explore");
+                                root.explore-search-changed(name);
+                            }
                         }
 
                         if root.current-page == "addons" && root.server.can-manage-addons: AddonsView {

@@ -289,6 +289,7 @@ pub fn addon_to_item(addon: &LocalInstalledAddon) -> AddonItemData {
         is_default: addon.is_default,
         has_secret: addon.has_secret_config.unwrap_or(false),
         masked_label: addon.masked_label.as_deref().unwrap_or("").into(),
+        health_label: "".into(),
     }
 }
 
@@ -311,6 +312,12 @@ pub fn skip_segment(
         .any(|k| title.contains(k))
     {
         "Passer le récap"
+    } else if ["outro", "credits", "générique de fin", "ending"]
+        .iter()
+        .any(|k| title.contains(k))
+        || title.trim() == "ed"
+    {
+        "Passer le générique"
     } else {
         return None;
     };
@@ -319,10 +326,61 @@ pub fn skip_segment(
     (end - time_pos > 2.0).then_some((label, end))
 }
 
+pub fn active_chapter_title(chapters: &[MpvChapter], time_pos: f64) -> String {
+    let Some(idx) = chapters.iter().rposition(|c| c.time <= time_pos + 0.25) else {
+        return String::new();
+    };
+    chapters[idx].title.trim().to_string()
+}
+
+pub fn build_stats_detail(state: &MpvPlaybackState) -> String {
+    let mut lines = Vec::new();
+    if let (Some(w), Some(h)) = (state.video_width, state.video_height) {
+        let fps = state
+            .video_fps
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| format!(" @ {f:.2} fps"))
+            .unwrap_or_default();
+        lines.push(format!("Vidéo : {w}×{h}{fps}"));
+    }
+    if let Some(ref vc) = state.video_codec {
+        let hw = state
+            .hwdec_current
+            .as_deref()
+            .filter(|h| !h.is_empty() && *h != "no")
+            .unwrap_or("software");
+        lines.push(format!("Codec : {} ({hw})", vc.to_uppercase()));
+    }
+    if let Some(kbps) = state.video_bitrate_kbps {
+        let label = if kbps >= 1000 {
+            format!("{:.1} Mb/s", kbps as f64 / 1000.0)
+        } else {
+            format!("{kbps} kb/s")
+        };
+        lines.push(format!("Débit : {label}"));
+    }
+    if let Some(ref ac) = state.audio_codec {
+        let night = if state.night_audio { " · Nuit ON" } else { "" };
+        lines.push(format!("Audio : {}{night}", ac.to_uppercase()));
+    }
+    lines.push(format!(
+        "Buffer : {:.0} s · Dropped : {} · Ratio : {}",
+        state.buffered_time.max(0.0),
+        state.dropped_frames,
+        state.aspect_mode
+    ));
+    lines.push(format!(
+        "Vitesse : {:.2}x · Audio Δ {:.1}s · ST Δ {:.1}s",
+        state.speed, state.audio_delay, state.sub_delay
+    ));
+    lines.join("\n")
+}
+
 pub fn playback_state_to_ui(
     state: &MpvPlaybackState,
     has_next_episode: bool,
     next_episode_label: &str,
+    next_fallback_index: i32,
 ) -> PlayerStateData {
     let ratio = if state.duration > 0.5 {
         (state.time_pos / state.duration).clamp(0.0, 1.0) as f32
@@ -434,7 +492,15 @@ pub fn playback_state_to_ui(
         muted: state.muted,
         speed: state.speed as f32,
         sub_delay: state.sub_delay as f32,
+        audio_delay: state.audio_delay as f32,
         sub_scale: state.sub_scale as f32,
+        sub_pos: state.sub_pos as i32,
+        aspect_mode: state.aspect_mode.as_str().into(),
+        night_audio: state.night_audio,
+        current_chapter: active_chapter_title(&state.chapters, state.time_pos).into(),
+        stats_detail: build_stats_detail(state).into(),
+        has_chapters: !state.chapters.is_empty(),
+        next_fallback_index,
         tech_summary: tech_parts.join(" · ").into(),
         error: state.error.as_deref().unwrap_or("").into(),
         install_hint: state.install_hint.as_deref().unwrap_or("").into(),
@@ -465,7 +531,12 @@ pub fn settings_to_ui(
         subtitle_pos: settings.subtitle_pos as i32,
         buffer_profile: settings.buffer_profile.as_str().into(),
         auto_play_next_episode: settings.auto_play_next_episode,
+        auto_skip_intro: settings.auto_skip_intro,
         respect_addon_order: settings.respect_addon_order,
+        max_stream_size_gb: settings.max_stream_size_gb as i32,
+        exclude_hdr: settings.exclude_hdr,
+        exclude_cam: settings.exclude_cam,
+        oled_theme: settings.oled_theme,
         hardware_decoding: settings.hardware_decoding.as_str().into(),
         hdr_tone_mapping: settings.hdr_tone_mapping,
         desktop_notifications: settings.desktop_notifications,

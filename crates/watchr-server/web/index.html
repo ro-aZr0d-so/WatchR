@@ -33,6 +33,7 @@
       <form id="auth-form" class="stack">
         <input id="auth-user" type="text" autocomplete="username" placeholder="Nom d'utilisateur" required>
         <input id="auth-pass" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+        <input id="auth-invite" type="text" autocomplete="off" placeholder="Code d'invitation (si requis)" hidden>
         <button type="submit" class="btn primary" id="auth-submit">Connexion</button>
       </form>
       <p id="auth-error" class="error" hidden></p>
@@ -51,6 +52,11 @@
     <section id="view-discover" class="stack" hidden>
       <form id="search-form" class="row">
         <input id="search-input" type="search" placeholder="Rechercher un film ou une série…">
+        <select id="search-type">
+          <option value="all">Tout</option>
+          <option value="movie">Films</option>
+          <option value="series">Séries</option>
+        </select>
         <button type="submit" class="btn primary">Chercher</button>
       </form>
       <p id="discover-status" class="muted"></p>
@@ -73,6 +79,7 @@
           <button type="submit" class="btn primary">Rejoindre</button>
         </form>
         <p id="party-status" class="muted">Non connecté à une séance.</p>
+        <div id="party-members" class="stack" hidden></div>
         <div id="party-controls" class="row" hidden>
           <button type="button" id="party-play" class="btn small">Lecture</button>
           <button type="button" id="party-pause" class="btn small">Pause</button>

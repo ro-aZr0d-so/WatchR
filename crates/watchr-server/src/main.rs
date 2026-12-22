@@ -58,13 +58,28 @@ async fn purge_expired_tokens(pool: sqlx::SqlitePool) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tick.tick().await;
-        if let Err(err) = sqlx::query("DELETE FROM refresh_tokens WHERE expires_at < ?1")
-            .bind(now_ms())
-            .execute(&pool)
-            .await
+        let now = now_ms();
+        let revoked_cutoff = now.saturating_sub(7 * 86_400 * 1000);
+        let tombstone_cutoff = now.saturating_sub(90 * 86_400 * 1000);
+        if let Err(err) = sqlx::query(
+            "DELETE FROM refresh_tokens
+             WHERE expires_at < ?1 OR (revoked_at IS NOT NULL AND revoked_at < ?2)",
+        )
+        .bind(now)
+        .bind(revoked_cutoff)
+        .execute(&pool)
+        .await
         {
             tracing::warn!(error = %err, "refresh token purge failed");
         }
+        let _ = sqlx::query("DELETE FROM watch_history WHERE deleted = 1 AND updated_at < ?1")
+            .bind(tombstone_cutoff)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM watchlist WHERE deleted = 1 AND updated_at < ?1")
+            .bind(tombstone_cutoff)
+            .execute(&pool)
+            .await;
     }
 }
 

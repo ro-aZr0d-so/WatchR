@@ -206,6 +206,61 @@ impl AppController {
                         let scale = clamp_sub_scale(state.sub_scale + value);
                         rt.spawn_blocking(move || p2.set_sub_scale(scale));
                     }
+                    "audio-delay" => {
+                        let delay = state.audio_delay + value;
+                        rt.spawn_blocking(move || p2.set_audio_delay(delay));
+                    }
+                    "sub-pos" => {
+                        let next = state.sub_pos + value.round() as i64;
+                        rt.spawn_blocking(move || p2.set_sub_pos(next));
+                    }
+                    "aspect-cycle" => {
+                        let c = Arc::clone(&ctrl);
+                        rt.spawn_blocking(move || {
+                            let (mode, res) = p2.cycle_aspect_ratio();
+                            if res.ok {
+                                c.show_toast(format!("Format vidéo : {mode}"));
+                            }
+                        });
+                    }
+                    "night-audio" => {
+                        let c = Arc::clone(&ctrl);
+                        rt.spawn_blocking(move || {
+                            let (on, res) = p2.toggle_night_audio();
+                            if res.ok {
+                                c.show_toast(if on {
+                                    "Mode nuit audio activé (dialogues renforcés)."
+                                } else {
+                                    "Mode nuit audio désactivé."
+                                });
+                            }
+                        });
+                    }
+                    "screenshot" => {
+                        let c = Arc::clone(&ctrl);
+                        rt.spawn_blocking(move || match p2.take_screenshot() {
+                            Ok(path) => c.show_toast(format!("Capture enregistrée : {path}")),
+                            Err(err) => c.show_toast(err),
+                        });
+                    }
+                    "chapter-prev" | "chapter-next" => {
+                        if !ctrl.party_allows_local_control() {
+                            return;
+                        }
+                        let delta = if action == "chapter-next" { 1 } else { -1 };
+                        let c = Arc::clone(&ctrl);
+                        rt.spawn_blocking(move || {
+                            if let (Some(target), _) = p2.seek_chapter(delta) {
+                                c.party_after_local(ClientEvent::Seek {
+                                    position_secs: target,
+                                });
+                            }
+                        });
+                    }
+                    "fallback-stream" if value >= 0.0 => {
+                        let resume = (state.time_pos > 5.0).then_some(state.time_pos);
+                        ctrl.launch_stream_index(value as usize, resume, true);
+                    }
                     _ => {}
                 }
             });

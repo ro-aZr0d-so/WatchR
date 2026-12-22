@@ -288,6 +288,20 @@ impl AndroidMediaBackend {
                 }
             }
         }
+        let offline_dir = crate::core::offline::default_offline_data_dir();
+        for local_sub in crate::player::helpers::validated_offline_subtitle_paths(
+            &offline_dir,
+            &req.local_subtitles,
+        )
+        .into_iter()
+        .take(3)
+        {
+            clean_subs.push(serde_json::json!({
+                "url": local_sub.to_string_lossy(),
+                "lang": "",
+                "title": "Hors-ligne",
+            }));
+        }
         let _headers_json = serde_json::to_string(&clean_headers).unwrap_or_else(|_| "{}".into());
         let _subs_json = serde_json::to_string(&clean_subs).unwrap_or_else(|_| "[]".into());
         let _buffer_profile = req.buffer_profile.as_deref().unwrap_or("travel");

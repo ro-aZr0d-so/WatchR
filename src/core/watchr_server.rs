@@ -183,6 +183,7 @@ impl ServerApi {
         let body = RegisterRequest {
             username: username.into(),
             password: password.into(),
+            invite_code: None,
         };
         self.send(self.http.post(self.url("/api/auth/register")).json(&body))
             .await

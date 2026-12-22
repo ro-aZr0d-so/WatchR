@@ -386,19 +386,18 @@ impl AppController {
                         season,
                         episode,
                     };
-                    let res = crate::core::offline::download_to_offline(
+                    let res = crate::core::offline::download_to_offline_detailed(
                         &data_dir,
                         meta,
                         &resolved.url,
                         (!resolved.headers.is_empty()).then_some(&resolved.headers),
                         &subtitles,
-                        move |pct| {
+                        move |progress| {
+                            let label = crate::core::offline::format_download_status(&progress);
                             let w = w_prog.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w.upgrade() {
-                                    ui.set_detail_offline_status(
-                                        format!("Téléchargement {pct} %…").into(),
-                                    );
+                                    ui.set_detail_offline_status(label.into());
                                 }
                             });
                         },
@@ -480,6 +479,9 @@ impl AppController {
                         next_episode: None,
                         last_saved_at: std::time::Instant::now(),
                         last_scrobble_paused: None,
+                        auto_skipped_target: None,
+                        next_ep_prefetched: false,
+                        active_stream_index: None,
                     });
                 }
                 let weak = ctrl.ui_weak.clone();
@@ -496,6 +498,7 @@ impl AppController {
                             },
                             false,
                             "",
+                            -1,
                         );
                         ui.set_player_state(ps);
                     }

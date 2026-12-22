@@ -71,6 +71,42 @@ async fn load_existing(
     Ok(Some(account(base, uuid, password, manifest)))
 }
 
+fn is_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+async fn reject_metadata_target(base: &str) -> AppResult<()> {
+    let parsed = reqwest::Url::parse(base).map_err(|_| AppError::Internal)?;
+    let Some(host) = parsed.host_str() else {
+        return Err(AppError::Internal);
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "metadata.google.internal" || lower == "metadata" {
+        tracing::warn!(host = %host, "blocked AIOStreams metadata hostname");
+        return Err(AppError::Internal);
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_metadata_ip(ip) {
+            tracing::warn!(%ip, "blocked AIOStreams link-local metadata IP");
+            return Err(AppError::Internal);
+        }
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+        for addr in addrs {
+            if is_metadata_ip(addr.ip()) {
+                tracing::warn!(host = %host, ip = %addr.ip(), "blocked AIOStreams DNS resolving to metadata IP");
+                return Err(AppError::Internal);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The user's account, created on first call. `None` when no instance is configured.
 pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStreamsAccount>> {
     let Some(base) = state.cfg.aiostreams_url.as_deref() else {
@@ -86,6 +122,7 @@ pub async fn ensure(state: &AppState, user_id: i64) -> AppResult<Option<AioStrea
     if let Some(acc) = load_existing(state, user_id, base).await? {
         return Ok(Some(acc));
     }
+    reject_metadata_target(base).await?;
 
     let password = hex(&random_bytes::<16>().map_err(|_| AppError::Internal)?);
     let config: serde_json::Value =

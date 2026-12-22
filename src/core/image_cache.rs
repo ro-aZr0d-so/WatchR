@@ -1,5 +1,6 @@
 use image::imageops::FilterType;
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -41,11 +42,17 @@ pub struct DecodedImage {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Default)]
+struct MemCache {
+    entries: HashMap<String, Arc<DecodedImage>>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
 pub struct ImageCache {
     client: reqwest::Client,
     disk_dir: PathBuf,
-    mem: Mutex<HashMap<String, Arc<DecodedImage>>>,
-    order: Mutex<Vec<String>>,
+    mem: Mutex<MemCache>,
     in_flight: InFlightMap,
     max_entries: usize,
     max_mem_bytes: usize,
@@ -71,8 +78,7 @@ impl ImageCache {
         Arc::new(Self {
             client,
             disk_dir,
-            mem: Mutex::new(HashMap::new()),
-            order: Mutex::new(Vec::new()),
+            mem: Mutex::new(MemCache::default()),
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             max_entries: 260,
             max_mem_bytes: MAX_MEM_CACHE_BYTES,
@@ -85,8 +91,18 @@ impl ImageCache {
         format!("{max_w}x{max_h}:{url}")
     }
 
-    /// Disk files store undecoded source bytes keyed by URL alone so different target sizes share one download.
+    /// Disk files store undecoded source bytes keyed by SHA-256(url) so different target sizes share one download.
     fn disk_path(&self, url: &str) -> PathBuf {
+        let digest = Sha256::digest(url.as_bytes());
+        let mut hex = String::with_capacity(32);
+        for b in &digest[..16] {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        self.disk_dir.join(format!("{hex}.img"))
+    }
+
+    fn legacy_disk_path(&self, url: &str) -> PathBuf {
         let mut h: u64 = 0xcbf29ce484222325;
         for b in url.as_bytes() {
             h ^= *b as u64;
@@ -96,31 +112,33 @@ impl ImageCache {
     }
 
     async fn mem_get_lru(&self, key: &str) -> Option<Arc<DecodedImage>> {
-        let mem = self.mem.lock().await;
-        let hit = mem.get(key).cloned()?;
-        let mut order = self.order.lock().await;
-        if let Some(pos) = order.iter().position(|k| k == key) {
-            let k = order.remove(pos);
-            order.push(k);
+        let mut mem = self.mem.lock().await;
+        let hit = mem.entries.get(key).cloned()?;
+        if let Some(pos) = mem.order.iter().position(|k| k == key) {
+            if let Some(k) = mem.order.remove(pos) {
+                mem.order.push_back(k);
+            }
         }
         Some(hit)
     }
 
     async fn mem_insert_lru(&self, key: String, img: Arc<DecodedImage>) {
         let mut mem = self.mem.lock().await;
-        let mut order = self.order.lock().await;
-        if let Some(pos) = order.iter().position(|k| k == &key) {
-            order.remove(pos);
+        if let Some(pos) = mem.order.iter().position(|k| k == &key) {
+            mem.order.remove(pos);
         }
-        order.push(key.clone());
-        mem.insert(key, img);
-        let mut total_bytes: usize = mem.values().map(|v| v.rgba.len()).sum();
-        while (order.len() > self.max_entries || total_bytes > self.max_mem_bytes)
-            && !order.is_empty()
+        if let Some(old) = mem.entries.insert(key.clone(), Arc::clone(&img)) {
+            mem.total_bytes = mem.total_bytes.saturating_sub(old.rgba.len());
+        }
+        mem.total_bytes = mem.total_bytes.saturating_add(img.rgba.len());
+        mem.order.push_back(key);
+        while (mem.order.len() > self.max_entries || mem.total_bytes > self.max_mem_bytes)
+            && !mem.order.is_empty()
         {
-            let oldest = order.remove(0);
-            if let Some(evicted) = mem.remove(&oldest) {
-                total_bytes = total_bytes.saturating_sub(evicted.rgba.len());
+            if let Some(oldest) = mem.order.pop_front() {
+                if let Some(evicted) = mem.entries.remove(&oldest) {
+                    mem.total_bytes = mem.total_bytes.saturating_sub(evicted.rgba.len());
+                }
             }
         }
     }
@@ -194,9 +212,12 @@ impl ImageCache {
 
     async fn load_and_decode(&self, url: &str, max_w: u32, max_h: u32) -> Option<DecodedImage> {
         let disk_file = self.disk_path(url);
+        let legacy_file = self.legacy_disk_path(url);
         let disk_file_read = disk_file.clone();
-        let bytes = if let Ok(Ok(existing)) =
-            tokio::task::spawn_blocking(move || std::fs::read(&disk_file_read)).await
+        let bytes = if let Ok(Ok(existing)) = tokio::task::spawn_blocking(move || {
+            std::fs::read(&disk_file_read).or_else(|_| std::fs::read(&legacy_file))
+        })
+        .await
         {
             existing
         } else {
@@ -444,8 +465,14 @@ mod tests {
             )
             .await;
         let mem = cache.mem.lock().await;
-        assert!(mem.contains_key(&ImageCache::cache_key(url, 20, 30)));
-        assert!(!mem.contains_key(&ImageCache::cache_key(url, 40, 60)));
+        assert!(mem
+            .entries
+            .contains_key(&ImageCache::cache_key(url, 20, 30)));
+        assert!(!mem
+            .entries
+            .contains_key(&ImageCache::cache_key(url, 40, 60)));
+        let expected_bytes: usize = mem.entries.values().map(|v| v.rgba.len()).sum();
+        assert_eq!(mem.total_bytes, expected_bytes);
         drop(mem);
         let _ = std::fs::remove_dir_all(&tmp);
     }

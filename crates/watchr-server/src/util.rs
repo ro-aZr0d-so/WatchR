@@ -20,6 +20,18 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Constant-time string comparison via SHA-256 digests so neither content nor length leaks.
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let da = Sha256::digest(a.as_bytes());
+    let db = Sha256::digest(b.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in da.iter().zip(db.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Six-character watch party code (30 bits).
 pub fn room_code() -> Result<String, getrandom::Error> {
     Ok(random_bytes::<6>()?

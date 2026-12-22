@@ -282,12 +282,14 @@ export component PageTitle inherits HorizontalLayout {
 // Translucent rounded tag (genres, cast, directors) on cinematic backdrops.
 export component Chip inherits Rectangle {
     in property <string> text;
+    in property <bool> clickable: false;
+    callback clicked();
     height: 28px;
     width: Math.min(lbl.preferred-width + 24px, 260px);
     border-radius: 14px;
-    background: #ffffff14;
+    background: root.clickable && ta.has-hover ? #ffffff28 : #ffffff14;
     border-width: 1px;
-    border-color: #ffffff1f;
+    border-color: root.clickable && ta.has-hover ? Theme.accent : #ffffff1f;
     lbl := Text {
         width: parent.width - 20px;
         text: root.text;
@@ -298,12 +300,19 @@ export component Chip inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    ta := TouchArea {
+        visible: root.clickable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 // Small-caps heading followed by wrapping chips; renders nothing when empty.
 export component ChipSection inherits VerticalLayout {
     in property <string> title;
     in property <[string]> items;
+    in property <bool> clickable: false;
+    callback chip-clicked(string);
     spacing: 8px;
     if root.items.length > 0: Text {
         text: root.title;
@@ -314,7 +323,11 @@ export component ChipSection inherits VerticalLayout {
     }
     if root.items.length > 0: FlexboxLayout {
         spacing: 8px;
-        for item in root.items: Chip { text: item; }
+        for item in root.items: Chip {
+            text: item;
+            clickable: root.clickable;
+            clicked => { root.chip-clicked(item); }
+        }
     }
 }
 

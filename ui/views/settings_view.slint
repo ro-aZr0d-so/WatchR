@@ -200,6 +200,18 @@ component SettingsContentPane inherits Flickable {
             SettingCard {
                 title: "Accueil";
                 SettingRow {
+                    label: "Mode OLED (noir pur)";
+                    hint: "Fond #000000 pour écrans OLED et faible luminosité";
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.settings.oled-theme;
+                        toggled(v) => {
+                            root.settings.oled-theme = v;
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+                SettingRow {
                     label: "Afficher le Spotlight";
                     hint: "Carrousel des titres à la une en haut de l'accueil";
                     Toggle {
@@ -286,6 +298,63 @@ component SettingsContentPane inherits Flickable {
                     checked: root.settings.respect-addon-order;
                     toggled(v) => {
                         root.settings.respect-addon-order = v;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
+                label: "Passer les intros automatiquement";
+                hint: "Saute les segments Intro / Récap (désactivé en invité Watch Party)";
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.settings.auto-skip-intro;
+                    toggled(v) => {
+                        root.settings.auto-skip-intro = v;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
+                label: "Taille max des flux";
+                hint: "Pénalise les fichiers dépassant ce seuil lors du classement";
+                PillSelect {
+                    width: 160px;
+                    options: ["Illimité", "4 Go", "8 Go", "15 Go", "30 Go", "50 Go"];
+                    current: root.settings.max-stream-size-gb == 4 ? 1
+                        : root.settings.max-stream-size-gb == 8 ? 2
+                        : root.settings.max-stream-size-gb == 15 ? 3
+                        : root.settings.max-stream-size-gb == 30 ? 4
+                        : root.settings.max-stream-size-gb == 50 ? 5 : 0;
+                    changed(i) => {
+                        root.settings.max-stream-size-gb = i == 1 ? 4
+                            : i == 2 ? 8
+                            : i == 3 ? 15
+                            : i == 4 ? 30
+                            : i == 5 ? 50 : 0;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
+                label: "Éviter les sources HDR / Dolby Vision";
+                hint: "Utile sur écrans SDR ou sans support tone-mapping";
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.settings.exclude-hdr;
+                    toggled(v) => {
+                        root.settings.exclude-hdr = v;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
+                label: "Exclure les versions CAM / TS";
+                hint: "Pénalise fortement les captures salle dans les recommandations";
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.settings.exclude-cam;
+                    toggled(v) => {
+                        root.settings.exclude-cam = v;
                         root.save-settings(root.settings);
                     }
                 }
@@ -385,7 +454,6 @@ component SettingsContentPane inherits Flickable {
                 label: "Position verticale";
                 hint: "80 % (haut) à 100 % (bas de l'écran)";
                 HorizontalLayout {
-                    y: (parent.height - self.height) / 2;
                     spacing: 8px;
                     WatchrButton {
                         label: "↑";

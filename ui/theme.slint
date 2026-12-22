@@ -1,8 +1,9 @@
 export global Theme {
-    out property <color> bg-primary: #0e131d;
-    out property <color> bg-surface: #151c2a;
-    out property <color> bg-elevated: #1c2538;
-    out property <color> bg-hover: #243047;
+    in-out property <bool> oled-mode: false;
+    out property <color> bg-primary: oled-mode ? #000000 : #0e131d;
+    out property <color> bg-surface: oled-mode ? #070709 : #151c2a;
+    out property <color> bg-elevated: oled-mode ? #111116 : #1c2538;
+    out property <color> bg-hover: oled-mode ? #1a1a22 : #243047;
     out property <color> accent: #f25426;
     out property <color> accent-hover: #ff7038;
     out property <color> play-hover: #ff5a1f;
@@ -29,7 +30,7 @@ export global Theme {
     // Keyboard focus ring, distinct from the orange selection.
     out property <color> focus-ring: #fff7ed;
     // Vertical only, so the sidebar, the top bar and the page share one colour per row.
-    out property <brush> page-ambient: @linear-gradient(180deg, #0e131d 0%, #0b1120 100%);
+    out property <brush> page-ambient: oled-mode ? #000000 : @linear-gradient(180deg, #0e131d 0%, #0b1120 100%);
     out property <length> page-padding: 60px;
 
     out property <length> bp-phone: 640px;

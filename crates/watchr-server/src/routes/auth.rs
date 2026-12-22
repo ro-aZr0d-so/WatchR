@@ -59,6 +59,18 @@ pub async fn register(
 
     let now = now_ms();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    // Enforce optional invite code for all registrations after the initial admin account.
+    if let Some(expected_code) = state.cfg.invite_code.as_deref() {
+        let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+            .fetch_one(&mut *tx)
+            .await?;
+        if has_users {
+            let provided = req.invite_code.as_deref().unwrap_or("").trim();
+            if !crate::util::ct_eq(provided, expected_code) {
+                return Err(AppError::Forbidden);
+            }
+        }
+    }
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)")
         .bind(&username)
         .fetch_one(&mut *tx)

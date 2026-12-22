@@ -47,6 +47,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Per-user lock serialising AIOStreams provisioning so one slow user never blocks others.
     pub aiostreams_locks: Arc<Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
+    pub started_at: std::time::Instant,
 }
 
 impl AppState {
@@ -73,6 +74,7 @@ impl AppState {
                 .build()
                 .map_err(|e| e.to_string())?,
             aiostreams_locks: Arc::new(Mutex::new(HashMap::new())),
+            started_at: std::time::Instant::now(),
         })
     }
 

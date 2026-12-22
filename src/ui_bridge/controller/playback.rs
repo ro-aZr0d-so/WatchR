@@ -15,6 +15,25 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 impl AppController {
+    pub(super) fn next_playable_stream_index(&self, current: Option<usize>) -> i32 {
+        let Some(cur) = current else {
+            return -1;
+        };
+        let Ok(guard) = self.detail.lock() else {
+            return -1;
+        };
+        let Some(ctx) = guard.as_ref() else {
+            return -1;
+        };
+        ctx.all_streams
+            .iter()
+            .enumerate()
+            .skip(cur + 1)
+            .find(|(_, s)| matches!(s.kind, StreamTransportKind::Http | StreamTransportKind::Hls))
+            .map(|(i, _)| i as i32)
+            .unwrap_or(-1)
+    }
+
     pub(super) fn launch_stream_index(
         self: &Arc<Self>,
         stream_idx: usize,
@@ -173,6 +192,9 @@ impl AppController {
                         next_episode: next_ep,
                         last_saved_at: Instant::now(),
                         last_scrobble_paused: None,
+                        auto_skipped_target: None,
+                        next_ep_prefetched: false,
+                        active_stream_index: Some(stream_idx),
                     };
                     StreamAction::Http {
                         req,
@@ -218,6 +240,9 @@ impl AppController {
                         next_episode: next_ep,
                         last_saved_at: Instant::now(),
                         last_scrobble_paused: None,
+                        auto_skipped_target: None,
+                        next_ep_prefetched: false,
+                        active_stream_index: Some(stream_idx),
                     };
                     StreamAction::P2p {
                         req,
@@ -389,6 +414,7 @@ impl AppController {
                         })
                         .unwrap_or_default();
 
+                    let next_fallback_index = ctrl.next_playable_stream_index(Some(stream_idx));
                     let weak = ctrl.ui_weak.clone();
                     let initial_title = req.title.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -406,6 +432,7 @@ impl AppController {
                                 },
                                 has_next,
                                 &next_label,
+                                next_fallback_index,
                             );
                             ui.set_player_state(init_state);
                         }
@@ -498,6 +525,7 @@ impl AppController {
                     },
                     false,
                     "",
+                    -1,
                 ));
             }
         });
@@ -585,7 +613,17 @@ impl AppController {
         let ctrl = Arc::clone(self);
         self.player.set_event_callback(Arc::new(move |ev| match ev {
             PlayerEvent::State(state) => {
-                let (has_next, next_label, should_save, scrobble_info) = {
+                let settings = ctrl.current_settings();
+                let is_guest = ctrl.party_is_guest();
+                let (
+                    has_next,
+                    next_label,
+                    should_save,
+                    scrobble_info,
+                    active_stream_idx,
+                    auto_skip_to,
+                    prefetch_target,
+                ) = {
                     let mut guard = ctrl
                         .active_session
                         .lock()
@@ -605,6 +643,38 @@ impl AppController {
                             .unwrap_or_default();
                         let should_save = state.video_ready
                             && session.last_saved_at.elapsed() >= Duration::from_secs(10);
+
+                        let mut auto_skip_to = None;
+                        if settings.auto_skip_intro && !is_guest && state.video_ready {
+                            if let Some((label, target)) =
+                                crate::ui_bridge::formatters::skip_segment(
+                                    &state.chapters,
+                                    state.time_pos,
+                                    state.duration,
+                                )
+                            {
+                                let is_intro =
+                                    label == "Passer l'intro" || label == "Passer le récap";
+                                let key = target.round() as i64;
+                                if is_intro && session.auto_skipped_target != Some(key) {
+                                    session.auto_skipped_target = Some(key);
+                                    auto_skip_to = Some(target);
+                                }
+                            }
+                        }
+
+                        let mut prefetch_target = None;
+                        if state.video_ready
+                            && state.duration > 60.0
+                            && (state.time_pos / state.duration) >= 0.85
+                            && !session.next_ep_prefetched
+                        {
+                            if let Some(ref next_ep) = session.next_episode {
+                                session.next_ep_prefetched = true;
+                                prefetch_target =
+                                    Some((session.media_type.clone(), next_ep.id.clone()));
+                            }
+                        }
 
                         let mut scrobble_action = None;
                         if state.video_ready
@@ -626,11 +696,40 @@ impl AppController {
                                 state.duration,
                             ));
                         }
-                        (has_next, next_label, should_save, scrobble_action)
+                        (
+                            has_next,
+                            next_label,
+                            should_save,
+                            scrobble_action,
+                            session.active_stream_index,
+                            auto_skip_to,
+                            prefetch_target,
+                        )
                     } else {
-                        (false, String::new(), false, None)
+                        (false, String::new(), false, None, None, None, None)
                     }
                 };
+
+                if let Some(target) = auto_skip_to {
+                    let p_skip = Arc::clone(&ctrl.player);
+                    let c_skip = Arc::clone(&ctrl);
+                    ctrl.rt.spawn_blocking(move || {
+                        if p_skip.seek(target, "absolute").ok {
+                            c_skip.show_toast("Intro passée automatiquement.");
+                        }
+                    });
+                }
+
+                if let Some((media_type, ep_id)) = prefetch_target {
+                    let c_pre = Arc::clone(&ctrl);
+                    let addons = ctrl.enabled_addons();
+                    ctrl.rt.spawn(async move {
+                        let _ = c_pre
+                            .stremio
+                            .fetch_streams_detailed(&addons, &media_type, &ep_id, &settings, false)
+                            .await;
+                    });
+                }
 
                 if should_save {
                     ctrl.persist_progress(&state, false);
@@ -642,10 +741,16 @@ impl AppController {
                     ctrl.spawn_trakt_scrobble(action, mtype, mid, s, e, pos, dur);
                 }
 
+                let next_fallback_index = ctrl.next_playable_stream_index(active_stream_idx);
                 let weak = ctrl.ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
-                        ui.set_player_state(playback_state_to_ui(&state, has_next, &next_label));
+                        ui.set_player_state(playback_state_to_ui(
+                            &state,
+                            has_next,
+                            &next_label,
+                            next_fallback_index,
+                        ));
                     }
                 });
             }

@@ -1,18 +1,27 @@
 package fr.watchr.app
 
+import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Rational
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -111,9 +120,16 @@ class PlayerActivity : AppCompatActivity() {
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
             .build().also { p ->
             val mediaItemBuilder = MediaItem.Builder()
                 .setUri(mediaUri)
@@ -148,8 +164,55 @@ class PlayerActivity : AppCompatActivity() {
         }
         player = exo
         playerView.player = exo
+        attachTouchGestures()
         registerNetworkRecovery()
         mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+    }
+
+    private fun attachTouchGestures() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+        var brightness = window.attributes.screenBrightness.let { if (it in 0f..1f) it else 0.5f }
+        var volumeAccum = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat()
+
+        val detector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val exo = player ?: return false
+                    val delta = if (e.x < playerView.width / 2f) -10_000L else 10_000L
+                    val dur = exo.duration.coerceAtLeast(0L)
+                    val target = (exo.currentPosition + delta).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+                    exo.seekTo(target)
+                    return true
+                }
+
+                override fun onScroll(
+                    e1: MotionEvent?,
+                    e2: MotionEvent,
+                    distanceX: Float,
+                    distanceY: Float
+                ): Boolean {
+                    if (e1 == null || playerView.height <= 0) return false
+                    if (kotlin.math.abs(distanceY) <= kotlin.math.abs(distanceX)) return false
+                    val ratio = distanceY / playerView.height.toFloat()
+                    if (e1.x < playerView.width / 2f) {
+                        brightness = (brightness + ratio * 1.4f).coerceIn(0.05f, 1.0f)
+                        val lp = window.attributes
+                        lp.screenBrightness = brightness
+                        window.attributes = lp
+                    } else if (audioManager != null) {
+                        volumeAccum = (volumeAccum + ratio * maxVol * 1.4f).coerceIn(0f, maxVol.toFloat())
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volumeAccum.toInt(), 0)
+                    }
+                    return true
+                }
+            }
+        )
+        playerView.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            false
+        }
     }
 
     private fun validateMediaUri(raw: String): Uri? {
@@ -198,11 +261,7 @@ class PlayerActivity : AppCompatActivity() {
             for (i in 0 until arr.length().coerceAtMost(6)) {
                 val item = arr.optJSONObject(i) ?: continue
                 val subUrl = item.optString("url").trim()
-                val uri = Uri.parse(subUrl)
-                val scheme = uri.scheme?.lowercase()
-                if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) {
-                    continue
-                }
+                val uri = validateMediaUri(subUrl) ?: continue
                 val lowerPath = subUrl.substringBefore('?').substringBefore('#').lowercase()
                 val mime = when {
                     lowerPath.endsWith(".vtt") -> MimeTypes.TEXT_VTT
@@ -276,10 +335,35 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && player?.isPlaying == true) {
+            try {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            } catch (_: IllegalStateException) {
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        playerView.useController = !isInPictureInPictureMode
+    }
+
     override fun onStop() {
         super.onStop()
-        player?.pause()
-        pushNativeState()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip || isFinishing) {
+            player?.pause()
+            pushNativeState()
+        }
     }
 
     override fun onDestroy() {

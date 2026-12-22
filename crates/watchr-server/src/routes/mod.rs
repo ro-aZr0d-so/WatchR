@@ -8,10 +8,10 @@ mod sync;
 mod web;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Request};
-use axum::http::{HeaderValue, Method, header};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -44,12 +44,18 @@ pub fn router(state: AppState) -> Router {
             put(admin::publish_shared_addons)
                 .layer(DefaultBodyLimit::max(SYNC_AND_ADDONS_BODY_LIMIT)),
         )
+        .route("/admin/users", get(admin::list_users))
+        .route(
+            "/admin/users/{id}/revoke-sessions",
+            post(admin::revoke_user_sessions),
+        )
         .route("/shared-addons", get(admin::shared_addons))
         .route("/me/aiostreams", post(me::aiostreams))
         .route("/client/latest", get(client::latest));
 
     let mut app = Router::new()
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics))
         .route("/app", get(web::index))
         .route("/app/", get(web::index))
         .route("/app/style.css", get(web::style))
@@ -73,6 +79,63 @@ pub fn router(state: AppState) -> Router {
         app = app.layer(cors);
     }
     app.with_state(state)
+}
+
+async fn healthz(State(state): State<AppState>) -> Response {
+    match sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+    {
+        Ok(_) => (StatusCode::OK, "ok").into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "db unavailable").into_response(),
+    }
+}
+
+async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(expected) = state.cfg.metrics_token.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !crate::util::ct_eq(provided, expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let now = crate::util::now_ms();
+    let users_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let active_tokens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM refresh_tokens WHERE revoked_at IS NULL AND expires_at > ?1",
+    )
+    .bind(now)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    let uptime = state.started_at.elapsed().as_secs();
+    let ws_conns = state.hub.total_connections();
+    let party_rooms = state.hub.room_count();
+
+    let body = format!(
+        "# TYPE watchr_uptime_seconds counter\nwatchr_uptime_seconds {uptime}\n\
+         # TYPE watchr_users_total gauge\nwatchr_users_total {users_total}\n\
+         # TYPE watchr_refresh_tokens_active gauge\nwatchr_refresh_tokens_active {active_tokens}\n\
+         # TYPE watchr_active_ws_connections gauge\nwatchr_active_ws_connections {ws_conns}\n\
+         # TYPE watchr_active_party_rooms gauge\nwatchr_active_party_rooms {party_rooms}\n"
+    );
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {

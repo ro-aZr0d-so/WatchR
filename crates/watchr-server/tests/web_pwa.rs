@@ -101,3 +101,126 @@ async fn sets_security_headers_and_api_no_store() {
         Some("nosniff")
     );
 }
+
+#[tokio::test]
+async fn metrics_endpoint_requires_token_and_returns_prometheus_format() {
+    let (app_no_tok, _) = setup().await;
+    let res = app_no_tok
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let pool = watchr_server::db::connect_in_memory().await.unwrap();
+    let secret = "m".repeat(32);
+    let cfg = watchr_server::Config::from_lookup(|k| match k {
+        "WATCHR_JWT_SECRET" => Some(secret.clone()),
+        "WATCHR_METRICS_TOKEN" => Some("prom-secret".into()),
+        _ => None,
+    })
+    .unwrap();
+    let app = watchr_server::app(watchr_server::AppState::new(pool, cfg).unwrap());
+
+    let bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer wrong")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer prom-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body =
+        String::from_utf8(ok.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(body.contains("watchr_users_total"));
+    assert!(body.contains("watchr_active_ws_connections"));
+}
+
+#[tokio::test]
+async fn invite_code_allows_bootstrap_admin_then_gates_signups() {
+    let pool = watchr_server::db::connect_in_memory().await.unwrap();
+    let secret = "i".repeat(32);
+    let cfg = watchr_server::Config::from_lookup(|k| match k {
+        "WATCHR_JWT_SECRET" => Some(secret.clone()),
+        "WATCHR_INVITE_CODE" => Some("SECRET-42".into()),
+        _ => None,
+    })
+    .unwrap();
+    let app = watchr_server::app(watchr_server::AppState::new(pool, cfg).unwrap());
+
+    let (st_admin, body_admin) = register(&app, "Admin").await;
+    assert_eq!(st_admin, StatusCode::CREATED, "{body_admin}");
+
+    let (st_blocked, _) = register(&app, "Intruder").await;
+    assert_eq!(st_blocked, StatusCode::FORBIDDEN);
+
+    let (st_ok, _) = call(
+        &app,
+        Method::POST,
+        "/api/auth/register",
+        None,
+        Some(serde_json::json!({
+            "username": "Invited",
+            "password": "hunter2-hunter2",
+            "invite_code": "SECRET-42"
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn admin_can_list_users_and_revoke_sessions() {
+    let (app, pool) = setup().await;
+    let admin_tok = admin(&app, &pool).await;
+    let (user_tok, user_id) = invited_user(&app, &admin_tok, "Alice").await;
+
+    let (st_forbidden, _) =
+        call(&app, Method::GET, "/api/admin/users", Some(&user_tok), None).await;
+    assert_eq!(st_forbidden, StatusCode::FORBIDDEN);
+
+    let (st_list, users) = call(
+        &app,
+        Method::GET,
+        "/api/admin/users",
+        Some(&admin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK);
+    assert_eq!(users.as_array().unwrap().len(), 2);
+
+    let (st_rev, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{user_id}/revoke-sessions"),
+        Some(&admin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_rev, StatusCode::OK);
+    assert!(body["revoked"].as_u64().unwrap() >= 1);
+}

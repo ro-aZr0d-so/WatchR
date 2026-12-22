@@ -44,6 +44,8 @@ pub(in crate::ui_bridge) struct PartyState {
     needs_initial_sync: bool,
     /// Playback speed this guest runs at to absorb a small drift (1.0 when in sync).
     speed_nudge: f64,
+    /// True when the host paused automatically because a guest was buffering.
+    auto_paused_for_buffer: bool,
     /// (author, text), oldest first, at most `CHAT_HISTORY`.
     chat: Vec<(String, String)>,
 }
@@ -101,6 +103,31 @@ impl PartyState {
         self.chat.push((author, text));
         let overflow = self.chat.len().saturating_sub(CHAT_HISTORY);
         self.chat.drain(..overflow);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BufferAutoAction {
+    Pause,
+    Resume,
+    None,
+}
+
+fn decide_buffer_auto_pause(
+    is_host: bool,
+    room_playing: bool,
+    auto_paused: bool,
+    any_guest_buffering: bool,
+) -> BufferAutoAction {
+    if !is_host {
+        return BufferAutoAction::None;
+    }
+    if any_guest_buffering && room_playing && !auto_paused {
+        BufferAutoAction::Pause
+    } else if !any_guest_buffering && auto_paused {
+        BufferAutoAction::Resume
+    } else {
+        BufferAutoAction::None
     }
 }
 
@@ -219,20 +246,78 @@ impl AppController {
                 }
             }
             ServerEvent::Buffering { user_id, buffering } => {
-                self.with_party(|p| {
+                let outcome = self.with_party(|p| {
+                    let mut who = String::new();
                     if let Some(m) = p
                         .room
                         .participants
                         .iter_mut()
                         .find(|m| m.user_id == user_id)
                     {
+                        who = m.username.clone();
                         m.status = if buffering {
                             ParticipantStatus::Buffering
                         } else {
                             ParticipantStatus::Ready
                         };
                     }
+                    let any_guest_buffering = p
+                        .room
+                        .participants
+                        .iter()
+                        .any(|m| !m.is_host && m.status == ParticipantStatus::Buffering);
+                    let action = if p.room.auto_pause_on_buffering {
+                        decide_buffer_auto_pause(
+                            p.is_host(),
+                            p.room.playing,
+                            p.auto_paused_for_buffer,
+                            any_guest_buffering,
+                        )
+                    } else {
+                        BufferAutoAction::None
+                    };
+                    match action {
+                        BufferAutoAction::Pause => {
+                            p.auto_paused_for_buffer = true;
+                            let pos = p.position_now();
+                            p.anchor(false, pos);
+                            (action, pos, who)
+                        }
+                        BufferAutoAction::Resume => {
+                            p.auto_paused_for_buffer = false;
+                            let pos = p.position_now();
+                            p.anchor(true, pos);
+                            (action, pos, who)
+                        }
+                        BufferAutoAction::None => (action, 0.0, who),
+                    }
                 });
+                if let Some((action, pos, who)) = outcome {
+                    match action {
+                        BufferAutoAction::Pause => {
+                            let player = Arc::clone(&self.player);
+                            self.rt.spawn_blocking(move || {
+                                let _ = player.set_paused(true);
+                            });
+                            self.realtime_send(ClientEvent::Pause { position_secs: pos });
+                            let label = if who.is_empty() {
+                                "Pause auto — un participant charge…".to_string()
+                            } else {
+                                format!("Pause auto — en attente de {who}…")
+                            };
+                            self.flash_party(label);
+                        }
+                        BufferAutoAction::Resume => {
+                            let player = Arc::clone(&self.player);
+                            self.rt.spawn_blocking(move || {
+                                let _ = player.set_paused(false);
+                            });
+                            self.realtime_send(ClientEvent::Play { position_secs: pos });
+                            self.flash_party("Tout le monde est prêt — reprise !".to_string());
+                        }
+                        BufferAutoAction::None => {}
+                    }
+                }
                 self.show_party_status();
             }
             ServerEvent::Chat { username, text, .. } => {
@@ -274,6 +359,7 @@ impl AppController {
                 last_buffering: party.as_ref().is_some_and(|p| p.last_buffering),
                 needs_initial_sync: t.needs_initial_sync,
                 speed_nudge: party.as_ref().map_or(1.0, |p| p.speed_nudge),
+                auto_paused_for_buffer: party.as_ref().is_some_and(|p| p.auto_paused_for_buffer),
                 chat: party
                     .as_mut()
                     .map(|p| std::mem::take(&mut p.chat))
@@ -509,10 +595,16 @@ impl AppController {
         }
         match &event {
             ClientEvent::Play { position_secs } => {
-                self.with_party(|p| p.anchor(true, *position_secs));
+                self.with_party(|p| {
+                    p.auto_paused_for_buffer = false;
+                    p.anchor(true, *position_secs);
+                });
             }
             ClientEvent::Pause { position_secs } => {
-                self.with_party(|p| p.anchor(false, *position_secs));
+                self.with_party(|p| {
+                    p.auto_paused_for_buffer = false;
+                    p.anchor(false, *position_secs);
+                });
             }
             ClientEvent::Seek { position_secs } => {
                 self.with_party(|p| {
@@ -784,13 +876,18 @@ impl AppController {
         let snapshot: Option<Snapshot> = self.with_party(|p| {
             let n = p.room.participants.len();
             let role = if p.is_host() { " · tu es l'hôte" } else { "" };
+            let rtt_label = if !p.is_host() && p.rtt_ms >= 1.0 {
+                format!(" · {:.0} ms", p.rtt_ms)
+            } else {
+                String::new()
+            };
             let label = if self.p2p_local_uid.load(Ordering::Acquire) > 0 {
                 "P2P".to_string()
             } else {
                 p.room.code.clone()
             };
             let status = format!(
-                "Séance {label} · {n} participant{}{role}",
+                "Séance {label} · {n} participant{}{role}{rtt_label}",
                 if n > 1 { "s" } else { "" }
             );
             let members = p
@@ -936,6 +1033,7 @@ mod tests {
             last_buffering: false,
             needs_initial_sync: false,
             speed_nudge: 1.0,
+            auto_paused_for_buffer: false,
             chat: Vec::new(),
         }
     }
@@ -1012,5 +1110,29 @@ mod tests {
         assert!(t_next_ep.needs_initial_sync);
         assert!(t_next_ep.guest_must_start);
         assert!(!t_next_ep.guest_must_resync);
+    }
+
+    #[test]
+    fn decide_buffer_auto_pause_only_acts_for_host() {
+        assert_eq!(
+            decide_buffer_auto_pause(false, true, false, true),
+            BufferAutoAction::None
+        );
+        assert_eq!(
+            decide_buffer_auto_pause(true, true, false, true),
+            BufferAutoAction::Pause
+        );
+        assert_eq!(
+            decide_buffer_auto_pause(true, false, true, true),
+            BufferAutoAction::None
+        );
+        assert_eq!(
+            decide_buffer_auto_pause(true, false, true, false),
+            BufferAutoAction::Resume
+        );
+        assert_eq!(
+            decide_buffer_auto_pause(true, false, false, false),
+            BufferAutoAction::None
+        );
     }
 }

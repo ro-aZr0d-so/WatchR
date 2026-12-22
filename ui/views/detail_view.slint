@@ -73,6 +73,7 @@ component DetailInfoPane inherits Flickable {
     in property <[string]> custom-list-names;
     in-out property <int> selected-list-index: 0;
     callback custom-list-toggle(string);
+    callback search-person(string);
 
     property <length> text-max: 640px;
     property <length> logo-h: root.short ? 56px : (root.phone ? 72px : (root.compact ? 96px : 132px));
@@ -144,8 +145,20 @@ component DetailInfoPane inherits Flickable {
         }
 
         if !root.short: ChipSection { max-width: root.text-max + 80px; title: "GENRES"; items: root.genres; }
-        if !root.short: ChipSection { max-width: root.text-max + 80px; title: "DISTRIBUTION"; items: root.cast; }
-        if !root.short: ChipSection { max-width: root.text-max + 80px; title: "RÉALISATEURS"; items: root.directors; }
+        if !root.short: ChipSection {
+            max-width: root.text-max + 80px;
+            title: "DISTRIBUTION";
+            items: root.cast;
+            clickable: true;
+            chip-clicked(name) => { root.search-person(name); }
+        }
+        if !root.short: ChipSection {
+            max-width: root.text-max + 80px;
+            title: "RÉALISATEURS";
+            items: root.directors;
+            clickable: true;
+            chip-clicked(name) => { root.search-person(name); }
+        }
 
         // Actions
         HorizontalLayout {
@@ -795,6 +808,7 @@ export component DetailView inherits Rectangle {
     in property <[string]> custom-list-names;
     in-out property <int> selected-list-index: 0;
     callback custom-list-toggle(string);
+    callback search-person(string);
     callback play-stream(int);
     callback download-stream(int);
     callback play-offline();
@@ -871,6 +885,7 @@ export component DetailView inherits Rectangle {
             custom-list-names: root.custom-list-names;
             selected-list-index <=> root.selected-list-index;
             custom-list-toggle(name) => { root.custom-list-toggle(name); }
+            search-person(name) => { root.search-person(name); }
         }
 
         DetailStreamsPane {
@@ -942,6 +957,7 @@ export component DetailView inherits Rectangle {
             custom-list-names: root.custom-list-names;
             selected-list-index <=> root.selected-list-index;
             custom-list-toggle(name) => { root.custom-list-toggle(name); }
+            search-person(name) => { root.search-person(name); }
         }
 
         DetailStreamsPane {
