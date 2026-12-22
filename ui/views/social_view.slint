@@ -174,12 +174,49 @@ export component SocialView inherits Rectangle {
             }
 
             if !root.connected: Card {
+                title: "WATCH PARTY P2P (SANS SERVEUR)";
+                Text {
+                    text: "Regarde un film ou un épisode synchronisé en direct avec tes amis (réseau local ou Tailscale) sans aucun serveur central.";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    p2p-code-input := WatchrInput {
+                        horizontal-stretch: 1;
+                        placeholder: "Colle un code WRP2P-…";
+                        accepted(t) => {
+                            if t != "" {
+                                root.join-code(t);
+                            }
+                        }
+                    }
+                    WatchrButton {
+                        label: "Rejoindre";
+                        primary: true;
+                        clicked => {
+                            if p2p-code-input.text != "" {
+                                root.join-code(p2p-code-input.text);
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "Pour héberger une séance : lance un titre puis clique sur « Watch Party » dans le lecteur.";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if !root.connected: Card {
                 EmptyState {
                     icon: "👥";
-                    message: "Connecte-toi à ton serveur WatchR pour ajouter des amis, recevoir leurs recommandations et regarder des films ensemble.";
+                    message: "Optionnel : connecte-toi à un serveur WatchR pour ajouter des amis, synchroniser plusieurs appareils et recevoir des recommandations.";
                     HorizontalLayout {
                         alignment: center;
-                        WatchrButton { label: "Se connecter"; primary: true; clicked => { root.open-login(); } }
+                        WatchrButton { label: "Se connecter à un serveur"; clicked => { root.open-login(); } }
                     }
                 }
             }

@@ -210,12 +210,18 @@ impl AppController {
     }
 
     pub(super) fn join_party_code(self: &Arc<Self>, raw: &str) {
+        if crate::core::p2p_party::decode_p2p_code(raw).is_ok() {
+            self.join_p2p_party(raw);
+            return;
+        }
         let Some(code) = normalize_party_code(raw) else {
-            self.show_toast("Un code de salon fait 6 lettres ou chiffres (ex : ABC123).");
+            self.show_toast("Code invalide (6 caractères pour serveur, ou WRP2P-… pour P2P).");
             return;
         };
         if !self.server_session().is_connected() {
-            self.show_toast("Connecte-toi d'abord à un serveur WatchR.");
+            self.show_toast(
+                "Connecte-toi d'abord à un serveur WatchR (ou utilise un code WRP2P-…).",
+            );
             return;
         }
         self.leave_party();

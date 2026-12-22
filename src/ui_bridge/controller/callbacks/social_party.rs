@@ -70,6 +70,8 @@ impl AppController {
             let ctrl = Arc::clone(self);
             ui.on_party_leave(move || ctrl.leave_party());
             let ctrl = Arc::clone(self);
+            ui.on_party_start_p2p(move || ctrl.start_p2p_party());
+            let ctrl = Arc::clone(self);
             ui.on_party_send_chat(move |text| ctrl.send_party_chat(text.into()));
             let ctrl = Arc::clone(self);
             ui.on_party_react(move |emoji| ctrl.send_party_reaction(emoji.into()));

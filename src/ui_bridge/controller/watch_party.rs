@@ -225,7 +225,12 @@ impl AppController {
     }
 
     fn on_room_state(self: &Arc<Self>, room: RoomState) {
-        let me = self.server_session().user_id;
+        let p2p_uid = self.p2p_local_uid.load(Ordering::Acquire);
+        let me = if p2p_uid > 0 {
+            p2p_uid
+        } else {
+            self.server_session().user_id
+        };
         let transition = {
             let mut party = self.party.lock().unwrap_or_else(|e| e.into_inner());
             let prev_media = party.as_ref().map(|p| &p.room.media);
@@ -565,7 +570,151 @@ impl AppController {
         });
     }
 
+    pub(super) fn start_p2p_party(self: &Arc<Self>) {
+        let media = self
+            .active_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| RoomMedia {
+                media_id: s.media_id.clone(),
+                media_type: s.media_type.clone(),
+                season: s.season,
+                episode: s.episode,
+                name: s.name.clone(),
+                stream_hint: None,
+            });
+        let Some(media) = media else {
+            self.show_toast("Lance un film ou un épisode pour créer une séance P2P.");
+            return;
+        };
+        self.leave_party();
+        let st = self.player.get_state();
+        let pos = if st.video_ready {
+            st.time_pos.max(0.0)
+        } else {
+            0.0
+        };
+        let playing = st.video_ready && !st.paused;
+        let username = {
+            let u = self.server_session().username;
+            if u.trim().is_empty() {
+                "Hôte".into()
+            } else {
+                u
+            }
+        };
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            match crate::core::p2p_party::start_p2p_host(
+                "0.0.0.0:0",
+                None,
+                username,
+                media,
+                pos,
+                playing,
+                ev_tx,
+            )
+            .await
+            {
+                Ok(handle) => {
+                    let code = handle.invite_code.clone();
+                    ctrl.p2p_local_uid
+                        .store(handle.local_user_id, Ordering::Release);
+                    *ctrl.p2p_tx.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(handle.outbound_tx);
+                    *ctrl.p2p_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.stop_tx);
+                    *ctrl.p2p_code.lock().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    let weak = ctrl.ui_weak.clone();
+                    let code_ui = code.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_party_code(code_ui.into());
+                        }
+                    });
+                    ctrl.show_toast("Séance P2P créée : copie et partage le code WRP2P-…");
+                    let c = Arc::clone(&ctrl);
+                    ctrl.rt.spawn(async move {
+                        while let Some(ev) = ev_rx.recv().await {
+                            c.on_party_event(ev);
+                        }
+                    });
+                }
+                Err(err) => ctrl.show_toast(err),
+            }
+        });
+    }
+
+    pub(super) fn join_p2p_party(self: &Arc<Self>, raw: &str) {
+        let target = match crate::core::p2p_party::decode_p2p_code(raw) {
+            Ok(t) => t,
+            Err(err) => {
+                self.show_toast(err);
+                return;
+            }
+        };
+        self.leave_party();
+        let username = {
+            let u = self.server_session().username;
+            if u.trim().is_empty() {
+                "Invité".into()
+            } else {
+                u
+            }
+        };
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctrl = Arc::clone(self);
+        self.show_toast("Connexion à la séance P2P…");
+        self.rt.spawn(async move {
+            match crate::core::p2p_party::connect_p2p_guest(target, username, ev_tx).await {
+                Ok(handle) => {
+                    let code = handle.invite_code.clone();
+                    ctrl.p2p_local_uid
+                        .store(handle.local_user_id, Ordering::Release);
+                    *ctrl.p2p_tx.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(handle.outbound_tx);
+                    *ctrl.p2p_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.stop_tx);
+                    *ctrl.p2p_code.lock().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    let weak = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_party_code(code.into());
+                        }
+                    });
+                    let c = Arc::clone(&ctrl);
+                    ctrl.rt.spawn(async move {
+                        while let Some(ev) = ev_rx.recv().await {
+                            c.on_party_event(ev);
+                        }
+                    });
+                }
+                Err(err) => ctrl.show_toast(err),
+            }
+        });
+    }
+
     pub(super) fn clear_party(self: &Arc<Self>) {
+        self.p2p_tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(stop) = self
+            .p2p_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = stop.send(());
+        }
+        self.p2p_local_uid.store(0, Ordering::Release);
+        self.p2p_code
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let weak_code = self.ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_code.upgrade() {
+                ui.set_party_code("".into());
+            }
+        });
         let nudged = self
             .party
             .lock()
@@ -597,9 +746,13 @@ impl AppController {
         let snapshot: Option<Snapshot> = self.with_party(|p| {
             let n = p.room.participants.len();
             let role = if p.is_host() { " · tu es l'hôte" } else { "" };
+            let label = if self.p2p_local_uid.load(Ordering::Acquire) > 0 {
+                "P2P".to_string()
+            } else {
+                p.room.code.clone()
+            };
             let status = format!(
-                "Séance {} · {n} participant{}{role}",
-                p.room.code,
+                "Séance {label} · {n} participant{}{role}",
                 if n > 1 { "s" } else { "" }
             );
             let members = p

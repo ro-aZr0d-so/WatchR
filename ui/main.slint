@@ -53,10 +53,12 @@ export component MainWindow inherits Window {
     in-out property <bool> is-fullscreen: false;
     in-out property <string> toast-message: "";
     in-out property <string> party-status: "";
+    in-out property <string> party-code: "";
     in-out property <string> party-invite-text: "";
     callback party-join();
     callback party-decline();
     callback party-leave();
+    callback party-start-p2p();
     in-out property <string> pending-deep-link-addon: "";
     callback deep-link-confirm();
     callback deep-link-cancel();
@@ -789,7 +791,10 @@ export component MainWindow inherits Window {
             is-fullscreen: root.is-fullscreen;
             close-player => { root.player-close(); }
             party-status: root.party-status;
+            party-code: root.party-code;
             leave-party => { root.party-leave(); }
+            start-p2p-party => { root.party-start-p2p(); }
+            party-code-copied => { root.show-toast("Code Watch Party P2P copié."); }
             toggle-pause => { root.player-toggle-pause(); }
             seek-relative(s) => { root.player-seek-relative(s); }
             seek-absolute(s) => { root.player-seek-absolute(s); }

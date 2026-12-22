@@ -86,8 +86,18 @@ impl AppController {
         self.clear_party();
     }
 
+    /// Sends over an active P2P Watch Party session if present, else over `watchr-server`.
     /// Queued while offline is not kept: the full state is resent on reconnect.
     pub(super) fn realtime_send(&self, event: ClientEvent) {
+        if let Some(tx) = self
+            .p2p_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.try_send(event);
+            return;
+        }
         if let Some(tx) = self
             .realtime_tx
             .lock()

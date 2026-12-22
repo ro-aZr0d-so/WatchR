@@ -107,7 +107,10 @@ export component PlayerView inherits Rectangle {
 
     callback close-player();
     in property <string> party-status;
+    in property <string> party-code;
     callback leave-party();
+    callback start-p2p-party();
+    callback party-code-copied();
     callback toggle-pause();
     callback seek-relative(float);
     callback seek-absolute(float);
@@ -464,29 +467,47 @@ export component PlayerView inherits Rectangle {
                 }
             }
 
-            if !root.server-connected: VerticalLayout {
+            if !root.server-connected && root.party-status == "": VerticalLayout {
                 spacing: 12px;
                 Text {
-                    text: "Connecte-toi à ton serveur WatchR pour regarder ce titre en même temps que tes amis.";
+                    text: "Lance une séance P2P (sans serveur) ou connecte-toi à un serveur WatchR pour regarder ce titre synchronisé avec tes amis.";
                     color: Theme.text-secondary;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
                 HorizontalLayout {
+                    spacing: 8px;
                     alignment: start;
-                    WatchrButton { label: "Se connecter"; primary: true; clicked => { root.open-login(); } }
+                    WatchrButton { label: "Créer séance P2P"; primary: true; clicked => { root.start-p2p-party(); } }
+                    WatchrButton { label: "Serveur"; clicked => { root.open-login(); } }
                 }
             }
 
-            if root.server-connected: Text {
+            if root.server-connected || root.party-status != "": Text {
                 text: root.party-status != "" ? root.party-status
-                    : "Invite un ami en ligne : il lance ce titre avec ses propres sources, et lecture, pause et avance restent synchronisées.";
+                    : "Invite un ami en ligne (ou lance une séance P2P) : lecture, pause et avance restent synchronisées.";
                 color: Theme.text-secondary;
                 font-size: 12px;
                 wrap: word-wrap;
             }
 
-            if root.server-connected: Flickable {
+            if root.party-code != "": HorizontalLayout {
+                spacing: 8px;
+                party-code-box := WatchrInput {
+                    horizontal-stretch: 1;
+                    text: root.party-code;
+                }
+                WatchrButton {
+                    label: "Copier";
+                    primary: true;
+                    clicked => {
+                        party-code-box.copy-all();
+                        root.party-code-copied();
+                    }
+                }
+            }
+
+            if root.server-connected || root.party-status != "": Flickable {
                 vertical-stretch: 1;
                 VerticalLayout {
                     width: parent.width;
@@ -557,10 +578,11 @@ export component PlayerView inherits Rectangle {
                         }
                     }
 
-                    Text { text: "AMIS"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    if root.server-connected: Text { text: "AMIS"; color: Theme.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    if root.server-connected: HorizontalLayout { height: 0px; }
                     for friend in root.friends: HorizontalLayout {
-                        visible: friend.status == "accepted";
-                        height: friend.status == "accepted" ? 44px : 0px;
+                        visible: root.server-connected && friend.status == "accepted";
+                        height: (root.server-connected && friend.status == "accepted") ? 44px : 0px;
                         spacing: 10px;
                         Rectangle {
                             width: 10px;
@@ -590,7 +612,7 @@ export component PlayerView inherits Rectangle {
                 }
             }
 
-            if root.server-connected && root.party-status != "": HorizontalLayout {
+            if (root.server-connected || root.party-status != "") && root.party-status != "": HorizontalLayout {
                 alignment: start;
                 WatchrButton { label: "Quitter la séance"; danger: true; clicked => { root.leave-party(); } }
             }
