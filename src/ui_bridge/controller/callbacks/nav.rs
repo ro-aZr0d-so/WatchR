@@ -2,7 +2,9 @@ use super::super::calendar::apply_calendar_view;
 use super::super::{
     apply_library_view, toggle_library_in_store, AppController, CardOpenInput, LibraryToggleInput,
 };
+use crate::core::store::LocalStandaloneStore;
 use crate::MainWindow;
+use serde_json::{json, Value};
 use slint::ComponentHandle;
 use std::sync::Arc;
 
@@ -91,6 +93,7 @@ impl AppController {
                         }
                     }
                 }
+
                 ctrl.open_detail_page(CardOpenInput::from_card(&card), false);
             });
         }
@@ -304,6 +307,111 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_library_create_list(move |raw_name| {
+                let name = raw_name.to_string();
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    let index = {
+                        let Ok(mut store) = c.store.lock() else {
+                            c.show_toast("Impossible d'enregistrer la liste.");
+                            return;
+                        };
+                        let mut lists = read_custom_lists(&store);
+                        let index = match create_custom_list(&mut lists, &name) {
+                            Ok(index) => index,
+                            Err(message) => {
+                                c.show_toast(message);
+                                return;
+                            }
+                        };
+                        store.update_settings(json!({ "customLists": lists }));
+                        index
+                    };
+                    c.refresh_local_views();
+                    let weak = c.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_library_list_index(index as i32);
+                            ui.set_library_tab("custom".into());
+                            apply_library_view(&ui);
+                        }
+                    });
+                    c.show_toast("Liste créée. Ouvre une fiche pour y ajouter des titres.");
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_library_delete_list(move |name| {
+                let name = name.to_string();
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    let removed = {
+                        let Ok(mut store) = c.store.lock() else {
+                            c.show_toast("Impossible de supprimer la liste.");
+                            return;
+                        };
+                        let mut lists = read_custom_lists(&store);
+                        let before = lists.len();
+                        lists.retain(|list| {
+                            list.get("name").and_then(Value::as_str) != Some(name.as_str())
+                        });
+                        if lists.len() == before {
+                            false
+                        } else {
+                            store.update_settings(json!({ "customLists": lists }));
+                            true
+                        }
+                    };
+                    if removed {
+                        c.refresh_local_views();
+                        let weak = c.ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.set_library_list_index(0);
+                                ui.set_library_tab("watchlist".into());
+                                apply_library_view(&ui);
+                            }
+                        });
+                        c.show_toast("Liste supprimée.");
+                    }
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            ui.on_custom_list_toggle(move |name, card| {
+                let name = name.to_string();
+                let input = LibraryToggleInput::from_card(&card);
+                let c = Arc::clone(&ctrl);
+                ctrl.store_worker.enqueue(move || {
+                    let changed = {
+                        let Ok(mut store) = c.store.lock() else {
+                            c.show_toast("Impossible de modifier la liste.");
+                            return;
+                        };
+                        let mut lists = read_custom_lists(&store);
+                        let added = match toggle_custom_list_item(&mut lists, &name, &input) {
+                            Ok(added) => added,
+                            Err(message) => {
+                                c.show_toast(message);
+                                return;
+                            }
+                        };
+                        store.update_settings(json!({ "customLists": lists }));
+                        added
+                    };
+                    c.refresh_local_views();
+                    c.show_toast(if changed {
+                        format!("Ajouté à « {name} ».")
+                    } else {
+                        format!("Retiré de « {name} ».")
+                    });
+                });
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
             ui.on_explore_preview_selected(move |card| {
                 let in_lib = ctrl
@@ -429,5 +537,123 @@ impl AppController {
                 }
             });
         }
+    }
+}
+
+fn read_custom_lists(store: &LocalStandaloneStore) -> Vec<Value> {
+    store
+        .get_settings()
+        .get("customLists")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn create_custom_list(lists: &mut Vec<Value>, raw_name: &str) -> Result<usize, &'static str> {
+    let name = raw_name.trim();
+    if name.is_empty() || name.chars().count() > 48 {
+        return Err("Le nom doit contenir entre 1 et 48 caractères.");
+    }
+    if lists.len() >= 30 {
+        return Err("Tu as atteint la limite de 30 listes.");
+    }
+    if lists.iter().any(|list| {
+        list.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
+    }) {
+        return Err("Une liste porte déjà ce nom.");
+    }
+    lists.push(json!({ "name": name, "items": [] }));
+    Ok(lists.len() - 1)
+}
+
+fn toggle_custom_list_item(
+    lists: &mut [Value],
+    name: &str,
+    input: &LibraryToggleInput,
+) -> Result<bool, &'static str> {
+    let Some(list) = lists
+        .iter_mut()
+        .find(|list| list.get("name").and_then(Value::as_str) == Some(name))
+    else {
+        return Err("Cette liste n'existe plus.");
+    };
+    if list.get("items").is_none_or(|items| !items.is_array()) {
+        list["items"] = json!([]);
+    }
+    let Some(items) = list.get_mut("items").and_then(Value::as_array_mut) else {
+        return Err("Impossible de lire les éléments de cette liste.");
+    };
+    if let Some(index) = items.iter().position(|item| {
+        item.get("id").and_then(Value::as_str) == Some(input.id.as_str())
+            && item.get("type").and_then(Value::as_str) == Some(input.media_type.as_str())
+    }) {
+        items.remove(index);
+        return Ok(false);
+    }
+    items.push(json!({
+        "id": input.id,
+        "type": input.media_type,
+        "name": input.title,
+        "poster": input.poster_url,
+        "background": input.backdrop_url,
+        "releaseInfo": input.year,
+        "imdbRating": input.rating,
+    }));
+    Ok(true)
+}
+
+#[cfg(test)]
+mod custom_list_tests {
+    use super::*;
+
+    fn input(id: &str, media_type: &str, title: &str) -> LibraryToggleInput {
+        LibraryToggleInput {
+            id: id.into(),
+            media_type: media_type.into(),
+            title: title.into(),
+            poster_url: "poster".into(),
+            backdrop_url: "backdrop".into(),
+            year: "2025".into(),
+            rating: "8.0".into(),
+        }
+    }
+
+    #[test]
+    fn custom_list_names_are_trimmed_and_unique_case_insensitively() {
+        let mut lists = Vec::new();
+        assert_eq!(create_custom_list(&mut lists, "  Weekend  "), Ok(0));
+        assert_eq!(
+            lists[0].get("name").and_then(Value::as_str),
+            Some("Weekend")
+        );
+        assert_eq!(
+            create_custom_list(&mut lists, "weekend"),
+            Err("Une liste porte déjà ce nom.")
+        );
+        assert_eq!(
+            create_custom_list(&mut lists, "  "),
+            Err("Le nom doit contenir entre 1 et 48 caractères.")
+        );
+    }
+
+    #[test]
+    fn custom_list_membership_can_be_added_and_removed() {
+        let mut lists = vec![json!({ "name": "Weekend", "items": [] })];
+        let item = input("tt123", "movie", "Film");
+        assert_eq!(
+            toggle_custom_list_item(&mut lists, "Weekend", &item),
+            Ok(true)
+        );
+        assert_eq!(
+            toggle_custom_list_item(&mut lists, "Weekend", &item),
+            Ok(false)
+        );
+        assert_eq!(lists[0]["items"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            toggle_custom_list_item(&mut lists, "Missing", &item),
+            Err("Cette liste n'existe plus.")
+        );
     }
 }

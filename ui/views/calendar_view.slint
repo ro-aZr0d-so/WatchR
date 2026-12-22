@@ -17,6 +17,7 @@ export component CalendarView inherits Rectangle {
     callback refresh-calendar();
     callback open-episode(CalendarEpisodeData);
     callback go-discover();
+    property <int> selected-day-index: -1;
 
     property <bool> compact: root.width < 760px;
     property <bool> phone: root.width < 580px;
@@ -85,7 +86,11 @@ export component CalendarView inherits Rectangle {
                     size: 34px;
                     icon: @image-url("../../assets/icons/chevron-left.svg");
                     label: "Mois précédent";
-                    clicked => { root.month-offset -= 1; root.filter-changed(); }
+                    clicked => {
+                        root.month-offset -= 1;
+                        root.selected-day-index = -1;
+                        root.filter-changed();
+                    }
                 }
                 Text {
                     min-width: 150px;
@@ -100,11 +105,19 @@ export component CalendarView inherits Rectangle {
                     size: 34px;
                     icon: @image-url("../../assets/icons/chevron-right.svg");
                     label: "Mois suivant";
-                    clicked => { root.month-offset += 1; root.filter-changed(); }
+                    clicked => {
+                        root.month-offset += 1;
+                        root.selected-day-index = -1;
+                        root.filter-changed();
+                    }
                 }
                 if root.month-offset != 0: WatchrButton {
                     label: "Aujourd'hui";
-                    clicked => { root.month-offset = 0; root.filter-changed(); }
+                    clicked => {
+                        root.month-offset = 0;
+                        root.selected-day-index = -1;
+                        root.filter-changed();
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if root.loading: Text {
@@ -146,7 +159,7 @@ export component CalendarView inherits Rectangle {
                 }
             }
 
-            grid := Rectangle {
+            if !root.phone || root.selected-day-index < 0: grid := Rectangle {
                 vertical-stretch: 1;
                 min-height: 6 * 58px;
                 property <length> gap: 6px;
@@ -161,7 +174,9 @@ export component CalendarView inherits Rectangle {
                     border-radius: 10px;
                     background: day.is-today ? #f254261a : (day.in-month ? Theme.bg-surface : transparent);
                     border-width: 1px;
-                    border-color: day.is-today ? Theme.accent : (day.episodes.length > 0 ? #f2542655 : Theme.border-subtle);
+                    border-color: day.is-today ? Theme.accent
+                        : (root.selected-day-index == i ? Theme.accent-hover
+                        : (day.episodes.length > 0 ? #f2542655 : Theme.border-subtle));
                     clip: true;
 
                     VerticalLayout {
@@ -205,6 +220,49 @@ export component CalendarView inherits Rectangle {
                                 text: "+" + day.more;
                                 color: Theme.text-muted;
                                 font-size: 11px;
+                            }
+                        }
+                    }
+                    if root.phone: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.selected-day-index = i; }
+                        accessible-role: button;
+                        accessible-label: "Afficher les épisodes du " + day.day;
+                    }
+                }
+            }
+            if root.phone && root.selected-day-index >= 0: Flickable {
+                vertical-stretch: 1;
+                min-height: 120px;
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 10px;
+                    WatchrButton {
+                        label: "← Retour au mois";
+                        clicked => { root.selected-day-index = -1; }
+                    }
+                    for day[i] in root.days: Rectangle {
+                        if i == root.selected-day-index: VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Épisodes du " + day.day + " " + root.month-label;
+                                color: Theme.text-primary;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            if day.episodes.length == 0: Text {
+                                text: "Aucun épisode prévu ce jour-là.";
+                                color: Theme.text-muted;
+                                font-size: 13px;
+                            }
+                            for ep in day.episodes: WatchrButton {
+                                label: ep.series-name + " · " + ep.code + " — " + ep.title;
+                                clicked => { root.open-episode(ep); }
+                            }
+                            if day.more > 0: Text {
+                                text: "+" + day.more + " épisode(s) supplémentaire(s)";
+                                color: Theme.text-muted;
+                                font-size: 12px;
                             }
                         }
                     }

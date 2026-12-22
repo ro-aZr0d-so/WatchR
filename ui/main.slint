@@ -4,6 +4,7 @@ import {
     CalendarDayData,
     CalendarEpisodeData,
     CatalogRailData,
+    CustomListData,
     EpisodeItemData,
     MediaCardData,
     HeroExtraData,
@@ -119,6 +120,8 @@ export component MainWindow inherits Window {
     in-out property <[string]> explore-genres: ["Tous"];
     in-out property <int> explore-sort-index: 0;
     in-out property <string> explore-grid-filter;
+    in-out property <int> explore-decade-index: 0;
+    in-out property <int> explore-rating-index: 0;
     in-out property <[MediaCardData]> explore-view-items;
     callback explore-view-changed();
     in-out property <string> explore-genre: "Tous";
@@ -154,6 +157,12 @@ export component MainWindow inherits Window {
     in-out property <string> library-type: "all";
     in-out property <string> library-sort: "recent";
     in-out property <string> library-query;
+    in-out property <[CustomListData]> custom-lists;
+    in-out property <[string]> custom-list-names;
+    in-out property <int> library-list-index: 0;
+    callback library-create-list(string);
+    callback library-delete-list(string);
+    callback custom-list-toggle(string, MediaCardData);
     callback library-filter();
 
     // Detail
@@ -518,6 +527,8 @@ export component MainWindow inherits Window {
                             genres: root.explore-genres;
                             sort-index <=> root.explore-sort-index;
                             grid-filter <=> root.explore-grid-filter;
+                            decade-index <=> root.explore-decade-index;
+                            rating-index <=> root.explore-rating-index;
                             view-changed => { root.explore-view-changed(); }
                             items: root.explore-view-items;
                             loading: root.explore-loading;
@@ -557,6 +568,11 @@ export component MainWindow inherits Window {
                             media-type <=> root.library-type;
                             sort-mode <=> root.library-sort;
                             query <=> root.library-query;
+                            custom-lists: root.custom-lists;
+                            custom-list-names: root.custom-list-names;
+                            selected-list-index <=> root.library-list-index;
+                            create-list(name) => { root.library-create-list(name); }
+                            delete-list(name) => { root.library-delete-list(name); }
                             filter-changed => { root.library-filter(); }
                             go-discover => { root.navigate("explore"); }
                             open-detail(m) => { root.open-detail(m); }
@@ -618,6 +634,9 @@ export component MainWindow inherits Window {
                             directors: root.detail-directors;
                             cast: root.detail-cast;
                             runtime-text: root.detail-runtime;
+                            custom-list-names: root.custom-list-names;
+                            selected-list-index <=> root.library-list-index;
+                            custom-list-toggle(name) => { root.custom-list-toggle(name, root.detail-media); }
                             in-library: root.detail-in-library;
                             watched: root.detail-watched;
                             has-trailer: root.detail-has-trailer;

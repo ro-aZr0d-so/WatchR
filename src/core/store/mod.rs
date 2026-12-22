@@ -1662,7 +1662,11 @@ mod tests {
             }));
             src.update_settings(json!({
                 "subtitleScale": 140,
-                "respectAddonOrder": false
+                "respectAddonOrder": false,
+                "customLists": [{
+                    "name": "Weekend",
+                    "items": [{ "id": "tt0133093", "type": "movie", "name": "The Matrix" }]
+                }]
             }));
             src.export_backup()
         };
@@ -1702,6 +1706,10 @@ mod tests {
         let settings = dst.typed_settings();
         assert_eq!(settings.subtitle_scale, 140);
         assert!(!settings.respect_addon_order);
+        assert_eq!(
+            dst.get_settings()["customLists"][0]["items"][0]["id"],
+            "tt0133093"
+        );
 
         let mut dst_restricted = LocalStandaloneStore::open(&dst_dir);
         let report_no_addons = dst_restricted.import_backup_with_options(

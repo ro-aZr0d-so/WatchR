@@ -151,7 +151,8 @@ impl EmbeddedMpvPlayer {
         let _ = lib.set_option_string(
             raw,
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=15,reconnect_on_network_error=1,reconnect_on_http_error=429,500,502,503,504",
+            // Brackets quote the comma list: unquoted, mpv rejects the whole option and reconnection is lost.
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=15,reconnect_on_network_error=1,reconnect_on_http_error=[429,500,502,503,504]",
         );
         let _ = lib.set_option_string(raw, "user-agent", BROWSER_USER_AGENT);
         let _ = lib.set_option_string(raw, "audio-channels", "auto-safe");

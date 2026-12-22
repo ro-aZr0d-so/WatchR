@@ -515,11 +515,15 @@ impl AppController {
                         return;
                     };
                     let model = match target {
-                        CardTarget::Continue => ui.get_continue_items(),
-                        CardTarget::Watchlist => ui.get_watchlist_items(),
-                        CardTarget::History => ui.get_history_items(),
-                        CardTarget::Explore(_) => ui.get_explore_items(),
+                        CardTarget::Continue => Some(ui.get_continue_items()),
+                        CardTarget::Watchlist => Some(ui.get_watchlist_items()),
+                        CardTarget::History => Some(ui.get_history_items()),
+                        CardTarget::CustomList(index) => {
+                            ui.get_custom_lists().row_data(index).map(|list| list.items)
+                        }
+                        CardTarget::Explore(_) => Some(ui.get_explore_items()),
                     };
+                    let Some(model) = model else { return };
                     let Some(mut item) = model.row_data(idx) else {
                         return;
                     };
@@ -960,8 +964,22 @@ const DEFAULT_GENRES: [&str; 14] = [
 pub(super) fn apply_explore_view(ui: &MainWindow) {
     use slint::{FilterModel, SortModel};
     let query = ui.get_explore_grid_filter().trim().to_lowercase();
+    let decade = ui.get_explore_decade_index();
+    let min_rating = match ui.get_explore_rating_index() {
+        1 => Some(6.0),
+        2 => Some(7.0),
+        3 => Some(8.0),
+        _ => None,
+    };
     let filtered = FilterModel::new(ui.get_explore_items(), move |m: &MediaCardData| {
-        query.is_empty() || m.title.to_lowercase().contains(&query)
+        explore_card_matches(
+            m.title.as_str(),
+            m.year.as_str(),
+            m.rating.as_str(),
+            &query,
+            decade,
+            min_rating,
+        )
     });
     let sort = ui.get_explore_sort_index();
     let view: ModelRc<MediaCardData> = if sort == 0 {
@@ -970,4 +988,77 @@ pub(super) fn apply_explore_view(ui: &MainWindow) {
         ModelRc::new(SortModel::new(filtered, move |a, b| compare(sort, a, b)))
     };
     ui.set_explore_view_items(view);
+}
+
+fn release_year(release_info: &str) -> Option<i32> {
+    let year = release_info.trim().get(..4)?.parse::<i32>().ok()?;
+    (1800..=3000).contains(&year).then_some(year)
+}
+
+fn explore_card_matches(
+    title: &str,
+    release_info: &str,
+    rating: &str,
+    query: &str,
+    decade: i32,
+    min_rating: Option<f32>,
+) -> bool {
+    let year = release_year(release_info);
+    let decade_matches = match decade {
+        1 => year.is_some_and(|y| (2020..=2029).contains(&y)),
+        2 => year.is_some_and(|y| (2010..=2019).contains(&y)),
+        3 => year.is_some_and(|y| (2000..=2009).contains(&y)),
+        4 => year.is_some_and(|y| (1990..=1999).contains(&y)),
+        5 => year.is_some_and(|y| y < 1990),
+        _ => true,
+    };
+    let rating_matches = min_rating.is_none_or(|minimum| {
+        rating
+            .parse::<f32>()
+            .is_ok_and(|value| value.is_finite() && value >= minimum)
+    });
+    (query.is_empty() || title.to_lowercase().contains(query)) && decade_matches && rating_matches
+}
+
+#[cfg(test)]
+mod explore_filter_tests {
+    use super::{explore_card_matches, release_year};
+
+    #[test]
+    fn parses_year_from_common_release_info_shapes() {
+        assert_eq!(release_year("2024"), Some(2024));
+        assert_eq!(release_year("2024-2025"), Some(2024));
+        assert_eq!(release_year(" 1999 "), Some(1999));
+        assert_eq!(release_year("N/A"), None);
+        assert_eq!(release_year("1000"), None);
+    }
+
+    #[test]
+    fn combines_title_decade_and_rating_filters() {
+        assert!(explore_card_matches(
+            "Example",
+            "2024-2025",
+            "8.2",
+            "exam",
+            1,
+            Some(8.0)
+        ));
+        assert!(!explore_card_matches("Example", "2019", "9.0", "", 1, None));
+        assert!(!explore_card_matches(
+            "Example",
+            "2024",
+            "",
+            "",
+            1,
+            Some(6.0)
+        ));
+        assert!(!explore_card_matches(
+            "Example",
+            "2024",
+            "NaN",
+            "",
+            1,
+            Some(6.0)
+        ));
+    }
 }

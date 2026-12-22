@@ -32,7 +32,7 @@ use crate::player::engine::{EmbeddedMpvPlayer, MpvOpenRequest};
 use crate::ui_bridge::formatters::{
     addon_to_item, library_entry_to_card, progress_entry_to_card, settings_to_ui, trakt_to_ui,
 };
-use crate::{AddonItemData, MainWindow, MediaCardData, Theme};
+use crate::{AddonItemData, CustomListData, MainWindow, MediaCardData, Theme};
 use serde_json::json;
 use slint::{ComponentHandle, FilterModel, Image, Model, ModelRc, SortModel, VecModel};
 use std::collections::HashMap;
@@ -253,6 +253,7 @@ pub(super) enum CardTarget {
     Continue,
     Watchlist,
     History,
+    CustomList(usize),
     Explore(u64),
 }
 
@@ -787,7 +788,7 @@ impl AppController {
     }
 
     pub(super) fn refresh_local_views(self: &Arc<Self>) {
-        let (addons, library, progress, settings, config_path, data_path) = {
+        let (addons, library, progress, custom_lists, settings, config_path, data_path) = {
             let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             let addons = guard.list_public_addons();
             let lib: Vec<LibraryEntry> = guard
@@ -801,13 +802,26 @@ impl AppController {
                 .filter_map(|v| serde_json::from_value(v).ok())
                 .collect();
             let settings = guard.typed_settings();
+            let custom_lists = guard
+                .get_settings()
+                .get("customLists")
+                .cloned()
+                .unwrap_or_default();
             let config_path = guard.config_dir().to_path_buf();
             let data_path = if guard.is_in_memory() {
                 PathBuf::from("(mode mémoire — non sauvegardé)")
             } else {
                 guard.db_path().to_path_buf()
             };
-            (addons, lib, prog, settings, config_path, data_path)
+            (
+                addons,
+                lib,
+                prog,
+                custom_lists,
+                settings,
+                config_path,
+                data_path,
+            )
         };
 
         let mpv_info = self.player.check_info();
@@ -830,6 +844,38 @@ impl AppController {
             .enumerate()
             .filter_map(|(i, p)| p.poster.clone().filter(|u| !u.is_empty()).map(|u| (i, u)))
             .collect();
+        let custom_list_urls: Vec<(usize, Vec<(usize, String)>)> = custom_lists
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|list| {
+                list.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| !name.trim().is_empty())
+            })
+            .enumerate()
+            .map(|(list_index, list)| {
+                let entries: Vec<LibraryEntry> = list
+                    .get("items")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                    .collect();
+                let urls = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(item_index, entry)| {
+                        entry
+                            .poster
+                            .as_deref()
+                            .filter(|url| !url.is_empty())
+                            .map(|url| (item_index, url.to_string()))
+                    })
+                    .collect();
+                (list_index, urls)
+            })
+            .collect();
 
         let up_next = continue_watching::up_next_candidates(&progress);
         let history_stats = continue_watching::watch_stats_label(&progress, chrono::Utc::now());
@@ -848,6 +894,11 @@ impl AppController {
                 .map(progress_entry_to_card)
                 .collect();
             let history_cards: Vec<_> = progress.iter().map(progress_entry_to_card).collect();
+            let custom_list_cards = custom_lists_to_ui(&custom_lists);
+            let custom_list_names: Vec<_> = custom_list_cards
+                .iter()
+                .map(|list| list.name.clone())
+                .collect();
 
             let has_cinemeta = addons.iter().any(|a| a.id == "com.linvo.cinemeta");
             let has_opensubtitles = addons.iter().any(|a| a.id == "org.stremio.opensubtitlesv3");
@@ -861,6 +912,8 @@ impl AppController {
             ui.set_watchlist_items(ModelRc::from(Rc::new(VecModel::from(watchlist_cards))));
             ui.set_continue_items(ModelRc::from(Rc::new(VecModel::from(continue_cards))));
             ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_cards))));
+            ui.set_custom_list_names(ModelRc::from(Rc::new(VecModel::from(custom_list_names))));
+            ui.set_custom_lists(ModelRc::from(Rc::new(VecModel::from(custom_list_cards))));
             ui.set_history_stats(history_stats.into());
             apply_library_view(&ui);
             ui.set_settings(settings_to_ui(
@@ -875,8 +928,38 @@ impl AppController {
         self.hydrate_list_urls(continue_urls, CardTarget::Continue);
         self.hydrate_list_urls(watchlist_urls, CardTarget::Watchlist);
         self.hydrate_list_urls(history_urls, CardTarget::History);
+        for (list_index, urls) in custom_list_urls {
+            self.hydrate_list_urls(urls, CardTarget::CustomList(list_index));
+        }
         self.resolve_up_next(up_next);
     }
+}
+
+fn custom_lists_to_ui(raw: &serde_json::Value) -> Vec<CustomListData> {
+    raw.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|list| {
+            let name = list.get("name")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let items: Vec<MediaCardData> = list
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let entry = serde_json::from_value::<LibraryEntry>(item.clone()).ok()?;
+                    Some(library_entry_to_card(&entry))
+                })
+                .collect();
+            Some(CustomListData {
+                name: name.into(),
+                items: ModelRc::from(Rc::new(VecModel::from(items))),
+            })
+        })
+        .collect()
 }
 
 impl AppController {
@@ -989,10 +1072,14 @@ fn library_counts(items: impl Iterator<Item = MediaCardData>) -> [i32; 3] {
 }
 
 pub(super) fn apply_library_view(ui: &MainWindow) {
-    let source = if ui.get_library_tab() == "history" {
-        ui.get_history_items()
-    } else {
-        ui.get_watchlist_items()
+    let source = match ui.get_library_tab().as_str() {
+        "history" => ui.get_history_items(),
+        "custom" => ui
+            .get_custom_lists()
+            .row_data(usize::try_from(ui.get_library_list_index()).unwrap_or(usize::MAX))
+            .map(|list| list.items)
+            .unwrap_or_else(|| ModelRc::from(Rc::new(VecModel::default()))),
+        _ => ui.get_watchlist_items(),
     };
     let media_type = ui.get_library_type().to_string();
     let query = ui.get_library_query().trim().to_lowercase();

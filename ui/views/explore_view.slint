@@ -21,10 +21,13 @@ export component ExploreView inherits Rectangle {
     in-out property <int> catalog-index: 0;
     in-out property <int> sort-index: 0;
     in-out property <string> grid-filter;
+    in-out property <int> decade-index: 0;
+    in-out property <int> rating-index: 0;
     callback view-changed();
     property <bool> filters-open: false;
     property <int> active-filters: (root.catalog-index > 0 ? 1 : 0) + (root.genre-index > 0 ? 1 : 0)
-        + (root.sort-index > 0 ? 1 : 0) + (root.grid-filter != "" ? 1 : 0);
+        + (root.sort-index > 0 ? 1 : 0) + (root.grid-filter != "" ? 1 : 0)
+        + (root.decade-index > 0 ? 1 : 0) + (root.rating-index > 0 ? 1 : 0);
     in-out property <string> selected-genre: "Tous";
     in-out property <int> genre-index: 0;
     in property <[string]> genres: ["Tous"];
@@ -71,6 +74,19 @@ export component ExploreView inherits Rectangle {
         root.has-preview = false;
         root.search-query = "";
         root.filter-changed(root.selected-type, root.selected-genre);
+    }
+    function clear-grid-filters() {
+        root.grid-filter = "";
+        root.sort-index = 0;
+        root.decade-index = 0;
+        root.rating-index = 0;
+        root.catalog-index = 0;
+        root.genre-index = 0;
+        root.selected-genre = "Tous";
+        root.search-query = "";
+        root.has-preview = false;
+        root.filter-changed(root.selected-type, "Tous");
+        root.view-changed();
     }
 
     property <bool> split-preview: root.width >= 980px;
@@ -160,6 +176,12 @@ export component ExploreView inherits Rectangle {
                         placeholder: "Filtrer la grille...";
                         edited(q) => { root.view-changed(); }
                     }
+                WatchrButton {
+                    label: (root.filters-open ? "Filtres −" : "Filtres +")
+                        + (root.decade-index > 0 || root.rating-index > 0 ? " · avancés" : "");
+                    active: root.filters-open || root.decade-index > 0 || root.rating-index > 0;
+                    clicked => { root.filters-open = !root.filters-open; }
+                }
             }
             if root.width < 1200px: HorizontalLayout {
                 spacing: 8px;
@@ -169,8 +191,12 @@ export component ExploreView inherits Rectangle {
                     active: root.filters-open || root.active-filters > 0;
                     clicked => { root.filters-open = !root.filters-open; }
                 }
+                if root.active-filters > 0: WatchrButton {
+                    label: "Effacer les filtres";
+                    clicked => { root.clear-grid-filters(); }
+                }
             }
-            if root.width < 1200px && root.filters-open: Rectangle {
+            if root.filters-open: Rectangle {
                 background: #151c2acc;
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
@@ -180,44 +206,68 @@ export component ExploreView inherits Rectangle {
                     spacing: 10px;
                     Row {
                         PillSelect {
-                        horizontal-stretch: 1;
-                        min-width: 150px;
-                        prefix: "Catalogue : ";
-                        options: root.catalogs;
-                        current <=> root.catalog-index;
-                        changed(i) => { root.reset-genre(); }
-                    }
-                        PillSelect {
-                        horizontal-stretch: 1;
-                        min-width: 150px;
-                        prefix: "Genre : ";
-                        options: root.genres;
-                        current <=> root.genre-index;
-                        changed(i) => {
-                            root.selected-genre = root.genres[i];
-                            root.has-preview = false;
-                            root.search-query = "";
-                            root.filter-changed(root.selected-type, root.selected-genre);
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            prefix: "Catalogue : ";
+                            options: root.catalogs;
+                            current <=> root.catalog-index;
+                            changed(i) => { root.reset-genre(); }
                         }
-                    }
+                        PillSelect {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            prefix: "Genre : ";
+                            options: root.genres;
+                            current <=> root.genre-index;
+                            changed(i) => {
+                                root.selected-genre = root.genres[i];
+                                root.has-preview = false;
+                                root.search-query = "";
+                                root.filter-changed(root.selected-type, root.selected-genre);
+                            }
+                        }
                     }
                     Row {
                         PillSelect {
-                        horizontal-stretch: 1;
-                        min-width: 150px;
-                        prefix: "Tri : ";
-                        options: ["Défaut", "Mieux notés", "Plus récents", "A → Z"];
-                        current <=> root.sort-index;
-                        changed(i) => { root.view-changed(); }
-                    }
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            prefix: "Tri : ";
+                            options: ["Défaut", "Mieux notés", "Plus récents", "A → Z"];
+                            current <=> root.sort-index;
+                            changed(i) => { root.view-changed(); }
+                        }
                         WatchrInput {
-                        horizontal-stretch: 1;
-                        min-width: 140px;
-                        height: 46px;
-                        text <=> root.grid-filter;
-                        placeholder: "Filtrer la grille...";
-                        edited(q) => { root.view-changed(); }
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            height: 46px;
+                            text <=> root.grid-filter;
+                            placeholder: "Filtrer la grille...";
+                            edited(q) => { root.view-changed(); }
+                        }
                     }
+                    Row {
+                        PillSelect {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            prefix: "Période : ";
+                            options: ["Toutes", "2020–2029", "2010–2019", "2000–2009", "1990–1999", "Avant 1990"];
+                            current <=> root.decade-index;
+                            changed(i) => { root.view-changed(); }
+                        }
+                        PillSelect {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            prefix: "Note min. : ";
+                            options: ["Toutes", "6+", "7+", "8+"];
+                            current <=> root.rating-index;
+                            changed(i) => { root.view-changed(); }
+                        }
+                    }
+                    if root.active-filters > 0: HorizontalLayout {
+                        WatchrButton {
+                            label: "Effacer les filtres";
+                            clicked => { root.clear-grid-filters(); }
+                        }
                     }
                 }
             }
@@ -234,7 +284,10 @@ export component ExploreView inherits Rectangle {
                 }
                 WatchrButton {
                     label: "Effacer";
-                    clicked => { root.reset-genre(); }
+                    clicked => {
+                        root.search-query = "";
+                        root.clear-grid-filters();
+                    }
                 }
             }
 
@@ -253,14 +306,26 @@ export component ExploreView inherits Rectangle {
 
             if !root.loading && root.items.length == 0: Rectangle {
                 vertical-stretch: 1;
-                Text {
-                    width: parent.width - 24px;
-                    color: root.error != "" ? #f87171 : Theme.text-muted;
-                    text: root.error != "" ? root.error : root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »." : "Aucun titre dans ce catalogue.";
-                    font-size: 15px;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        max-width: 900px;
+                        color: root.error != "" ? #f87171 : Theme.text-muted;
+                        text: root.error != "" ? root.error
+                            : (root.search-query != "" ? "Aucun résultat pour « " + root.search-query + " »."
+                            : (root.active-filters > 0 ? "Aucun titre ne correspond à ces filtres." : "Aucun titre dans ce catalogue."));
+                        font-size: 15px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if root.error == "" && root.active-filters > 0: WatchrButton {
+                        label: "Effacer les filtres";
+                        active: true;
+                        clicked => { root.clear-grid-filters(); }
+                    }
                 }
             }
 
