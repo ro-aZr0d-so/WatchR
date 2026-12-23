@@ -182,6 +182,9 @@ pub(super) struct ActiveMediaSession {
     pub auto_skipped_target: Option<i64>,
     pub next_ep_prefetched: bool,
     pub active_stream_index: Option<usize>,
+    /// Switch to the next source when this one errors or stays stuck buffering.
+    pub auto_fallback: bool,
+    pub stall_since: Option<Instant>,
 }
 
 pub(super) struct DetailContext {

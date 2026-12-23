@@ -195,6 +195,8 @@ impl AppController {
                         auto_skipped_target: None,
                         next_ep_prefetched: false,
                         active_stream_index: Some(stream_idx),
+                        auto_fallback: true,
+                        stall_since: None,
                     };
                     StreamAction::Http {
                         req,
@@ -243,6 +245,9 @@ impl AppController {
                         auto_skipped_target: None,
                         next_ep_prefetched: false,
                         active_stream_index: Some(stream_idx),
+                        // Torrent startup is slow by nature: never treat it as a dead stream.
+                        auto_fallback: false,
+                        stall_since: None,
                     };
                     StreamAction::P2p {
                         req,
@@ -623,6 +628,7 @@ impl AppController {
                     active_stream_idx,
                     auto_skip_to,
                     prefetch_target,
+                    stall_action,
                 ) = {
                     let mut guard = ctrl
                         .active_session
@@ -696,6 +702,11 @@ impl AppController {
                                 state.duration,
                             ));
                         }
+                        let stall_action = if session.auto_fallback {
+                            stall_step(&state, session, Instant::now())
+                        } else {
+                            None
+                        };
                         (
                             has_next,
                             next_label,
@@ -704,11 +715,22 @@ impl AppController {
                             session.active_stream_index,
                             auto_skip_to,
                             prefetch_target,
+                            stall_action,
                         )
                     } else {
-                        (false, String::new(), false, None, None, None, None)
+                        (false, String::new(), false, None, None, None, None, None)
                     }
                 };
+
+                match stall_action {
+                    Some(StallAction::SwitchNow) => {
+                        if let Some(from) = active_stream_idx {
+                            ctrl.switch_to_next_stream(from, state.time_pos);
+                        }
+                    }
+                    Some(StallAction::Watch { since, limit }) => ctrl.watch_stall(since, limit),
+                    None => {}
+                }
 
                 if let Some(target) = auto_skip_to {
                     let p_skip = Arc::clone(&ctrl.player);
@@ -904,6 +926,95 @@ impl AppController {
 
 /// Next track after the selected one, wrapping around. With `allow_off`, the cycle passes through
 /// "disabled" (`None`) after the last track.
+const STARTUP_STALL_LIMIT: Duration = Duration::from_secs(20);
+const PLAYBACK_STALL_LIMIT: Duration = Duration::from_secs(45);
+
+#[derive(Debug, PartialEq)]
+enum StallAction {
+    SwitchNow,
+    Watch { since: Instant, limit: Duration },
+}
+
+/// How long the stream may stay stuck before it counts as dead, `None` when it is not stuck.
+fn stall_limit(state: &MpvPlaybackState) -> Option<Duration> {
+    if state.paused || state.eof_reached || state.error.is_some() {
+        None
+    } else if !state.video_ready {
+        Some(STARTUP_STALL_LIMIT)
+    } else if state.buffering {
+        Some(PLAYBACK_STALL_LIMIT)
+    } else {
+        None
+    }
+}
+
+/// Tracks the stall clock of the session; switching is one-shot per session.
+fn stall_step(
+    state: &MpvPlaybackState,
+    session: &mut ActiveMediaSession,
+    now: Instant,
+) -> Option<StallAction> {
+    if state.error.is_some() {
+        session.auto_fallback = false;
+        return Some(StallAction::SwitchNow);
+    }
+    let Some(limit) = stall_limit(state) else {
+        session.stall_since = None;
+        return None;
+    };
+    if session.stall_since.is_some() {
+        return None;
+    }
+    session.stall_since = Some(now);
+    Some(StallAction::Watch { since: now, limit })
+}
+
+impl AppController {
+    /// mpv emits nothing while a dead stream hangs, so the stall is re-checked after its limit.
+    fn watch_stall(self: &Arc<Self>, since: Instant, limit: Duration) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(limit).await;
+            let still_stuck = stall_limit(&ctrl.player.get_state()).is_some();
+            let from = {
+                let mut guard = ctrl
+                    .active_session
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match guard.as_mut() {
+                    Some(s) if s.auto_fallback && s.stall_since == Some(since) => {
+                        if still_stuck {
+                            s.auto_fallback = false;
+                            s.active_stream_index
+                        } else {
+                            s.stall_since = None;
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(from) = from {
+                ctrl.switch_to_next_stream(from, ctrl.player.get_state().time_pos);
+            }
+        });
+    }
+
+    fn switch_to_next_stream(self: &Arc<Self>, from: usize, time_pos: f64) {
+        let next = self.next_playable_stream_index(Some(from));
+        if next < 0 {
+            self.show_toast("Flux bloqué et aucune autre source lisible.");
+            return;
+        }
+        self.show_toast("Flux bloqué : passage automatique à la source suivante.");
+        let resume = (time_pos > 5.0).then_some(time_pos);
+        let ctrl = Arc::clone(self);
+        // Never reopen the player from inside its own event callback.
+        self.rt
+            .spawn(async move { ctrl.launch_stream_index(next as usize, resume, true) });
+    }
+}
+
 fn ytdlp_available() -> bool {
     let exe = if cfg!(windows) {
         "yt-dlp.exe"
@@ -1041,5 +1152,86 @@ mod track_cycle_tests {
         assert_eq!(next_track_id(&tracks(None), true), Some(1));
         assert_eq!(next_track_id(&tracks(Some(1)), false), Some(1));
         assert_eq!(next_track_id(&[], false), None);
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    fn session() -> ActiveMediaSession {
+        ActiveMediaSession {
+            media_type: "movie".into(),
+            media_id: "tt1".into(),
+            name: String::new(),
+            poster: None,
+            background: None,
+            season: None,
+            episode: None,
+            episode_title: None,
+            stream_name: String::new(),
+            next_episode: None,
+            last_saved_at: Instant::now(),
+            last_scrobble_paused: None,
+            auto_skipped_target: None,
+            next_ep_prefetched: false,
+            active_stream_index: Some(0),
+            auto_fallback: true,
+            stall_since: None,
+        }
+    }
+
+    fn playing(buffering: bool) -> MpvPlaybackState {
+        MpvPlaybackState {
+            video_ready: true,
+            buffering,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn startup_and_rebuffering_use_their_own_limits() {
+        assert_eq!(
+            stall_limit(&MpvPlaybackState::default()),
+            Some(STARTUP_STALL_LIMIT)
+        );
+        assert_eq!(stall_limit(&playing(true)), Some(PLAYBACK_STALL_LIMIT));
+        assert_eq!(stall_limit(&playing(false)), None);
+        let paused = MpvPlaybackState {
+            paused: true,
+            ..playing(true)
+        };
+        assert_eq!(stall_limit(&paused), None);
+    }
+
+    #[test]
+    fn starts_one_watch_per_stall_and_resets_on_recovery() {
+        let mut s = session();
+        let t0 = Instant::now();
+        let first = stall_step(&playing(true), &mut s, t0);
+        assert_eq!(
+            first,
+            Some(StallAction::Watch {
+                since: t0,
+                limit: PLAYBACK_STALL_LIMIT
+            })
+        );
+        assert_eq!(stall_step(&playing(true), &mut s, Instant::now()), None);
+        assert_eq!(stall_step(&playing(false), &mut s, Instant::now()), None);
+        assert_eq!(s.stall_since, None);
+    }
+
+    #[test]
+    fn error_switches_once() {
+        let mut s = session();
+        let err = MpvPlaybackState {
+            error: Some("x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            stall_step(&err, &mut s, Instant::now()),
+            Some(StallAction::SwitchNow)
+        );
+        assert!(!s.auto_fallback);
     }
 }

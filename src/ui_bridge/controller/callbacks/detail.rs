@@ -482,6 +482,8 @@ impl AppController {
                         auto_skipped_target: None,
                         next_ep_prefetched: false,
                         active_stream_index: None,
+                        auto_fallback: false,
+                        stall_since: None,
                     });
                 }
                 let weak = ctrl.ui_weak.clone();
