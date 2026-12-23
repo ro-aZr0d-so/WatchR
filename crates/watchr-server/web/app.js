@@ -60,7 +60,11 @@
     }
     const text = await res.text();
     const data = text ? JSON.parse(text) : null;
-    if (!res.ok) throw new Error(data?.message || `Erreur ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data?.message || `Erreur ${res.status}`);
+      err.code = data?.error;
+      throw err;
+    }
     return data;
   }
 
@@ -418,6 +422,9 @@
       if (isRegister) {
         const inv = $("auth-invite").value.trim();
         if (inv) payload.invite_code = inv;
+      } else {
+        const totp = $("auth-totp").value.trim();
+        if (totp) payload.totp_code = totp;
       }
       const data = await api(endpoint, {
         method: "POST",
@@ -430,7 +437,13 @@
       });
       renderAuthState();
     } catch (err) {
-      $("auth-error").textContent = err.message;
+      if (err.code === "totp_required") {
+        $("auth-totp").hidden = false;
+        $("auth-totp").focus();
+        $("auth-error").textContent = "Saisis le code à 6 chiffres de ton application d'authentification.";
+      } else {
+        $("auth-error").textContent = err.message;
+      }
       $("auth-error").hidden = false;
     }
   });

@@ -8,6 +8,8 @@ use watchr_shared::ApiError;
 pub enum AppError {
     BadRequest(&'static str),
     Unauthorized,
+    /// Right password, but the account also needs its authenticator code.
+    TotpRequired,
     Forbidden,
     ForbiddenMsg(&'static str),
     NotFound,
@@ -26,6 +28,11 @@ impl IntoResponse for AppError {
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "invalid or expired credentials",
+            ),
+            AppError::TotpRequired => (
+                StatusCode::UNAUTHORIZED,
+                "totp_required",
+                "two-factor code required",
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "not allowed"),
             AppError::ForbiddenMsg(m) => (StatusCode::FORBIDDEN, "forbidden", m),

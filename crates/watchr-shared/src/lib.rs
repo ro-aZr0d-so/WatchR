@@ -60,6 +60,8 @@ pub struct UserProfile {
     /// `#RRGGBB` behind the avatar initial.
     #[serde(default)]
     pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub totp_enabled: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +76,22 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// Authenticator code, required once two-factor login is enabled.
+    #[serde(default)]
+    pub totp_code: Option<String>,
+}
+
+/// Answer of `/api/me/totp/setup`: the secret to add to an authenticator app.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TotpSetupResponse {
+    pub secret: String,
+    pub otpauth_uri: String,
+}
+
+/// Body of `/api/me/totp/enable` and `/api/me/totp/disable`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TotpCodeRequest {
+    pub code: String,
 }
 
 /// Body of `/api/auth/refresh` and `/api/auth/logout`.

@@ -13,6 +13,7 @@ pub mod party;
 pub mod rate_limit;
 mod routes;
 pub mod social;
+pub mod totp;
 pub mod util;
 mod ws;
 

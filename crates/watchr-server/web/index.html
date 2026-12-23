@@ -34,6 +34,7 @@
         <input id="auth-user" type="text" autocomplete="username" placeholder="Nom d'utilisateur" required>
         <input id="auth-pass" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
         <input id="auth-invite" type="text" autocomplete="off" placeholder="Code d'invitation (si requis)" hidden>
+        <input id="auth-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Code de l'application d'authentification" hidden>
         <button type="submit" class="btn primary" id="auth-submit">Connexion</button>
       </form>
       <p id="auth-error" class="error" hidden></p>

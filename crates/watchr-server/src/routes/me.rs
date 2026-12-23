@@ -20,12 +20,13 @@ struct UserRow {
     bio: String,
     favorite_genres: String,
     avatar_color: Option<String>,
+    totp_enabled: bool,
 }
 
 pub(crate) async fn load_profile(db: &SqlitePool, user_id: i64) -> AppResult<UserProfile> {
     let row: UserRow = sqlx::query_as(
         "SELECT id, username, friend_code, role, avatar_url, prefs, invisible, created_at,
-                bio, favorite_genres, avatar_color
+                bio, favorite_genres, avatar_color, totp_enabled
          FROM users WHERE id = ?1",
     )
     .bind(user_id)
@@ -45,6 +46,7 @@ pub(crate) async fn load_profile(db: &SqlitePool, user_id: i64) -> AppResult<Use
         bio: row.bio,
         favorite_genres: serde_json::from_str(&row.favorite_genres).unwrap_or_default(),
         avatar_color: row.avatar_color,
+        totp_enabled: row.totp_enabled,
     })
 }
 

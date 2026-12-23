@@ -279,3 +279,78 @@ async fn logins_are_throttled_per_username_whatever_the_ip() {
         "other accounts are unaffected"
     );
 }
+
+fn totp_code(secret_b32: &str, step: u64) -> String {
+    let secret = watchr_server::totp::base32_decode(secret_b32).unwrap();
+    format!("{:06}", watchr_server::totp::code_at(&secret, step))
+}
+
+#[tokio::test]
+async fn two_factor_login_requires_a_fresh_code() {
+    let (app, _) = setup().await;
+    let (_, body) = register(&app, "Trinity").await;
+    let token = str_at(&body, &["tokens", "access_token"]).to_string();
+    let post = |path: &'static str, body: serde_json::Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move { call(&app, Method::POST, path, Some(&token), Some(body)).await }
+    };
+
+    let (st, setup) = call(&app, Method::POST, "/api/me/totp/setup", Some(&token), None).await;
+    assert_eq!(st, StatusCode::OK, "{setup}");
+    let secret = str_at(&setup, &["secret"]).to_string();
+    // Fixed once: the server accepts one step either side, so a 30 s boundary cannot flake.
+    let now = (watchr_server::util::now_ms() / 1000) as u64 / 30;
+    assert!(str_at(&setup, &["otpauth_uri"]).starts_with("otpauth://totp/WatchR:Trinity?secret="));
+
+    let (st, _) = post("/api/me/totp/enable", json!({"code": "000000"})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = post(
+        "/api/me/totp/enable",
+        json!({"code": totp_code(&secret, now)}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(me(&app, &token).await["totp_enabled"], true);
+    let (st, _) = call(&app, Method::POST, "/api/me/totp/setup", Some(&token), None).await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "setup cannot replace an active secret"
+    );
+
+    let login = |code: Option<String>| {
+        let app = app.clone();
+        async move {
+            let mut body = json!({"username": "Trinity", "password": "hunter2-hunter2"});
+            if let Some(code) = code {
+                body["totp_code"] = json!(code);
+            }
+            call(&app, Method::POST, "/api/auth/login", None, Some(body)).await
+        }
+    };
+    let (st, err) = login(None).await;
+    assert_eq!(
+        (st, err["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("totp_required"))
+    );
+    let (st, _) = login(Some(totp_code(&secret, now))).await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "the code used to enable cannot be replayed"
+    );
+    let (st, _) = login(Some(totp_code(&secret, now + 1))).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = post("/api/me/totp/disable", json!({"code": "123"})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // The next step was spent by the login: disabling needs a later one.
+    let (st, _) = post(
+        "/api/me/totp/disable",
+        json!({"code": totp_code(&secret, now + 1)}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(me(&app, &token).await["totp_enabled"], true);
+}

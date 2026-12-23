@@ -5,6 +5,7 @@ mod friends;
 mod me;
 mod social;
 mod sync;
+mod totp;
 mod web;
 
 use axum::Router;
@@ -55,6 +56,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/shared-addons", get(admin::shared_addons))
         .route("/me/aiostreams", post(me::aiostreams))
+        .route("/me/totp/setup", post(totp::setup))
+        .route("/me/totp/enable", post(totp::enable))
+        .route("/me/totp/disable", post(totp::disable))
         .route("/client/latest", get(client::latest));
 
     let mut app = Router::new()

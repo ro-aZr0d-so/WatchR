@@ -128,16 +128,26 @@ pub async fn login(
     state
         .login_limiter
         .check(Some(req.username.trim().to_lowercase()))?;
-    let row: Option<(i64, String, String)> =
-        sqlx::query_as("SELECT id, password_hash, role FROM users WHERE username = ?1")
-            .bind(req.username.trim())
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(i64, String, String, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, role, totp_enabled FROM users WHERE username = ?1",
+    )
+    .bind(req.username.trim())
+    .fetch_optional(&state.db)
+    .await?;
     let ok = verify_password(req.password, row.as_ref().map(|r| r.1.clone())).await?;
-    let (user_id, role) = match row {
-        Some((id, _, role)) if ok => (id, Role::parse(&role).unwrap_or(Role::User)),
+    let (user_id, role, totp_enabled) = match row {
+        Some((id, _, role, totp)) if ok => (id, Role::parse(&role).unwrap_or(Role::User), totp),
         _ => return Err(AppError::Unauthorized),
     };
+    if totp_enabled {
+        let code = req.totp_code.as_deref().map(str::trim).unwrap_or("");
+        if code.is_empty() {
+            return Err(AppError::TotpRequired);
+        }
+        if !super::totp::consume_code(&state, user_id, code, true).await? {
+            return Err(AppError::Unauthorized);
+        }
+    }
 
     let tokens = {
         let mut conn = state.db.acquire().await?;
