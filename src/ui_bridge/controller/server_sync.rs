@@ -50,8 +50,14 @@ impl AppController {
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut next = server_to_ui(&session, &status, busy);
+            let typed = ui.get_server();
+            next.totp_code = typed.totp_code.clone();
+            if next.connected && !next.totp_enabled {
+                next.totp_secret = typed.totp_secret.clone();
+                next.totp_uri = typed.totp_uri.clone();
+            }
             if !next.connected {
-                let typed = ui.get_server();
+                next.needs_totp = typed.needs_totp;
                 if !typed.url.is_empty() {
                     next.url = typed.url;
                 }
@@ -71,6 +77,7 @@ impl AppController {
         url: String,
         username: String,
         password: String,
+        totp_code: String,
         register: bool,
     ) {
         let ctrl = Arc::clone(self);
@@ -84,12 +91,32 @@ impl AppController {
             let result = if register {
                 api.register(&username, &password).await
             } else {
-                api.login(&username, &password).await
+                let code = Some(totp_code.trim()).filter(|c| !c.is_empty());
+                api.login(&username, &password, code).await
             };
             let auth = match result {
                 Ok(auth) => auth,
+                Err(ApiError::Unauthorized) if !totp_code.trim().is_empty() => {
+                    return ctrl
+                        .show_server_state("Code de double authentification incorrect.", false);
+                }
                 Err(ApiError::Unauthorized) => {
                     return ctrl.show_server_state("Identifiant ou mot de passe incorrect.", false);
+                }
+                Err(ApiError::TotpRequired) => {
+                    ctrl.show_server_state(
+                        "Saisis le code à 6 chiffres de ton application d'authentification.",
+                        false,
+                    );
+                    let weak = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let mut s = ui.get_server();
+                            s.needs_totp = true;
+                            ui.set_server(s);
+                        }
+                    });
+                    return;
                 }
                 Err(err) => {
                     let msg = scrub_secrets_from_text(&err.to_string(), "");
@@ -112,6 +139,7 @@ impl AppController {
                 shared_addons_at: 0,
                 published_addons_hash: String::new(),
                 aiostreams_manifest: String::new(),
+                totp_enabled: auth.user.totp_enabled,
             };
             let stored = session.clone();
             let can_addons = stored.can_manage_addons();
@@ -120,6 +148,10 @@ impl AppController {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_show_login(false);
+                    let mut s = ui.get_server();
+                    s.needs_totp = false;
+                    s.totp_code = "".into();
+                    ui.set_server(s);
                     if !can_addons && ui.get_current_page() == "addons" {
                         ui.set_current_page("discover".into());
                     }
@@ -131,6 +163,67 @@ impl AppController {
             ));
             ctrl.run_server_sync(true).await;
             ctrl.on_server_connected();
+        });
+    }
+
+    /// Starts two-factor setup: shows the secret to add to an authenticator app.
+    pub(super) fn totp_setup(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            match ctrl
+                .friends_call(|api, t| async move { api.totp_setup(t).await })
+                .await
+            {
+                Ok(setup) => {
+                    let weak = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let mut s = ui.get_server();
+                            s.totp_secret = setup.secret.into();
+                            s.totp_uri = setup.otpauth_uri.into();
+                            s.totp_code = "".into();
+                            ui.set_server(s);
+                        }
+                    });
+                }
+                Err(err) => ctrl.show_toast(scrub_secrets_from_text(&err, "")),
+            }
+        });
+    }
+
+    /// Confirms a pending setup (`enable`) or turns two-factor login off.
+    pub(super) fn totp_set(self: &Arc<Self>, enable: bool, code: String) {
+        let ctrl = Arc::clone(self);
+        self.rt.spawn(async move {
+            let res = ctrl
+                .friends_call(|api, t| {
+                    let code = code.clone();
+                    async move { api.totp_set(t, enable, &code).await }
+                })
+                .await;
+            match res {
+                Ok(()) => {
+                    ctrl.update_server_session(move |s| s.totp_enabled = enable)
+                        .await;
+                    let weak = ctrl.ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let mut s = ui.get_server();
+                            s.totp_enabled = enable;
+                            s.totp_secret = "".into();
+                            s.totp_uri = "".into();
+                            s.totp_code = "".into();
+                            ui.set_server(s);
+                        }
+                    });
+                    ctrl.show_toast(if enable {
+                        "Double authentification activée."
+                    } else {
+                        "Double authentification désactivée."
+                    });
+                }
+                Err(err) => ctrl.show_toast(scrub_secrets_from_text(&err, "")),
+            }
         });
     }
 

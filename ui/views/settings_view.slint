@@ -127,6 +127,8 @@ component SettingsContentPane inherits Flickable {
     callback export-backup(string);
     callback import-backup(string);
     callback open-logs();
+    callback totp-setup();
+    callback totp-set(bool, string);
 
     // Holds the AIOStreams password for clipboard copy even when the visible field is masked.
     aio-pw-copy := WatchrInput {
@@ -716,6 +718,66 @@ component SettingsContentPane inherits Flickable {
             }
         }
 
+        if root.section == "server" && root.server.connected: SettingCard {
+            title: "Double authentification";
+            Text {
+                text: root.server.totp-enabled
+                    ? "Active : chaque connexion demande le code de ton application d'authentification."
+                    : "Protège ton compte avec un code à 6 chiffres (Aegis, Google Authenticator, 2FAS…) en plus du mot de passe.";
+                color: Theme.text-muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if !root.server.totp-enabled && root.server.totp-secret == "": HorizontalLayout {
+                alignment: start;
+                WatchrButton { label: "Activer la double authentification"; primary: true; clicked => { root.totp-setup(); } }
+            }
+            if !root.server.totp-enabled && root.server.totp-secret != "": VerticalLayout {
+                spacing: 10px;
+                Text { text: "1. Ajoute cette clé dans ton application :"; color: Theme.text-secondary; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    secret-field := WatchrInput { horizontal-stretch: 1; read-only: true; text: root.server.totp-secret; }
+                    WatchrButton { label: "Copier"; clicked => { secret-field.copy-all(); root.copied(); } }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    uri-field := WatchrInput { horizontal-stretch: 1; read-only: true; text: root.server.totp-uri; }
+                    WatchrButton { label: "Copier le lien otpauth"; clicked => { uri-field.copy-all(); root.copied(); } }
+                }
+                Text { text: "2. Saisis le code qu'elle affiche pour confirmer :"; color: Theme.text-secondary; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    WatchrInput {
+                        horizontal-stretch: 1;
+                        text <=> root.server.totp-code;
+                        placeholder: "123456";
+                        accepted => { root.totp-set(true, root.server.totp-code); }
+                    }
+                    WatchrButton {
+                        label: "Confirmer";
+                        primary: true;
+                        disabled: root.server.totp-code == "";
+                        clicked => { root.totp-set(true, root.server.totp-code); }
+                    }
+                }
+            }
+            if root.server.totp-enabled: HorizontalLayout {
+                spacing: 12px;
+                WatchrInput {
+                    horizontal-stretch: 1;
+                    text <=> root.server.totp-code;
+                    placeholder: "Code actuel pour désactiver";
+                }
+                WatchrButton {
+                    label: "Désactiver";
+                    danger: true;
+                    disabled: root.server.totp-code == "";
+                    clicked => { root.totp-set(false, root.server.totp-code); }
+                }
+            }
+        }
+
         if root.section == "shortcuts": SettingCard {
             title: "Lecteur";
             ShortcutRow { keys: "Espace"; action: "Lecture / pause"; }
@@ -942,6 +1004,8 @@ export component SettingsView inherits Rectangle {
     callback export-backup(string);
     callback import-backup(string);
     callback open-logs();
+    callback totp-setup();
+    callback totp-set(bool, string);
 
     property <bool> stacked: root.width < 880px;
     property <string> query;
@@ -1052,6 +1116,8 @@ export component SettingsView inherits Rectangle {
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
             open-logs => { root.open-logs(); }
+            totp-setup => { root.totp-setup(); }
+            totp-set(on, c) => { root.totp-set(on, c); }
         }
     }
 
@@ -1118,6 +1184,8 @@ export component SettingsView inherits Rectangle {
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
             open-logs => { root.open-logs(); }
+            totp-setup => { root.totp-setup(); }
+            totp-set(on, c) => { root.totp-set(on, c); }
         }
     }
 }

@@ -251,6 +251,13 @@ export struct ServerStateData {
     is-admin: bool,
     // Admin, or no account: the Addons section is shown.
     can-manage-addons: bool,
+    totp-enabled: bool,
+    // The login was refused until the authenticator code is given.
+    needs-totp: bool,
+    totp-code: string,
+    // Pending setup, shown until the first code confirms it.
+    totp-secret: string,
+    totp-uri: string,
 }
 
 export struct TraktStateData {

@@ -6,9 +6,19 @@ impl AppController {
     pub(super) fn bind_social_and_party_callbacks(self: &Arc<Self>, ui: &MainWindow) {
         {
             let ctrl = Arc::clone(self);
-            ui.on_server_connect(move |url, username, password, register| {
-                ctrl.connect_server(url.into(), username.into(), password.into(), register);
+            ui.on_server_connect(move |url, username, password, totp, register| {
+                ctrl.connect_server(
+                    url.into(),
+                    username.into(),
+                    password.into(),
+                    totp.into(),
+                    register,
+                );
             });
+            let ctrl = Arc::clone(self);
+            ui.on_totp_setup(move || ctrl.totp_setup());
+            let ctrl = Arc::clone(self);
+            ui.on_totp_set(move |enable, code| ctrl.totp_set(enable, code.into()));
             let ctrl = Arc::clone(self);
             ui.on_server_disconnect(move || ctrl.disconnect_server());
             let ctrl = Arc::clone(self);

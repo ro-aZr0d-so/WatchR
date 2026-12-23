@@ -305,7 +305,9 @@ export component MainWindow inherits Window {
     callback save-settings(SettingsData);
     callback start-trakt-auth(string, string);
     callback disconnect-trakt();
-    callback server-connect(string, string, string, bool);
+    callback server-connect(string, string, string, string, bool);
+    callback totp-setup();
+    callback totp-set(bool, string);
     callback server-disconnect();
     callback server-sync();
     callback friend-add(string);
@@ -768,6 +770,8 @@ export component MainWindow inherits Window {
                             export-backup(p) => { root.export-backup(p); }
                             import-backup(p) => { root.import-backup(p); }
                             open-logs => { root.open-logs(); }
+                            totp-setup => { root.totp-setup(); }
+                            totp-set(on, c) => { root.totp-set(on, c); }
                         }
                     }
                 }
@@ -884,7 +888,7 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         server <=> root.server;
-        submit(u, n, p, i) => { root.server-connect(u, n, p, i); }
+        submit(u, n, p, t, i) => { root.server-connect(u, n, p, t, i); }
         skip => {
             root.show-login = false;
             root.server-skip-login();

@@ -29,7 +29,7 @@ component ModeTab inherits Rectangle {
 // Full-window account screen, shown at startup until the user signs in or skips.
 export component LoginView inherits Rectangle {
     in-out property <ServerStateData> server;
-    callback submit(string, string, string, bool);
+    callback submit(string, string, string, string, bool);
     callback skip();
 
     property <bool> register: false;
@@ -37,7 +37,7 @@ export component LoginView inherits Rectangle {
 
     function send() {
         if !root.server.busy {
-            root.submit(root.server.url, root.server.username, root.server.password, root.register);
+            root.submit(root.server.url, root.server.username, root.server.password, root.server.totp-code, root.register);
         }
     }
 
@@ -102,6 +102,11 @@ export component LoginView inherits Rectangle {
             WatchrInput { text <=> root.server.url; placeholder: "Adresse du serveur (https://…)"; accepted => { root.send(); } }
             WatchrInput { text <=> root.server.username; placeholder: "Nom d'utilisateur"; accepted => { root.send(); } }
             WatchrInput { text <=> root.server.password; placeholder: "Mot de passe"; password: true; accepted => { root.send(); } }
+            if root.server.needs-totp && !root.register: WatchrInput {
+                text <=> root.server.totp-code;
+                placeholder: "Code à 6 chiffres de l'application d'authentification";
+                accepted => { root.send(); }
+            }
 
             if root.server.status-message != "": Text {
                 text: root.server.status-message;
@@ -114,7 +119,8 @@ export component LoginView inherits Rectangle {
                 label: root.server.busy ? "Connexion…" : root.register ? "Créer mon compte" : "Se connecter";
                 primary: true;
                 disabled: root.server.busy
-                    || root.server.url == "" || root.server.username == "" || root.server.password == "";
+                    || root.server.url == "" || root.server.username == "" || root.server.password == ""
+                    || (root.server.needs-totp && !root.register && root.server.totp-code == "");
                 clicked => { root.send(); }
             }
 

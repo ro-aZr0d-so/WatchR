@@ -370,6 +370,8 @@ pub struct WatchrServerSettings {
     pub published_addons_hash: String,
     /// Manifest of the user's own AIOStreams addon: never shared nor replaced.
     pub aiostreams_manifest: String,
+    /// Two-factor login is on for this account (mirrors the server profile).
+    pub totp_enabled: bool,
 }
 
 impl WatchrServerSettings {

@@ -671,6 +671,11 @@ pub fn server_to_ui(
         status_message: status_message.into(),
         is_admin: session.is_connected() && session.is_admin(),
         can_manage_addons: session.can_manage_addons(),
+        totp_enabled: session.totp_enabled,
+        needs_totp: false,
+        totp_code: SharedString::default(),
+        totp_secret: SharedString::default(),
+        totp_uri: SharedString::default(),
         initial: session
             .username
             .chars()

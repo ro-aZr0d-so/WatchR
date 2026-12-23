@@ -7,7 +7,10 @@ use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use watchr_shared::friends::{Friend, FriendRequest, Recommendation, SendRecommendation};
 use watchr_shared::sync::{PullResponse, PushRequest, PushResponse};
-use watchr_shared::{AioStreamsAccount, PatchMeRequest, SharedAddons, UserProfile};
+use watchr_shared::{
+    AioStreamsAccount, PatchMeRequest, SharedAddons, TotpCodeRequest, TotpSetupResponse,
+    UserProfile,
+};
 use watchr_shared::{
     ApiError as ServerError, AuthResponse, LoginRequest, RefreshRequest, RegisterRequest, TokenPair,
 };
@@ -16,6 +19,8 @@ use watchr_shared::{
 pub enum ApiError {
     /// 401: bad credentials or expired token.
     Unauthorized,
+    /// 401 on login: the account also needs its authenticator code.
+    TotpRequired,
     Message(String),
 }
 
@@ -23,6 +28,7 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApiError::Unauthorized => f.write_str("authentification refusée par le serveur"),
+            ApiError::TotpRequired => f.write_str("code de double authentification requis"),
             ApiError::Message(m) => f.write_str(m),
         }
     }
@@ -83,7 +89,15 @@ impl ServerApi {
         let res = req.send().await.map_err(network_error)?;
         let status = res.status();
         if status == StatusCode::UNAUTHORIZED {
-            return Err(ApiError::Unauthorized);
+            let totp = res
+                .json::<ServerError>()
+                .await
+                .is_ok_and(|e| e.error == "totp_required");
+            return Err(if totp {
+                ApiError::TotpRequired
+            } else {
+                ApiError::Unauthorized
+            });
         }
         if !status.is_success() {
             let message = res
@@ -103,6 +117,29 @@ impl ServerApi {
     ) -> Result<UserProfile, ApiError> {
         let req = self.http.patch(self.url("/api/me")).bearer_auth(token);
         self.send(req.json(body)).await
+    }
+
+    pub async fn totp_setup(&self, token: String) -> Result<TotpSetupResponse, ApiError> {
+        self.send(
+            self.http
+                .post(self.url("/api/me/totp/setup"))
+                .bearer_auth(token),
+        )
+        .await
+    }
+
+    /// `enable` confirms a pending setup; otherwise turns two-factor login off.
+    pub async fn totp_set(&self, token: String, enable: bool, code: &str) -> Result<(), ApiError> {
+        let path = if enable {
+            "/api/me/totp/enable"
+        } else {
+            "/api/me/totp/disable"
+        };
+        let body = TotpCodeRequest {
+            code: code.trim().into(),
+        };
+        let req = self.http.post(self.url(path)).bearer_auth(token);
+        self.send_empty(req.json(&body)).await
     }
 
     pub async fn me(&self, token: String) -> Result<UserProfile, ApiError> {
@@ -170,10 +207,16 @@ impl ServerApi {
             .await
     }
 
-    pub async fn login(&self, username: &str, password: &str) -> Result<AuthResponse, ApiError> {
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+        totp_code: Option<&str>,
+    ) -> Result<AuthResponse, ApiError> {
         let body = LoginRequest {
             username: username.into(),
             password: password.into(),
+            totp_code: totp_code.map(Into::into),
         };
         self.send(self.http.post(self.url("/api/auth/login")).json(&body))
             .await
@@ -288,6 +331,8 @@ fn french_error(code: &str, message: &str) -> String {
             "Pseudo : 3 à 24 caractères parmi lettres, chiffres, « _ », « - » et « . »."
         }
         (_, m) if m.starts_with("password:") => "Mot de passe : 8 à 256 caractères.",
+        (_, m) if m.starts_with("code:") => "Code invalide ou expiré.",
+        (_, "two-factor login is already enabled") => "La double authentification est déjà active.",
         (_, m) if m.starts_with("bio:") => "Bio : 280 caractères au maximum.",
         (_, m) if m.starts_with("message:") => "Message : 280 caractères au maximum.",
         ("conflict", _) => "Action impossible : conflit avec l'état du serveur.",
