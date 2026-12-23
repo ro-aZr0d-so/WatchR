@@ -44,6 +44,8 @@ pub(in crate::ui_bridge) struct PartyState {
     needs_initial_sync: bool,
     /// Playback speed this guest runs at to absorb a small drift (1.0 when in sync).
     speed_nudge: f64,
+    /// Guest-only label of the drift to the host, shown in the party status.
+    sync_label: String,
     /// True when the host paused automatically because a guest was buffering.
     auto_paused_for_buffer: bool,
     /// (author, text), oldest first, at most `CHAT_HISTORY`.
@@ -128,6 +130,16 @@ fn decide_buffer_auto_pause(
         BufferAutoAction::Resume
     } else {
         BufferAutoAction::None
+    }
+}
+
+/// Drift to the host in coarse steps, so the label changes rarely.
+fn sync_label(drift: f64) -> String {
+    if drift.abs() < 0.2 {
+        "synchro ✓".into()
+    } else {
+        let step = ((drift.abs() * 2.0).round() / 2.0).max(0.5);
+        format!("décalage {:+.1} s", step.copysign(drift))
     }
 }
 
@@ -359,6 +371,10 @@ impl AppController {
                 last_buffering: party.as_ref().is_some_and(|p| p.last_buffering),
                 needs_initial_sync: t.needs_initial_sync,
                 speed_nudge: party.as_ref().map_or(1.0, |p| p.speed_nudge),
+                sync_label: party
+                    .as_ref()
+                    .map(|p| p.sync_label.clone())
+                    .unwrap_or_default(),
                 auto_paused_for_buffer: party.as_ref().is_some_and(|p| p.auto_paused_for_buffer),
                 chat: party
                     .as_mut()
@@ -491,12 +507,16 @@ impl AppController {
         let mut out = Vec::new();
         let mut initial_sync = false;
         let mut new_speed = None;
+        let mut label_changed = false;
         self.with_party(|p| {
-            let target = if !p.is_host() && p.room.playing && !state.paused && !state.buffering {
-                catch_up_speed(state.time_pos - p.position_now(), p.speed_nudge)
-            } else {
-                1.0
-            };
+            let live = !p.is_host() && p.room.playing && !state.paused && !state.buffering;
+            let drift = live.then(|| state.time_pos - p.position_now());
+            let label = drift.map(sync_label).unwrap_or_default();
+            if label != p.sync_label {
+                p.sync_label = label;
+                label_changed = true;
+            }
+            let target = drift.map_or(1.0, |d| catch_up_speed(d, p.speed_nudge));
             if target != p.speed_nudge {
                 p.speed_nudge = target;
                 new_speed = Some(target);
@@ -537,6 +557,9 @@ impl AppController {
         }
         if initial_sync {
             self.apply_party_position();
+        }
+        if label_changed {
+            self.show_party_status();
         }
     }
 
@@ -876,6 +899,11 @@ impl AppController {
         let snapshot: Option<Snapshot> = self.with_party(|p| {
             let n = p.room.participants.len();
             let role = if p.is_host() { " · tu es l'hôte" } else { "" };
+            let sync = if p.sync_label.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", p.sync_label)
+            };
             let rtt_label = if !p.is_host() && p.rtt_ms >= 1.0 {
                 format!(" · {:.0} ms", p.rtt_ms)
             } else {
@@ -887,7 +915,7 @@ impl AppController {
                 p.room.code.clone()
             };
             let status = format!(
-                "Séance {label} · {n} participant{}{role}{rtt_label}",
+                "Séance {label} · {n} participant{}{role}{rtt_label}{sync}",
                 if n > 1 { "s" } else { "" }
             );
             let members = p
@@ -1033,9 +1061,19 @@ mod tests {
             last_buffering: false,
             needs_initial_sync: false,
             speed_nudge: 1.0,
+            sync_label: String::new(),
             auto_paused_for_buffer: false,
             chat: Vec::new(),
         }
+    }
+
+    #[test]
+    fn sync_label_rounds_to_half_seconds() {
+        assert_eq!(sync_label(0.1), "synchro ✓");
+        assert_eq!(sync_label(-0.1), "synchro ✓");
+        assert_eq!(sync_label(0.6), "décalage +0.5 s");
+        assert_eq!(sync_label(-1.3), "décalage -1.5 s");
+        assert_eq!(sync_label(0.22), "décalage +0.5 s");
     }
 
     #[test]
