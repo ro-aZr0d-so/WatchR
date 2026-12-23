@@ -93,6 +93,9 @@ export component PlayerView inherits Rectangle {
     in-out property <bool> party-panel-open: false;
     in-out property <bool> stats-overlay-open: false;
     in property <bool> server-connected: false;
+    // The next episode starts by itself at the end: the banner counts down to it.
+    in property <bool> auto-next: false;
+    property <float> next-in: root.state.duration - root.state.time-pos;
     in property <[FriendItemData]> friends;
     callback invite-friend(int);
     callback open-login();
@@ -996,9 +999,12 @@ export component PlayerView inherits Rectangle {
                 colorize: #ffffff;
             }
             Text {
-                text: root.state.next-episode-label != ""
+                text: (root.state.next-episode-label != ""
                     ? ("Épisode suivant · " + root.state.next-episode-label)
-                    : "Épisode suivant";
+                    : "Épisode suivant")
+                    + (root.auto-next && root.state.duration > 0 && root.next-in > 0 && root.next-in <= 15
+                        ? " dans " + Math.ceil(root.next-in) + " s"
+                        : "");
                 color: #ffffff;
                 font-size: 13px;
                 font-weight: 700;

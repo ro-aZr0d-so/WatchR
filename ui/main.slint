@@ -834,6 +834,7 @@ export component MainWindow inherits Window {
             height: parent.height;
             video-frame: root.video-frame;
             state: root.player-state;
+            auto-next: root.settings.auto-play-next-episode && (root.party-code == "" || root.party-is-host);
             streams: root.detail-streams;
             active-stream-index: root.player-active-stream-index;
             resolving-stream: root.detail-resolving-stream;
