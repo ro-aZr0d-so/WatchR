@@ -31,6 +31,9 @@ async fn run() -> Result<(), String> {
     })?;
 
     tokio::spawn(purge_expired_tokens(pool.clone()));
+    if let Some(dir) = cfg.backup_dir.clone() {
+        tokio::spawn(daily_backups(pool.clone(), dir, cfg.backup_keep));
+    }
 
     let bind = cfg.bind;
     if bind.ip().is_loopback() && !cfg.trust_proxy {
@@ -52,6 +55,17 @@ async fn run() -> Result<(), String> {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .map_err(|err| format!("server error: {err}"))
+}
+
+async fn daily_backups(pool: sqlx::SqlitePool, dir: std::path::PathBuf, keep: usize) {
+    let mut tick = tokio::time::interval(Duration::from_secs(86_400));
+    loop {
+        tick.tick().await;
+        match db::backup(&pool, &dir, keep).await {
+            Ok(path) => tracing::info!(path = %path.display(), "database backup written"),
+            Err(err) => tracing::error!(error = %err, "database backup failed"),
+        }
+    }
 }
 
 async fn purge_expired_tokens(pool: sqlx::SqlitePool) {

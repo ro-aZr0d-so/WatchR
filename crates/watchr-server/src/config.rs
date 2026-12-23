@@ -28,6 +28,10 @@ pub struct Config {
     pub invite_code: Option<String>,
     /// Optional bearer token enabling the Prometheus `/metrics` endpoint.
     pub metrics_token: Option<String>,
+    /// Folder of daily database snapshots (`WATCHR_BACKUP_DIR`); none when unset.
+    pub backup_dir: Option<PathBuf>,
+    /// Snapshots kept in `backup_dir`, oldest deleted first.
+    pub backup_keep: usize,
 }
 
 pub const MIN_SECRET_LEN: usize = 32;
@@ -84,6 +88,8 @@ impl Config {
                 .map(|u| u.trim_end_matches('/').to_string()),
             invite_code: var("WATCHR_INVITE_CODE"),
             metrics_token: var("WATCHR_METRICS_TOKEN"),
+            backup_dir: var("WATCHR_BACKUP_DIR").map(PathBuf::from),
+            backup_keep: parse::<usize>(&var, "WATCHR_BACKUP_KEEP", "7")?.max(1),
         })
     }
 }
@@ -128,6 +134,8 @@ mod tests {
         assert_eq!(cfg.refresh_ttl_secs, 30 * 86_400);
         assert_eq!(cfg.cors_origins, ["https://a.example", "https://b.example"]);
         assert!(!cfg.trust_proxy);
+        assert_eq!(cfg.backup_dir, None);
+        assert_eq!(cfg.backup_keep, 7);
 
         let bad = Config::from_lookup(lookup(&[
             ("WATCHR_JWT_SECRET", &secret),

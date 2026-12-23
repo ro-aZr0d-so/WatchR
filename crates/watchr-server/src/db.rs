@@ -44,6 +44,49 @@ async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+const BACKUP_PREFIX: &str = "watchr-server-";
+
+/// Writes a consistent snapshot of the live database into `dir`, then keeps the newest `keep`.
+pub async fn backup(
+    pool: &SqlitePool,
+    dir: &Path,
+    keep: usize,
+) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("backup dir {}: {e}", dir.display()))?;
+    // Fixed-width millisecond stamps sort like dates.
+    let target = dir.join(format!("{BACKUP_PREFIX}{:013}.db", crate::util::now_ms()));
+    let target_str = target.to_str().ok_or("backup path is not valid UTF-8")?;
+    sqlx::query("VACUUM INTO ?1")
+        .bind(target_str)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("snapshot failed: {e}"))?;
+    restrict_permissions(&target);
+    prune_backups(dir, keep);
+    Ok(target)
+}
+
+fn prune_backups(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut snapshots: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(BACKUP_PREFIX) && n.ends_with(".db"))
+        })
+        .collect();
+    snapshots.sort();
+    let excess = snapshots.len().saturating_sub(keep);
+    for old in &snapshots[..excess] {
+        if let Err(err) = std::fs::remove_file(old) {
+            tracing::warn!(path = %old.display(), error = %err, "could not delete old backup");
+        }
+    }
+}
+
 fn restrict_permissions(path: &Path) {
     #[cfg(unix)]
     {
@@ -73,6 +116,31 @@ fn restrict_permissions(path: &Path) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn backup_snapshots_the_database_and_keeps_the_newest() {
+        let dir = std::env::temp_dir().join(format!("watchr-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = connect(&dir.join("live.db")).await.unwrap();
+        let backups = dir.join("backups");
+        for _ in 0..3 {
+            backup(&pool, &backups, 2).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        let names: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(names.len(), 2);
+        let copy = connect(&names[0]).await.unwrap();
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&copy)
+            .await
+            .unwrap();
+        assert_eq!(users, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
