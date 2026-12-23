@@ -9,6 +9,7 @@ mod explore_catalogs;
 mod nav_history;
 mod playback;
 mod realtime;
+mod recent_searches;
 mod self_update;
 mod server_sync;
 mod settings_search;

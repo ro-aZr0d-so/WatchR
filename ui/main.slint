@@ -266,6 +266,9 @@ export component MainWindow inherits Window {
     }
     callback open-detail(MediaCardData);
     in property <[MediaCardData]> search-suggestions;
+    in property <[string]> recent-searches;
+    callback remember-search(string);
+    callback clear-recent-searches();
     callback search-suggest(string);
     callback quick-play(MediaCardData);
     callback hero-goto(int);
@@ -801,9 +804,12 @@ export component MainWindow inherits Window {
                         open-login => { root.show-login = true; }
                         logout => { root.server-disconnect(); }
                         suggestions: root.search-suggestions;
+                        recent-searches: root.recent-searches;
+                        clear-recent-searches => { root.clear-recent-searches(); }
                         suggest(q) => { root.search-suggest(q); }
                         open-suggestion(m) => { root.open-detail(m); }
                         search(q) => {
+                            root.remember-search(q);
                             root.explore-query = q;
                             root.navigate("explore");
                             root.explore-search-changed(q);

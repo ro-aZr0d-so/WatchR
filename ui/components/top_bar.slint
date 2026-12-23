@@ -84,6 +84,8 @@ export component TopBar inherits Rectangle {
     callback search(string);
     callback suggest(string);
     callback open-suggestion(MediaCardData);
+    in property <[string]> recent-searches;
+    callback clear-recent-searches();
     callback go-back();
     callback go-forward();
     callback toggle-fullscreen();
@@ -369,6 +371,85 @@ export component TopBar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+
+    if input.has-focus && root.query == "" && root.recent-searches.length > 0: Rectangle {
+        x: pill.x;
+        y: pill.y + pill.height + 6px;
+        width: Math.max(pill.width, 280px);
+        height: recent-list.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000099;
+        recent-list := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                height: 32px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Recherches récentes";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: clear-text.preferred-width + 16px;
+                    border-radius: 8px;
+                    background: clear-touch.has-hover ? Theme.bg-hover : transparent;
+                    clear-text := Text {
+                        text: "Effacer";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                    clear-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.clear-recent-searches(); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Effacer les recherches récentes";
+                }
+            }
+            for q in root.recent-searches: Rectangle {
+                height: 40px;
+                border-radius: 10px;
+                background: r-touch.has-hover ? Theme.bg-hover : transparent;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Image {
+                        source: @image-url("../../assets/icons/clock.svg");
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.text-muted;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: q;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                r-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.query = q;
+                        root.search(q);
+                    }
+                }
+                accessible-role: button;
+                accessible-label: q;
+            }
+        }
+    }
 
     if root.suggest-open && input.has-focus && root.query != "" && root.suggestions.length > 0: Rectangle {
         x: pill.x;
