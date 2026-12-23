@@ -1,0 +1,25 @@
+# WatchR server, self-hosted. From the repository root:
+#   cp deploy/.env.example deploy/.env   # then fill in the secrets
+#   docker compose -f deploy/compose.yaml up -d
+services:
+  watchr-server:
+    build:
+      context: ..
+      dockerfile: crates/watchr-server/Dockerfile
+    image: watchr-server:local
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Loopback only: put a TLS reverse proxy in front to expose it.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - watchr-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  watchr-data:
