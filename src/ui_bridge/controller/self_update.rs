@@ -313,6 +313,12 @@ impl AppController {
             let Some((_, release)) = ctrl.latest_release(&target).await else {
                 return;
             };
+            if let Some(ver) = release.version.as_deref() {
+                if is_version_downgrade(ver, env!("CARGO_PKG_VERSION")) {
+                    ctrl.show_update("available");
+                }
+                return;
+            }
             let current = tokio::task::spawn_blocking(move || current_artifact_sha256(&target))
                 .await
                 .ok()

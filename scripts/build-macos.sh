@@ -120,7 +120,16 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/watchr
 
 SIGN_ID="${WATCHR_CODESIGN_IDENTITY:--}"
 echo "[WatchR] Signature du bundle ($SIGN_ID)..."
-codesign --force --deep --options runtime --sign "$SIGN_ID" "$APP_DIR"
+if [[ "$SIGN_ID" == "-" ]]; then
+    # Hardened Runtime (--options runtime) with ad-hoc signing enables Library
+    # Validation without a Team ID, causing macOS to reject dlopen(libmpv.2.dylib).
+    for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
+        [[ -f "$dylib" ]] && codesign --force --sign - "$dylib"
+    done
+    codesign --force --sign - "$APP_DIR"
+else
+    codesign --force --deep --options runtime --sign "$SIGN_ID" "$APP_DIR"
+fi
 
 ZIP_OUT="$DIST_DIR/watchr-macos-${RUST_ARCH}.zip"
 DMG_OUT="$DIST_DIR/WatchR-macos-${MAC_ARCH}.dmg"
