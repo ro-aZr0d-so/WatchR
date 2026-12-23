@@ -8,6 +8,7 @@ mod detail;
 mod explore_catalogs;
 mod nav_history;
 mod playback;
+mod ratings;
 mod realtime;
 mod recent_searches;
 mod self_update;

@@ -49,6 +49,7 @@ impl AppController {
             });
         }
 
+        let my_rating = self.rating_of(&media_id);
         let weak = self.ui_weak.clone();
         let initial_input = card.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -62,6 +63,7 @@ impl AppController {
             ui.set_has_detail_logo(false);
             ui.set_has_detail_backdrop(false);
             ui.set_detail_in_library(in_lib);
+            ui.set_detail_my_rating(my_rating);
             ui.set_detail_genres(string_model(&[]));
             ui.set_detail_directors(string_model(&[]));
             ui.set_detail_cast(string_model(&[]));

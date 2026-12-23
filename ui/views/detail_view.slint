@@ -42,6 +42,8 @@ component DetailInfoPane inherits Flickable {
     in property <[string]> cast;
     in property <string> runtime-text;
     in property <bool> in-library: false;
+    // Personal 1–5 star rating, 0 when not rated.
+    in property <int> my-rating: 0;
     in property <bool> watched: false;
     in property <bool> has-trailer: false;
     in property <bool> can-resume: false;
@@ -59,6 +61,7 @@ component DetailInfoPane inherits Flickable {
     in property <bool> tiny: false;
 
     callback toggle-library();
+    callback rate(int);
     callback toggle-watched();
     callback open-trailer();
     callback select-season(int);
@@ -266,6 +269,27 @@ component DetailInfoPane inherits Flickable {
                 label: root.in-library ? "Retirer de la bibliothèque" : "Ajouter à la bibliothèque";
                 active: root.in-library;
                 clicked => { root.toggle-library(); }
+            }
+
+            HorizontalLayout {
+                height: play-btn.height;
+                spacing: 2px;
+                for i in 5: Rectangle {
+                    width: 26px;
+                    Text {
+                        text: "★";
+                        font-size: 22px;
+                        color: i < root.my-rating ? Theme.star : (star-t.has-hover ? #ffffff80 : #ffffff38);
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    star-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.rate(i + 1); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Noter " + (i + 1) + " sur 5";
+                }
             }
 
             if root.custom-list-names.length > 0: HorizontalLayout {
@@ -775,6 +799,8 @@ export component DetailView inherits Rectangle {
     in property <[string]> cast;
     in property <string> runtime-text;
     in property <bool> in-library: false;
+    // Personal 1–5 star rating, 0 when not rated.
+    in property <int> my-rating: 0;
     in property <bool> watched: false;
     in property <bool> has-trailer: false;
     in property <bool> can-resume: false;
@@ -795,6 +821,7 @@ export component DetailView inherits Rectangle {
 
     callback go-back();
     callback toggle-library();
+    callback rate(int);
     callback toggle-watched();
     callback open-trailer();
     callback select-season(int);
@@ -860,6 +887,7 @@ export component DetailView inherits Rectangle {
             cast: root.cast;
             runtime-text: root.runtime-text;
             in-library: root.in-library;
+            my-rating: root.my-rating;
             watched: root.watched;
             has-trailer: root.has-trailer;
             can-resume: root.can-resume;
@@ -872,6 +900,7 @@ export component DetailView inherits Rectangle {
             compact: root.width < 1200px;
             short: root.short;
             toggle-library => { root.toggle-library(); }
+            rate(n) => { root.rate(n); }
             toggle-watched => { root.toggle-watched(); }
             open-trailer => { root.open-trailer(); }
             select-season(s) => { root.select-season(s); }
@@ -932,6 +961,7 @@ export component DetailView inherits Rectangle {
             cast: root.cast;
             runtime-text: root.runtime-text;
             in-library: root.in-library;
+            my-rating: root.my-rating;
             watched: root.watched;
             has-trailer: root.has-trailer;
             can-resume: root.can-resume;
@@ -944,6 +974,7 @@ export component DetailView inherits Rectangle {
             compact: true;
             phone: root.phone;
             toggle-library => { root.toggle-library(); }
+            rate(n) => { root.rate(n); }
             toggle-watched => { root.toggle-watched(); }
             open-trailer => { root.open-trailer(); }
             select-season(s) => { root.select-season(s); }
