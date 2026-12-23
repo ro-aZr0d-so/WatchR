@@ -12,16 +12,29 @@ use crate::ui_bridge::controller::{parse_cli_deep_links, AppController};
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
+/// Logs go to stdout and to a file the user can attach to a bug report.
+#[cfg(not(target_os = "android"))]
+fn init_desktop_logging() {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    match crate::platform::paths::open_log_file(&crate::platform::paths::log_dir()) {
+        Ok(file) => builder
+            .with_ansi(false)
+            .with_writer(std::io::stdout.and(Mutex::new(file)))
+            .init(),
+        Err(err) => {
+            builder.init();
+            tracing::warn!("Fichier de logs indisponible : {err}");
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() {
     crate::player::libmpv_ffi::ensure_c_numeric_locale();
     crate::platform::startup_cleanup();
-
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    init_desktop_logging();
 
     let fallback_dir = default_legacy_app_data_dir();
     let store = Arc::new(Mutex::new(LocalStandaloneStore::open_xdg(&fallback_dir)));

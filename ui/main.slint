@@ -312,6 +312,7 @@ export component MainWindow inherits Window {
     callback set-invisible(bool);
     callback export-backup(string);
     callback import-backup(string);
+    callback open-logs();
     callback retry-discover();
     callback player-close();
     callback player-toggle-pause();
@@ -761,6 +762,7 @@ export component MainWindow inherits Window {
                             set-invisible(on) => { root.set-invisible(on); }
                             export-backup(p) => { root.export-backup(p); }
                             import-backup(p) => { root.import-backup(p); }
+                            open-logs => { root.open-logs(); }
                         }
                     }
                 }

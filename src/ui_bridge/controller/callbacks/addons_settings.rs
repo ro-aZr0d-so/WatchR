@@ -195,6 +195,18 @@ impl AppController {
         }
         {
             let ctrl = Arc::clone(self);
+            ui.on_open_logs(move || {
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = &ctrl;
+                    crate::platform::desktop::open_local_folder(&crate::platform::paths::log_dir());
+                }
+                #[cfg(target_os = "android")]
+                ctrl.show_toast("Sur Android, les logs sont disponibles via `adb logcat`.");
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
             ui.on_import_backup(move |raw_path| {
                 ctrl.import_backup_flow(raw_path.to_string());
             });

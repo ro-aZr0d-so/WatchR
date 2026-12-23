@@ -86,3 +86,45 @@ pub fn resolve_watchr_cache_dir() -> PathBuf {
             .join("watchr-rust")
     }
 }
+
+/// Folder holding the desktop log files (`watchr.log`, previous run in `watchr.log.1`).
+pub fn log_dir() -> PathBuf {
+    resolve_watchr_dirs(&default_legacy_app_data_dir())
+        .1
+        .join("logs")
+}
+
+/// Opens this run's log file, keeping the previous run's as `.1`.
+// shortcut: one file per launch with no size cap; add rotation by size if sessions get huge.
+pub fn open_log_file(dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("watchr.log");
+    let _ = std::fs::rename(&path, dir.join("watchr.log.1"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(path)
+}
+
+#[cfg(test)]
+mod log_file_tests {
+    use super::open_log_file;
+    use std::io::Write;
+
+    #[test]
+    fn keeps_previous_run_as_dot_one() {
+        let dir = std::env::temp_dir().join(format!("watchr-logs-{}", std::process::id()));
+        open_log_file(&dir).unwrap().write_all(b"first").unwrap();
+        open_log_file(&dir).unwrap().write_all(b"second").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("watchr.log.1")).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("watchr.log")).unwrap(),
+            "second"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

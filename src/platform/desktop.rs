@@ -54,6 +54,24 @@ pub fn open_in_browser(url: &str) {
     }
 }
 
+/// Opens one of WatchR's own folders in the file manager (never a path from an addon).
+#[cfg(not(target_os = "android"))]
+pub fn open_local_folder(dir: &Path) {
+    #[cfg(target_os = "windows")]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let opener = "xdg-open";
+    match std::process::Command::new(opener).arg(dir).spawn() {
+        // Reap the child off the UI thread so it never lingers as a zombie.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(err) => tracing::warn!("Impossible d'ouvrir le dossier : {err}"),
+    }
+}
+
 pub fn pick_backup_save_path(default_file: &Path) -> DialogPick {
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {

@@ -126,6 +126,7 @@ component SettingsContentPane inherits Flickable {
     callback copied();
     callback export-backup(string);
     callback import-backup(string);
+    callback open-logs();
 
     // Holds the AIOStreams password for clipboard copy even when the visible field is masked.
     aio-pw-copy := WatchrInput {
@@ -614,6 +615,7 @@ component SettingsContentPane inherits Flickable {
                 }
                 Text { text: "Base SQLite : " + root.settings.data-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
                 Text { text: "Dossier config : " + root.settings.config-path; color: Theme.text-muted; font-size: 13px; wrap: word-wrap; }
+                WatchrButton { label: "Ouvrir le dossier des logs"; clicked => { root.open-logs(); } }
             }
             SettingCard {
                 title: "Sauvegarde et restauration";
@@ -927,6 +929,7 @@ export component SettingsView inherits Rectangle {
     callback copied();
     callback export-backup(string);
     callback import-backup(string);
+    callback open-logs();
 
     property <bool> stacked: root.width < 880px;
     property <string> query;
@@ -1036,6 +1039,7 @@ export component SettingsView inherits Rectangle {
             set-invisible(on) => { root.set-invisible(on); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
+            open-logs => { root.open-logs(); }
         }
     }
 
@@ -1101,6 +1105,7 @@ export component SettingsView inherits Rectangle {
             set-invisible(on) => { root.set-invisible(on); }
             export-backup(p) => { root.export-backup(p); }
             import-backup(p) => { root.import-backup(p); }
+            open-logs => { root.open-logs(); }
         }
     }
 }
