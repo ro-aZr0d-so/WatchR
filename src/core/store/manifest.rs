@@ -178,6 +178,7 @@ pub fn default_settings() -> Value {
         "subtitleVerticalOffset": 10,
         "autoPlayNextEpisode": true,
         "autoSkipIntro": false,
+        "deleteWatchedDownloads": false,
         "respectAddonOrder": true,
         "maxStreamSizeGb": 0,
         "excludeHdr": false,

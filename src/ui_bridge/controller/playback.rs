@@ -197,6 +197,7 @@ impl AppController {
                         active_stream_index: Some(stream_idx),
                         auto_fallback: true,
                         stall_since: None,
+                        offline_key: None,
                     };
                     StreamAction::Http {
                         req,
@@ -248,6 +249,7 @@ impl AppController {
                         // Torrent startup is slow by nature: never treat it as a dead stream.
                         auto_fallback: false,
                         stall_since: None,
+                        offline_key: None,
                     };
                     StreamAction::P2p {
                         req,
@@ -600,6 +602,11 @@ impl AppController {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(session) = closed_session {
+            if let Some(key) = session.offline_key.as_deref() {
+                if self.current_settings().delete_watched_downloads && watched_to_end(state) {
+                    self.delete_watched_download(key);
+                }
+            }
             if state.duration > 0.0 {
                 self.spawn_trakt_scrobble(
                     ScrobbleAction::Stop,
@@ -926,6 +933,26 @@ impl AppController {
 
 /// Next track after the selected one, wrapping around. With `allow_off`, the cycle passes through
 /// "disabled" (`None`) after the last track.
+fn watched_to_end(state: &MpvPlaybackState) -> bool {
+    state.eof_reached
+        || (state.duration > 0.0
+            && state.time_pos / state.duration >= crate::core::store::WATCHED_RATIO)
+}
+
+impl AppController {
+    fn delete_watched_download(self: &Arc<Self>, key: &str) {
+        let data_dir = crate::core::offline::default_offline_data_dir();
+        match crate::core::offline::OfflineStore::open(&data_dir).remove(key) {
+            Ok(true) => {
+                self.refresh_detail_offline();
+                self.show_toast("Téléchargement vu : fichier supprimé.");
+            }
+            Ok(false) => {}
+            Err(err) => self.show_toast(err),
+        }
+    }
+}
+
 const STARTUP_STALL_LIMIT: Duration = Duration::from_secs(20);
 const PLAYBACK_STALL_LIMIT: Duration = Duration::from_secs(45);
 
@@ -1178,6 +1205,7 @@ mod stall_tests {
             active_stream_index: Some(0),
             auto_fallback: true,
             stall_since: None,
+            offline_key: None,
         }
     }
 
@@ -1219,6 +1247,22 @@ mod stall_tests {
         assert_eq!(stall_step(&playing(true), &mut s, Instant::now()), None);
         assert_eq!(stall_step(&playing(false), &mut s, Instant::now()), None);
         assert_eq!(s.stall_since, None);
+    }
+
+    #[test]
+    fn watched_to_end_needs_eof_or_the_watched_ratio() {
+        let at = |time_pos| MpvPlaybackState {
+            time_pos,
+            duration: 100.0,
+            ..Default::default()
+        };
+        assert!(watched_to_end(&at(95.0)));
+        assert!(!watched_to_end(&at(50.0)));
+        assert!(watched_to_end(&MpvPlaybackState {
+            eof_reached: true,
+            ..Default::default()
+        }));
+        assert!(!watched_to_end(&MpvPlaybackState::default()));
     }
 
     #[test]

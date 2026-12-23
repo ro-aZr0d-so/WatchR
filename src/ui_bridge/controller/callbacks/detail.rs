@@ -484,6 +484,7 @@ impl AppController {
                         active_stream_index: None,
                         auto_fallback: false,
                         stall_since: None,
+                        offline_key: Some(key.clone()),
                     });
                 }
                 let weak = ctrl.ui_weak.clone();

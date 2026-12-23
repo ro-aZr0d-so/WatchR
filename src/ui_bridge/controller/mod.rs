@@ -185,6 +185,8 @@ pub(super) struct ActiveMediaSession {
     /// Switch to the next source when this one errors or stays stuck buffering.
     pub auto_fallback: bool,
     pub stall_since: Option<Instant>,
+    /// Set when playing a local download, to delete it once watched.
+    pub offline_key: Option<String>,
 }
 
 pub(super) struct DetailContext {

@@ -154,6 +154,7 @@ impl AppController {
                     "bufferProfile": s.buffer_profile.to_string(),
                     "autoPlayNextEpisode": s.auto_play_next_episode,
                     "autoSkipIntro": s.auto_skip_intro,
+                    "deleteWatchedDownloads": s.delete_watched_downloads,
                     "respectAddonOrder": s.respect_addon_order,
                     "maxStreamSizeGb": s.max_stream_size_gb.clamp(0, 200),
                     "excludeHdr": s.exclude_hdr,

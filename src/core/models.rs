@@ -324,6 +324,8 @@ pub struct UserSettings {
     pub buffer_profile: String,
     pub auto_play_next_episode: bool,
     pub auto_skip_intro: bool,
+    /// Delete an offline download once it has been watched to the end.
+    pub delete_watched_downloads: bool,
     pub respect_addon_order: bool,
     pub max_stream_size_gb: i64,
     pub exclude_hdr: bool,
@@ -401,6 +403,7 @@ impl Default for UserSettings {
             buffer_profile: "travel".into(),
             auto_play_next_episode: true,
             auto_skip_intro: false,
+            delete_watched_downloads: false,
             respect_addon_order: true,
             max_stream_size_gb: 0,
             exclude_hdr: false,

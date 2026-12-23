@@ -316,6 +316,18 @@ component SettingsContentPane inherits Flickable {
                 }
             }
             SettingRow {
+                label: "Supprimer les téléchargements vus";
+                hint: "Libère l'espace dès qu'un titre hors-ligne est regardé jusqu'au bout";
+                Toggle {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.settings.delete-watched-downloads;
+                    toggled(v) => {
+                        root.settings.delete-watched-downloads = v;
+                        root.save-settings(root.settings);
+                    }
+                }
+            }
+            SettingRow {
                 label: "Taille max des flux";
                 hint: "Pénalise les fichiers dépassant ce seuil lors du classement";
                 PillSelect {

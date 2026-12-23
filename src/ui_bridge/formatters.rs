@@ -532,6 +532,7 @@ pub fn settings_to_ui(
         buffer_profile: settings.buffer_profile.as_str().into(),
         auto_play_next_episode: settings.auto_play_next_episode,
         auto_skip_intro: settings.auto_skip_intro,
+        delete_watched_downloads: settings.delete_watched_downloads,
         respect_addon_order: settings.respect_addon_order,
         max_stream_size_gb: settings.max_stream_size_gb as i32,
         exclude_hdr: settings.exclude_hdr,
