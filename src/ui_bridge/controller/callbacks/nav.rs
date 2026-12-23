@@ -60,6 +60,15 @@ impl AppController {
         {
             let ctrl = Arc::clone(self);
             let weak = ui.as_weak();
+            ui.on_export_calendar(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ctrl.export_calendar(slint::Model::iter(&ui.get_calendar_items()).collect());
+                }
+            });
+        }
+        {
+            let ctrl = Arc::clone(self);
+            let weak = ui.as_weak();
             ui.on_open_calendar_episode(move |ep| {
                 if let Some(ui) = weak.upgrade() {
                     if let Ok(mut prev) = ctrl.previous_page.lock() {

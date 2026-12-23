@@ -15,6 +15,7 @@ export component CalendarView inherits Rectangle {
 
     callback filter-changed();
     callback refresh-calendar();
+    callback export-calendar();
     callback open-episode(CalendarEpisodeData);
     callback go-discover();
     property <int> selected-day-index: -1;
@@ -55,6 +56,13 @@ export component CalendarView inherits Rectangle {
                 icon: @image-url("../../assets/icons/refresh-cw.svg");
                 label: "Actualiser le calendrier";
                 clicked => { root.refresh-calendar(); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                size: root.phone ? 36px : 40px;
+                icon: @image-url("../../assets/icons/calendar.svg");
+                label: "Exporter au format ICS";
+                clicked => { root.export-calendar(); }
             }
         }
 

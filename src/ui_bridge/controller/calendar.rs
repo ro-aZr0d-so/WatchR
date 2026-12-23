@@ -143,6 +143,79 @@ fn episodes_to_announce(
 }
 
 /// Rebuilds the visible Calendar list according to the selected mode (`upcoming`, `recent`, `all`).
+impl AppController {
+    /// Writes the calendar as an `.ics` file other calendar apps can import.
+    pub(super) fn export_calendar(self: &Arc<Self>, items: Vec<CalendarEpisodeData>) {
+        if items.is_empty() {
+            self.show_toast("Aucun épisode à exporter.");
+            return;
+        }
+        let ctrl = Arc::clone(self);
+        self.rt.spawn_blocking(move || {
+            let dir = crate::platform::paths::export_dir();
+            let path = dir.join("watchr-calendrier.ics");
+            let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let written = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&path, calendar_ics(&items, &stamp)));
+            match written {
+                Ok(()) => {
+                    ctrl.show_toast(format!("Calendrier exporté : {}", path.display()));
+                    #[cfg(not(target_os = "android"))]
+                    crate::platform::desktop::open_local_folder(&dir);
+                }
+                Err(err) => ctrl.show_toast(format!("Export du calendrier impossible : {err}")),
+            }
+        });
+    }
+}
+
+/// RFC 5545 text escaping.
+fn ics_text(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace('\n', "\\n")
+}
+
+/// Folds a content line at 75 octets without splitting a UTF-8 character.
+fn ics_fold(line: &str) -> String {
+    let mut out = String::new();
+    let mut width = 0;
+    for c in line.chars() {
+        if width + c.len_utf8() > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += c.len_utf8();
+    }
+    out
+}
+
+/// One all-day event per episode; `stamp` is the export time (`DTSTAMP`).
+fn calendar_ics(items: &[CalendarEpisodeData], stamp: &str) -> String {
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".into(),
+        "PRODID:-//WatchR//Calendrier//FR".into(),
+        "CALSCALE:GREGORIAN".into(),
+    ];
+    for ep in items {
+        let day = ep.released.replace('-', "");
+        let summary = format!("{} {} – {}", ep.series_name, ep.code, ep.title);
+        lines.extend([
+            "BEGIN:VEVENT".to_string(),
+            format!("UID:{}@watchr", ics_text(&ep.episode_id)),
+            format!("DTSTAMP:{stamp}"),
+            format!("DTSTART;VALUE=DATE:{day}"),
+            format!("SUMMARY:{}", ics_text(&summary)),
+            "END:VEVENT".into(),
+        ]);
+    }
+    lines.push("END:VCALENDAR".into());
+    lines.iter().map(|l| ics_fold(l) + "\r\n").collect()
+}
+
 pub(super) fn apply_calendar_view(ui: &MainWindow) {
     let source = ui.get_calendar_items();
     let mode = ui.get_calendar_filter().to_string();
@@ -277,6 +350,33 @@ fn collect_calendar_episodes(metas: &[MetaDetail], today: NaiveDate) -> Vec<Cale
 mod tests {
     use super::*;
     use crate::core::models::EpisodeVideo;
+
+    #[test]
+    fn exports_escaped_all_day_events() {
+        let ep = CalendarEpisodeData {
+            media_id: "tt1".into(),
+            episode_id: "tt1:1:2".into(),
+            series_name: "Lost, again".into(),
+            season: 1,
+            episode: 2,
+            code: "S01E02".into(),
+            title: "A; B".into(),
+            released: "2026-12-24".into(),
+            is_upcoming: true,
+        };
+        let ics = calendar_ics(&[ep], "20261223T000000Z");
+        assert!(ics.starts_with("BEGIN:VCALENDAR\r\n"));
+        assert!(ics.contains("DTSTART;VALUE=DATE:20261224\r\n"));
+        assert!(ics.contains("SUMMARY:Lost\\, again S01E02 – A\\; B\r\n"));
+        assert!(ics.ends_with("END:VCALENDAR\r\n"));
+    }
+
+    #[test]
+    fn folds_long_lines_on_char_boundaries() {
+        let folded = ics_fold(&"é".repeat(60));
+        assert!(folded.split("\r\n").all(|l| l.len() <= 75));
+        assert_eq!(folded.replace("\r\n ", ""), "é".repeat(60));
+    }
 
     #[test]
     fn announces_only_episodes_released_since_last_run() {

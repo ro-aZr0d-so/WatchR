@@ -208,6 +208,7 @@ export component MainWindow inherits Window {
     in-out property <[CalendarDayData]> calendar-days;
     callback calendar-filter-changed();
     callback refresh-calendar();
+    callback export-calendar();
     callback open-calendar-episode(CalendarEpisodeData);
 
     // Addons & Settings
@@ -643,6 +644,7 @@ export component MainWindow inherits Window {
                             loading: root.calendar-loading;
                             filter-changed => { root.calendar-filter-changed(); }
                             refresh-calendar => { root.refresh-calendar(); }
+                            export-calendar => { root.export-calendar(); }
                             open-episode(ep) => { root.open-calendar-episode(ep); }
                             go-discover => { root.discover-series(); }
                         }

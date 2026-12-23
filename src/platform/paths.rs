@@ -94,6 +94,13 @@ pub fn log_dir() -> PathBuf {
         .join("logs")
 }
 
+/// Folder for files WatchR exports for other apps (calendar, ...).
+pub fn export_dir() -> PathBuf {
+    resolve_watchr_dirs(&default_legacy_app_data_dir())
+        .1
+        .join("exports")
+}
+
 /// Opens this run's log file, keeping the previous run's as `.1`.
 // shortcut: one file per launch with no size cap; add rotation by size if sessions get huge.
 pub fn open_log_file(dir: &Path) -> std::io::Result<std::fs::File> {
