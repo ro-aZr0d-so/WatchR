@@ -12,7 +12,7 @@ component RoundButton inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: self.height / 2;
-    background: root.active ? #f2542628 : (t.has-hover && root.enabled ? Theme.bg-hover : Theme.bg-surface);
+    background: root.active ? Theme.accent.with-alpha(0.16) : (t.has-hover && root.enabled ? Theme.bg-hover : Theme.bg-surface);
     opacity: root.enabled ? 1.0 : 0.4;
     Image {
         source: root.icon;
@@ -331,7 +331,7 @@ export component TopBar inherits Rectangle {
             border-radius: self.height / 2;
             background: Theme.bg-surface;
             border-width: 1px;
-            border-color: input.has-focus ? #f2542680 : Theme.border-strong;
+            border-color: input.has-focus ? Theme.accent.with-alpha(0.50) : Theme.border-strong;
             clip: true;
 
             HorizontalLayout {

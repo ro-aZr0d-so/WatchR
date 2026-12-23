@@ -160,6 +160,7 @@ impl AppController {
                     "excludeHdr": s.exclude_hdr,
                     "excludeCam": s.exclude_cam,
                     "oledTheme": s.oled_theme,
+                    "accentIndex": s.accent_index.clamp(0, 4),
                     "hardwareDecoding": s.hardware_decoding.to_string(),
                     "hdrToneMapping": s.hdr_tone_mapping,
                     "desktopNotifications": s.desktop_notifications,
@@ -174,6 +175,8 @@ impl AppController {
                 if let Some(ui) = ctrl.ui_weak.upgrade() {
                     crate::ui_bridge::zoom::apply(&ui, i64::from(s.interface_zoom));
                     ui.global::<crate::Theme>().set_oled_mode(s.oled_theme);
+                    ui.global::<crate::Theme>()
+                        .set_accent_index(s.accent_index.clamp(0, 4));
                 }
                 let c = Arc::clone(&ctrl);
                 ctrl.store_worker.enqueue(move || {

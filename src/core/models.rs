@@ -331,6 +331,8 @@ pub struct UserSettings {
     pub exclude_hdr: bool,
     pub exclude_cam: bool,
     pub oled_theme: bool,
+    /// Accent colour preset, an index into `Theme.accents`.
+    pub accent_index: i64,
     pub hardware_decoding: String,
     pub hdr_tone_mapping: bool,
     pub desktop_notifications: bool,
@@ -411,6 +413,7 @@ impl Default for UserSettings {
             exclude_hdr: false,
             exclude_cam: true,
             oled_theme: false,
+            accent_index: 0,
             hardware_decoding: "auto-safe".into(),
             hdr_tone_mapping: true,
             desktop_notifications: true,

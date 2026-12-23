@@ -161,7 +161,7 @@ export component HeroBanner inherits Rectangle {
                 border-radius: self.height / 2;
                 background: watch-touch.has-hover ? Theme.accent-hover : Theme.accent;
                 drop-shadow-blur: 24px;
-                drop-shadow-color: #f2542666;
+                drop-shadow-color: Theme.accent.with-alpha(0.40);
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;

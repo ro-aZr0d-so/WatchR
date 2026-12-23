@@ -12,10 +12,10 @@ component NavItem inherits Rectangle {
     animate width { duration: 220ms; easing: ease-in-out; }
     height: root.compact ? 46px : 52px;
     border-radius: root.compact ? 12px : 14px;
-    background: root.active ? #f2542626 : (touch.has-hover ? Theme.bg-elevated : transparent);
+    background: root.active ? Theme.accent.with-alpha(0.15) : (touch.has-hover ? Theme.bg-elevated : transparent);
     animate background { duration: 120ms; }
     border-width: nav-focus.has-focus ? 2px : 1px;
-    border-color: nav-focus.has-focus ? Theme.focus-ring : (root.active ? #f2542680 : transparent);
+    border-color: nav-focus.has-focus ? Theme.focus-ring : (root.active ? Theme.accent.with-alpha(0.50) : transparent);
     clip: true;
 
     Image {
@@ -143,9 +143,9 @@ export component Sidebar inherits Rectangle {
                     animate width { duration: 220ms; easing: ease-in-out; }
                     height: root.dense ? 36px : 40px;
                     border-radius: 10px;
-                    background: toggle-t.pressed ? #f2542633 : (toggle-t.has-hover ? #f254261f : transparent);
+                    background: toggle-t.pressed ? Theme.accent.with-alpha(0.20) : (toggle-t.has-hover ? Theme.accent.with-alpha(0.12) : transparent);
                     border-width: 1px;
-                    border-color: toggle-t.has-hover ? #f2542666 : Theme.border-subtle;
+                    border-color: toggle-t.has-hover ? Theme.accent.with-alpha(0.40) : Theme.border-subtle;
                     animate background, border-color { duration: 120ms; }
                     clip: true;
                     Image {

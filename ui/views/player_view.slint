@@ -18,7 +18,7 @@ component HudButton inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     background: root.primary ? (t.has-hover ? Theme.accent-hover : Theme.accent)
-        : root.active ? #f254262e
+        : root.active ? Theme.accent.with-alpha(0.18)
         : t.has-hover ? #ffffff24 : #ffffff12;
     border-width: root.primary ? 0 : 1px;
     border-color: root.active ? Theme.accent : #ffffff26;
@@ -52,7 +52,7 @@ component TrackOption inherits Rectangle {
 
     height: 40px;
     border-radius: 10px;
-    background: root.selected ? #f254261f : (t.has-hover ? #ffffff14 : transparent);
+    background: root.selected ? Theme.accent.with-alpha(0.12) : (t.has-hover ? #ffffff14 : transparent);
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;

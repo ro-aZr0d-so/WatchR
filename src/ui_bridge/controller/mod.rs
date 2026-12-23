@@ -1039,6 +1039,8 @@ impl AppController {
             ui.set_history_stats(history_stats.into());
             apply_library_view(&ui);
             ui.global::<Theme>().set_oled_mode(settings.oled_theme);
+            ui.global::<Theme>()
+                .set_accent_index(settings.accent_index.clamp(0, 4) as i32);
             ui.set_settings(settings_to_ui(
                 &settings,
                 &mpv_info,

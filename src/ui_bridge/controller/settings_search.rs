@@ -2,7 +2,7 @@
 
 /// Words that find each settings section (lower case, accents removed).
 const KEYWORDS: &[(&str, &str)] = &[
-    ("interface", "interface langue zoom taille spotlight accueil carrousel catalogue affichage"),
+    ("interface", "interface langue zoom taille spotlight accueil carrousel catalogue affichage couleur accent theme oled"),
     ("player", "lecteur qualite 4k 1080p audio sous-titres sous titres langue taille episode suivant addons ordre telechargements hors-ligne supprimer vus"),
     ("device", "lecture application decodage materiel hdr diagnostic stockage cache sauvegarde restauration libmpv notifications discord bureau mpris logs journal"),
     ("server", "compte profil serveur connexion deconnexion synchronisation sync invitation code ami amis invisible gerer"),

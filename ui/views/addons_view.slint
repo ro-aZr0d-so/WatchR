@@ -161,9 +161,9 @@ export component AddonsView inherits Rectangle {
             if root.is-admin: Rectangle {
                 height: share-box.preferred-height;
                 border-radius: Theme.radius-lg;
-                background: root.unpublished ? #f254261a : Theme.bg-surface;
+                background: root.unpublished ? Theme.accent.with-alpha(0.10) : Theme.bg-surface;
                 border-width: 1px;
-                border-color: root.unpublished ? #f2542680 : Theme.border-subtle;
+                border-color: root.unpublished ? Theme.accent.with-alpha(0.50) : Theme.border-subtle;
 
                 share-box := HorizontalLayout {
                     padding: root.compact ? 14px : 18px;

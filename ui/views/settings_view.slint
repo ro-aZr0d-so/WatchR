@@ -215,6 +215,20 @@ component SettingsContentPane inherits Flickable {
                     }
                 }
                 SettingRow {
+                    label: "Couleur d'accent";
+                    hint: "Boutons, sélection et barre de lecture";
+                    PillSelect {
+                        y: (parent.height - self.height) / 2;
+                        width: 160px;
+                        options: Theme.accent-names;
+                        current: root.settings.accent-index;
+                        changed(i) => {
+                            root.settings.accent-index = i;
+                            root.save-settings(root.settings);
+                        }
+                    }
+                }
+                SettingRow {
                     label: "Afficher le Spotlight";
                     hint: "Carrousel des titres à la une en haut de l'accueil";
                     Toggle {

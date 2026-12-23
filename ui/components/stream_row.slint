@@ -30,7 +30,7 @@ export component StreamRow inherits Rectangle {
     border-radius: Theme.radius-md;
     background: root.active ? Theme.accent-soft : (touch.has-hover ? #ffffff14 : #ffffff08);
     border-width: 1px;
-    border-color: root.active || root.stream.is-recommended ? #f2542688 :
+    border-color: root.active || root.stream.is-recommended ? Theme.accent.with-alpha(0.53) :
                   (touch.has-hover ? Theme.border-strong : Theme.border-subtle);
     animate background { duration: 120ms; }
 

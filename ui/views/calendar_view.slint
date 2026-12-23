@@ -180,11 +180,11 @@ export component CalendarView inherits Rectangle {
                     width: grid.cell-w;
                     height: grid.cell-h;
                     border-radius: 10px;
-                    background: day.is-today ? #f254261a : (day.in-month ? Theme.bg-surface : transparent);
+                    background: day.is-today ? Theme.accent.with-alpha(0.10) : (day.in-month ? Theme.bg-surface : transparent);
                     border-width: 1px;
                     border-color: day.is-today ? Theme.accent
                         : (root.selected-day-index == i ? Theme.accent-hover
-                        : (day.episodes.length > 0 ? #f2542655 : Theme.border-subtle));
+                        : (day.episodes.length > 0 ? Theme.accent.with-alpha(0.33) : Theme.border-subtle));
                     clip: true;
 
                     VerticalLayout {
@@ -324,7 +324,7 @@ export component CalendarView inherits Rectangle {
                     border-radius: Theme.radius-md;
                     background: row-t.has-hover ? Theme.bg-hover : Theme.bg-surface;
                     border-width: 1px;
-                    border-color: item.is-upcoming ? #f2542666 : Theme.border-subtle;
+                    border-color: item.is-upcoming ? Theme.accent.with-alpha(0.40) : Theme.border-subtle;
                     clip: true;
 
                     HorizontalLayout {

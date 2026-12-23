@@ -184,6 +184,7 @@ pub fn default_settings() -> Value {
         "excludeHdr": false,
         "excludeCam": true,
         "oledTheme": false,
+        "accentIndex": 0,
         "hardwareDecoding": "auto-safe",
         "hdrToneMapping": true,
         "desktopNotifications": true,

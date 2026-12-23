@@ -538,6 +538,7 @@ pub fn settings_to_ui(
         exclude_hdr: settings.exclude_hdr,
         exclude_cam: settings.exclude_cam,
         oled_theme: settings.oled_theme,
+        accent_index: settings.accent_index.clamp(0, 4) as i32,
         hardware_decoding: settings.hardware_decoding.as_str().into(),
         hdr_tone_mapping: settings.hdr_tone_mapping,
         desktop_notifications: settings.desktop_notifications,
