@@ -214,3 +214,40 @@ pub async fn revoke_user_sessions(
         revoked: res.rows_affected(),
     }))
 }
+
+#[derive(serde::Deserialize)]
+pub struct ResetPasswordRequest {
+    pub password: String,
+}
+
+/// Admin: sets a new password for a user who lost theirs and signs them out everywhere.
+pub async fn reset_user_password(
+    user: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(target_id): axum::extract::Path<i64>,
+    Json(req): Json<ResetPasswordRequest>,
+) -> AppResult<axum::http::StatusCode> {
+    require_admin(&state.db, user).await?;
+    super::auth::validate_password(&req.password)?;
+    let hash = crate::auth::hash_password(req.password).await?;
+    let mut tx = state.db.begin().await?;
+    let updated = sqlx::query("UPDATE users SET password_hash = ?1 WHERE id = ?2")
+        .bind(&hash)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(target_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    state.hub.disconnect_user(target_id);
+    tracing::info!(admin_id = user.id, target_id, "admin reset user password");
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}

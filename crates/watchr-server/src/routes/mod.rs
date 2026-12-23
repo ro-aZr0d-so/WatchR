@@ -49,6 +49,10 @@ pub fn router(state: AppState) -> Router {
             "/admin/users/{id}/revoke-sessions",
             post(admin::revoke_user_sessions),
         )
+        .route(
+            "/admin/users/{id}/password",
+            post(admin::reset_user_password),
+        )
         .route("/shared-addons", get(admin::shared_addons))
         .route("/me/aiostreams", post(me::aiostreams))
         .route("/client/latest", get(client::latest));

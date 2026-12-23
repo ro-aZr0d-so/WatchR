@@ -224,3 +224,61 @@ async fn admin_can_list_users_and_revoke_sessions() {
     assert_eq!(st_rev, StatusCode::OK);
     assert!(body["revoked"].as_u64().unwrap() >= 1);
 }
+
+#[tokio::test]
+async fn admin_resets_a_password_and_signs_the_user_out() {
+    let (app, pool) = setup().await;
+    let admin_tok = admin(&app, &pool).await;
+    let (user_tok, user_id) = invited_user(&app, &admin_tok, "Bob").await;
+    let path = format!("/api/admin/users/{user_id}/password");
+    let body = |pw: &str| Some(serde_json::json!({ "password": pw }));
+
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        &path,
+        Some(&user_tok),
+        body("new-password-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(&app, Method::POST, &path, Some(&admin_tok), body("short")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/admin/users/9999/password",
+        Some(&admin_tok),
+        body("new-password-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        &path,
+        Some(&admin_tok),
+        body("new-password-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let login = |pw: &str| Some(serde_json::json!({ "username": "Bob", "password": pw }));
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        login("new-password-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let revoked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ?1 AND revoked_at IS NOT NULL",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(revoked >= 1);
+}

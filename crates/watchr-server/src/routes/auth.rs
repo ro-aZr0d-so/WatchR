@@ -37,7 +37,7 @@ pub(super) fn validate_username(raw: &str) -> AppResult<&str> {
     Ok(name)
 }
 
-fn validate_password(password: &str) -> AppResult<()> {
+pub(crate) fn validate_password(password: &str) -> AppResult<()> {
     if (PASSWORD_MIN..=PASSWORD_MAX).contains(&password.chars().count()) {
         Ok(())
     } else {
